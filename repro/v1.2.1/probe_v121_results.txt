@@ -1,0 +1,15 @@
+CRIT-01/M1 four wakes (cap 2): ['REINJECT', 'REINJECT', 'REINJECT', 'REINJECT']
+M2 no_reply during WORK_PENDING: SETTLE_NO_REPLY
+CRIT-01b stale defer vs SEND slot: DEFER_WAIT
+M4 Playwright expect refused: ['test_ui.py::test_home: new test has no effective assert']
+M3 fingerprint changes while vendor-fetch writes vendor/: True
+M5 defers cap read in bin/run: False
+M5 banner printed before job(): True
+HIGH-01 newline -c: rc=0 leaked=True
+HIGH-01 env-assign -c: rc=0 leaked=True
+HIGH-01 subshell -c: rc=0 leaked=True
+HIGH-01 env wrapper --: rc=0 leaked=True
+HIGH-01 newline git tag: rc=0 leaked=False
+HIGH-01 curl newline: rc=0 leaked=False
+HIGH-01 tag created: bypassed
+MED-01 git blame rc: 129

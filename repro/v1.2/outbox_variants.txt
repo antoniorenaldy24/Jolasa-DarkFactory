@@ -1,0 +1,9 @@
+dup@15%         Sim        {'ALL_DONE': 931, 'BLOCKED': 69} | dup-terminal runs 0 (max 1) | replays 0
+dup@15%         SingleSlot {'ALL_DONE': 929, 'BLOCKED': 70, 'LIVELOCK': 1} | dup-terminal runs 699 (max 103) | replays 107703
+dup@15%         TagGuard   {'ALL_DONE': 931, 'BLOCKED': 69} | dup-terminal runs 0 (max 1) | replays 0
+crash_post@15%  Sim        {'ALL_DONE': 951, 'BLOCKED': 49} | dup-terminal runs 0 (max 1) | replays 31724
+crash_post@15%  SingleSlot {'ALL_DONE': 951, 'BLOCKED': 49} | dup-terminal runs 0 (max 1) | replays 31724
+crash_post@15%  TagGuard   {'DEADLOCK': 964, 'ALL_DONE': 32, 'BLOCKED': 4} | dup-terminal runs 0 (max 1) | replays 7643
+all@25%         Sim        {'ALL_DONE': 934, 'BLOCKED': 66} | dup-terminal runs 0 (max 1) | replays 5320
+all@25%         SingleSlot {'ALL_DONE': 931, 'BLOCKED': 69} | dup-terminal runs 386 (max 5) | replays 28612
+all@25%         TagGuard   {'ALL_DONE': 784, 'DEADLOCK': 154, 'BLOCKED': 61, 'TERMINAL_UNNOTIFIED': 1} | dup-terminal runs 0 (max 1) | replays 4698

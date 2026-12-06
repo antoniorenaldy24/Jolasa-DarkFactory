@@ -1,0 +1,25 @@
+# ref/tests/test_v122_regressions.py (first 25 tests) run against the unpatched V1.2.1 ref/: 22 fail, 3 pass
+# (the 3 passing ones assert that hollow expect()/pass are refused, which V1.2.1 already did)
+FAILED ref/tests/test_v122_regressions.py::test_T37_carbon_crit01_neon_m1_reinject_cap_reached_across_wakes
+FAILED ref/tests/test_v122_regressions.py::test_neon_m2_hallucinated_no_reply_during_work_is_not_a_settlement
+FAILED ref/tests/test_v122_regressions.py::test_T38_carbon_crit01b_wake_clears_stale_defer_marker
+FAILED ref/tests/test_v122_regressions.py::test_T39_carbon_crit02_emergency_dispatch_close_passes_the_hook
+FAILED ref/tests/test_v122_regressions.py::test_T39_emergency_close_requires_DF_HOOK_and_only_state_files
+FAILED ref/tests/test_v122_regressions.py::test_T40_carbon_high01_builder_shell_bypasses_denied[args0]
+FAILED ref/tests/test_v122_regressions.py::test_T40_carbon_high01_builder_shell_bypasses_denied[args1]
+FAILED ref/tests/test_v122_regressions.py::test_T40_carbon_high01_builder_shell_bypasses_denied[args2]
+FAILED ref/tests/test_v122_regressions.py::test_T40_carbon_high01_builder_shell_bypasses_denied[args3]
+FAILED ref/tests/test_v122_regressions.py::test_T40_carbon_high01_builder_shell_bypasses_denied[args4]
+FAILED ref/tests/test_v122_regressions.py::test_T40_carbon_high01_builder_shell_bypasses_denied[args5]
+FAILED ref/tests/test_v122_regressions.py::test_T40_carbon_high01_builder_shell_bypasses_denied[args6]
+FAILED ref/tests/test_v122_regressions.py::test_T40_carbon_high01_builder_shell_bypasses_denied[args7]
+FAILED ref/tests/test_v122_regressions.py::test_T40_carbon_high01_builder_shell_bypasses_denied[args8]
+FAILED ref/tests/test_v122_regressions.py::test_T40_nested_git_writes_denied_for_every_seat[gate-verifier]
+FAILED ref/tests/test_v122_regressions.py::test_T40_nested_git_writes_denied_for_every_seat[lead-architect]
+FAILED ref/tests/test_v122_regressions.py::test_T41_carbon_med01_git_blame_works_and_stays_filtered
+FAILED ref/tests/test_v122_regressions.py::test_T41_carbon_low01_verdict_edit_resets_no_progress
+FAILED ref/tests/test_v122_regressions.py::test_neon_m3_vendor_fetch_never_kills_itself_while_filling_vendor
+FAILED ref/tests/test_v122_regressions.py::test_neon_m5_defer_cap_and_outcome_stays_first_line
+FAILED ref/tests/test_v122_regressions.py::test_neon_m4_playwright_expect_and_pytest_raises_are_assertions
+FAILED ref/tests/test_v122_regressions.py::test_stage_init_recall_never_overwrites_work_on_disk
+22 failed, 3 passed in 20.92s

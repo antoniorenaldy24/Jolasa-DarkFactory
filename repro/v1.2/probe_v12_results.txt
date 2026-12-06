@@ -1,0 +1,23 @@
+assert True bypass: []
+early return bypass: []
+pytestmark skip bypass: []
+bare skip() bypass: []
+class collision keys: ['t.py::test_ok']
+/* in string hides CDN: []
+py inline comment FP: [('a.py', 'https://docs.python.org')]
+escaped backslash FN: []
+html <script> // comment FP: [('i.html', 'https://example.com')]
+go unit test FP: [('h_test.go', 'https://example.com')]
+STR_RX parity: [('h.go', 'if r.Header.Get("Content-Type") != "application/json" {}')]
+vendor/dist dropped by .gitignore: True
+stage_init twice: git read-tree --prefix=stage-2/ a420962e4a200b61de3c7bb0c22cbf25db3f1346 -> rc=128 | error: Entry 'stage-2/main.go' overlaps with 'stage-2/main.go'.  Cannot bind.
+restore_dir(subtree) leaves stage-2: []
+deny[git -C . commit -m x]: []
+deny[git -c user.name=v add review/VERDICT.md]: []
+deny[cat verification]: []
+deny[ls /tmp/tmp_8hp43gy/logs/gate]: []
+rewrite git -C . log -p: ['git', '-C', '.', 'log', '-p']
+rewrite git log -p -- .: ['git', 'log', '-p', '--', '.']
+job id has no KEY/tree: True
+job rc masked to 1: True
+NO-PROGRESS/DEFERRED/pgid in bin/run: [False, False, False]

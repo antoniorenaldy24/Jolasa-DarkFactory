@@ -1,0 +1,8 @@
+(2) duplicate terminal messages to the human in the V1.1 model (set() hid them):
+   V1.1 no faults  runs with >1 terminal msg per stage: 0/1000 (max copies 1)
+   V1.1 dup@15%    runs with >1 terminal msg per stage: 492/1000 (max copies 5)
+   V1.1 all@25%    runs with >1 terminal msg per stage: 500/1000 (max copies 4)
+(1) V1.1 contract §7.3 hook as written (fallback off, re-inject once, outbox only on commit):
+   plain_pre@15%  {'DEADLOCK': 967, 'ALL_DONE': 28, 'BLOCKED': 5}
+   all@10%        {'ALL_DONE': 917, 'BLOCKED': 40, 'DEADLOCK': 43}
+   all@25%        {'DEADLOCK': 299, 'ALL_DONE': 655, 'BLOCKED': 45, 'TERMINAL_UNNOTIFIED': 1}

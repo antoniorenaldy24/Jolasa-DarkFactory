@@ -1,0 +1,53 @@
+#!/usr/bin/env python3
+"""V1.2.1 lint: structure, genericity, invariant coverage."""
+import os, re, sys
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import tokcount as t
+_src = open(os.path.join(HERE, "lint.py")).read()
+DOMAIN = re.search(r'^DOMAIN = r"(.*)"$', _src, re.M).group(1).replace(r"\b(user", r"(?<![,\d])\b(user")
+BASE = sys.argv[1] if len(sys.argv) > 1 else os.path.join(HERE, "..", "mandates") + "/"
+COMMON = {
+ "turn begin first (no paste)": r"First call: `bin/run begin -- bin/turn begin` \(it reads the inbound message itself; never paste it\)",
+ "obey tool OUTCOME": r"Obey any OUTCOME a bin/\* tool prints",
+ "single send / no_reply": r"band_send_message with TO as the only mention and MESSAGE verbatim",
+ "band_no_reply": r"band_no_reply",
+ "header STAGE": r"^STAGE: <n>$", "header WO": r"^WORK_ORDER_ID: ", "header ATTEMPT k/3": r"^ATTEMPT: <k>/3$",
+ "header COMMIT_SHA": r"^COMMIT_SHA: <sha>$", "header ARTIFACTS": r"^ARTIFACTS: ", "header ACTION_REQUIRED": r"^ACTION_REQUIRED: ",
+ "header REASON": r"^REASON: ", "never hand-write header": r"never hand-write one",
+ "no ACK-only": r"ACK-only", "no plain text end": r"plain text", "no git writes": r"Run git write commands", "commit through bin/run": r"run `bin/run commit -- bin/turn commit",
+ "recall-breaker verbatim": r"If you write 'I think', 'I recall', or 'wait' twice about code state, stop thinking immediately and read or execute with a tool\.",
+ "timeout 120s": r"timeout 120s", "bg detach": r">/tmp/bg\.log 2>&1 </dev/null &", "≤4,000 chars": r"≤4,000 chars",
+ "20-call breaker": r"20 tool calls", "no rooms": r"create rooms", "no BAND memory": r"BAND memory/file storage",
+ "credentials": r"credentials", "bookend": r"^## BOOKEND",
+}
+ROLE = {
+ "lead-architect": {"human only terminal": r"human only on STAGE_DONE and STAGE_BLOCKED", "no questions": r"Ask the human anything",
+   "ASSUMPTION": r"ASSUMPTION-<xx>", "origin BASELINE/NEW/CHANGED": r"NEW, CHANGED or BASELINE", "reslice ≤3": r"≤3 smaller rows", "retest path": r"bin/turn commit --retest <REQ IDs>", "-c mode": r"bin/run <id> -c",
+   "never verification/": r"never verification/", "mechanical cases off-model": r"handled by bin/turn and never reach you"},
+ "core-builder": {"never read verification": r"Never read verification/", "anti-gaming": r"skip/xfail", "3 reflections": r"At most 3 fix-and-rerun reflections",
+   "offline boot": r"--network none --cpus 2 --memory 2g", "PORT": r"0\.0\.0\.0:\$PORT", "CDN ban": r"cdn\.tailwindcss\.com, unpkg\.com, fonts\.googleapis\.com, next/font/google", "commit via bin/run": r"bin/run commit -- bin/turn commit", "CSP": r"default-src 'self'",
+   "preflight attachable": r"bin/run pre -- bin/preflight.*while it prints RUNNING", "vendor-fetch": r"bin/vendor-fetch", "rollback awareness": r"starts from the last accepted code", "HEALTH cli": r"or cli args", "vendored": r"vendor/", "VERDICT.md": r"review/VERDICT\.md"},
+ "gate-verifier": {"tests before source": r"only after this stage's tests are committed", "ledger-only tests": r"only the ledger rows",
+   "gate.sh attachable": r"verification/gate\.sh run`; while it prints RUNNING", "committed tests": r"It tests the committed tests", "verify edit rule": r"During VERIFY, edit tests only after MUTANT_SURVIVED", "WEAK_TESTS": r"WEAK_TESTS", "fresh containers": r"fresh containers", "Phase A none": r"--network none \(Phase A\)", "Phase B internal": r"--internal network \(Phase B\)",
+   "external host reject": r"rejects any external host", "mutants": r"output-fault mutants", "YAML VERDICT": r"review/VERDICT\.md = gate\.sh's YAML frontmatter",
+   "verdict immutable": r"Edit a verdict's frontmatter", "no weakening": r"weaken or delete tests", "black-box repro": r"black-box repro"},
+}
+ok = True
+for f, inv in ROLE.items():
+    s = open(BASE + f + ".md").read(); L = s.splitlines()
+    first30 = "\n".join(L[:30]); e = t.estimate(s); mid = t.estimate_mid(s)
+    errs = []
+    for k in ("## 1. Ownership", "## 2. NEVER", "## 3. Turn contract", "ACTION_REQUIRED:"):
+        if k not in first30: errs.append("first30 missing " + k)
+    bk = [i for i, l in enumerate(L) if l.startswith("## BOOKEND")][0]
+    items = [l for l in L[bk+1:] if l.strip()]
+    if len(items) != 6 or not all(re.match(r"^[1-6]\. ", l) for l in items): errs.append("bookend not 6 lines")
+    for name, rx in {**COMMON, **inv}.items():
+        if not re.search(rx, s, re.M): errs.append("missing " + name)
+    dom = sorted(set(m.group(0) for m in re.finditer(DOMAIN, s, re.I)))
+    if dom: errs.append("domain terms " + str(dom))
+    if not (800 <= mid <= 1500) or e["heur"] > 2000: errs.append("budget")
+    print(f"{f:15s} central≈{mid} (c40 {e['c40']}, high {e['heur']}) lines={len(L)} checks={len(COMMON)+len(inv)} -> {'PASS' if not errs else errs}")
+    ok &= not errs
+sys.exit(0 if ok else 1)

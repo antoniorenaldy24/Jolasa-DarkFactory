@@ -1,0 +1,29 @@
+runs per scenario: 1000 | 4 stages, 5-10 WOs/stage, p_pass=0.65, re-slice 1->1..3, p_weak=0.03
+[no faults] {'ALL_DONE': 941, 'BLOCKED': 59} | runs with >1 terminal msg/stage: 0 (max 1) | turns avg/max=178/406
+      {'auto': 44465}
+[only dup @15%] {'ALL_DONE': 931, 'BLOCKED': 69} | runs with >1 terminal msg/stage: 0 (max 1) | turns avg/max=211/346
+      {'auto': 44664}
+[only crash_pre @15%] {'ALL_DONE': 948, 'BLOCKED': 52} | runs with >1 terminal msg/stage: 0 (max 1) | turns avg/max=209/359
+      {'auto': 44347}
+[only crash_post @15%] {'ALL_DONE': 951, 'BLOCKED': 49} | runs with >1 terminal msg/stage: 0 (max 1) | turns avg/max=211/347
+      {'auto': 44560, 'replay': 31724}
+[only plain_post @15%] {'ALL_DONE': 944, 'BLOCKED': 56} | runs with >1 terminal msg/stage: 0 (max 1) | turns avg/max=178/351
+      {'auto': 44344, 'hook_posted': 20183}
+[only plain_pre @15%] {'ALL_DONE': 940, 'BLOCKED': 60} | runs with >1 terminal msg/stage: 0 (max 1) | turns avg/max=207/360
+      {'auto': 45295, 'emergency': 411, 'reinject': 24011}
+[only misroute @15%] {'ALL_DONE': 923, 'BLOCKED': 77} | runs with >1 terminal msg/stage: 0 (max 1) | turns avg/max=209/370
+      {'auto': 44305, 'hook_corrected': 20087}
+[only double @15%] {'ALL_DONE': 933, 'BLOCKED': 67} | runs with >1 terminal msg/stage: 0 (max 1) | turns avg/max=207/410
+      {'auto': 44360, 'nudge': 8136, 'protocol': 35}
+[only garbled @15%] {'ALL_DONE': 941, 'BLOCKED': 59} | runs with >1 terminal msg/stage: 0 (max 1) | turns avg/max=206/449
+      {'auto': 44366, 'hook_corrected': 20015, 'nudge': 7984, 'protocol': 47}
+[only silent @15%] {'ALL_DONE': 940, 'BLOCKED': 60} | runs with >1 terminal msg/stage: 0 (max 1) | turns avg/max=207/360
+      {'auto': 45295, 'emergency': 411, 'reinject': 24011}
+[all @10%] {'ALL_DONE': 948, 'BLOCKED': 52} | runs with >1 terminal msg/stage: 0 (max 1) | turns avg/max=195/332
+      {'auto': 44710, 'emergency': 3, 'hook_corrected': 3157, 'hook_posted': 1493, 'nudge': 1294, 'protocol': 17, 'reinject': 3078, 'replay': 2086}
+[all @25%] {'ALL_DONE': 934, 'BLOCKED': 66} | runs with >1 terminal msg/stage: 0 (max 1) | turns avg/max=221/413
+      {'auto': 44239, 'emergency': 28, 'hook_corrected': 8153, 'hook_posted': 4056, 'nudge': 3522, 'protocol': 94, 'reinject': 7873, 'replay': 5320}
+[all @40%] {'ALL_DONE': 944, 'BLOCKED': 56} | runs with >1 terminal msg/stage: 0 (max 1) | turns avg/max=257/487
+      {'auto': 44408, 'emergency': 99, 'hook_corrected': 13920, 'hook_posted': 6746, 'nudge': 6539, 'protocol': 289, 'reinject': 13801, 'replay': 8911, 'terminal_absorbed': 4}
+[all @25%, no pre-run (model runs begin)] {'ALL_DONE': 934, 'BLOCKED': 66} | runs with >1 terminal msg/stage: 0 (max 1) | turns avg/max=221/413
+      {'auto': 44239, 'emergency': 28, 'hook_corrected': 20843, 'hook_posted': 4056, 'nudge': 3522, 'protocol': 94, 'reinject': 7873, 'replay': 5320}

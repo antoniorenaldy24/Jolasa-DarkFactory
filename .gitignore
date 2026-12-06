@@ -1,0 +1,23 @@
+# Credentials & local secrets (never committed)
+.env
+.env.*
+*.pem
+*.key
+*.p12
+*credentials*.json
+secrets/
+
+# Python / cache noise
+**/__pycache__/**
+*.pyc
+.pytest_cache/
+
+# Contract §1 & T26: build/dep artifacts ignored, except vendored deps under stage-*/vendor/
+**/node_modules/**
+**/.venv/**
+**/dist/**
+**/target/**
+**/.next/**
+**/build/**
+*.log
+!stage-*/vendor/**

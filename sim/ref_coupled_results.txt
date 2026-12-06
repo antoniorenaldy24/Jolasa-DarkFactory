@@ -1,0 +1,16 @@
+runs per row: 300 | real dfref.outbox on a real $DF_STATE per run
+[plain_pre @15%                      ] slot-v1.2.1 {'ALL_DONE': 290, 'BLOCKED': 10} | runs with a KEY re-injected beyond its cap: 99 | emergency=0 dropped=0
+[plain_pre @15%                      ] slot-patch  {'ALL_DONE': 281, 'BLOCKED': 19} | runs with a KEY re-injected beyond its cap: 0 | emergency=120 dropped=0
+[plain_pre @15%                      ] ref-keyed   {'ALL_DONE': 281, 'BLOCKED': 19} | runs with a KEY re-injected beyond its cap: 0 | emergency=120 dropped=0
+[false_no_reply @15%                 ] slot-v1.2.1 {'DEADLOCK': 300} | runs with a KEY re-injected beyond its cap: 0 | emergency=0 dropped=300
+[false_no_reply @15%                 ] slot-patch  {'ALL_DONE': 281, 'BLOCKED': 19} | runs with a KEY re-injected beyond its cap: 0 | emergency=120 dropped=0
+[false_no_reply @15%                 ] ref-keyed   {'ALL_DONE': 281, 'BLOCKED': 19} | runs with a KEY re-injected beyond its cap: 0 | emergency=120 dropped=0
+[all faults + false_no_reply @25%    ] slot-v1.2.1 {'DEADLOCK': 279, 'ALL_DONE': 19, 'BLOCKED': 2} | runs with a KEY re-injected beyond its cap: 0 | emergency=0 dropped=328
+[all faults + false_no_reply @25%    ] slot-patch  {'ALL_DONE': 284, 'BLOCKED': 16} | runs with a KEY re-injected beyond its cap: 1 | emergency=8 dropped=0
+[all faults + false_no_reply @25%    ] ref-keyed   {'ALL_DONE': 284, 'BLOCKED': 16} | runs with a KEY re-injected beyond its cap: 0 | emergency=9 dropped=0
+[builder stuck on WO-01 + dup @15%   ] slot-v1.2.1 {'LIVELOCK': 300} | runs with a KEY re-injected beyond its cap: 300 | emergency=0 dropped=0
+[builder stuck on WO-01 + dup @15%   ] slot-patch  {'BLOCKED': 300} | runs with a KEY re-injected beyond its cap: 0 | emergency=2589 dropped=0
+[builder stuck on WO-01 + dup @15%   ] ref-keyed   {'BLOCKED': 300} | runs with a KEY re-injected beyond its cap: 0 | emergency=2589 dropped=0
+[verifier stuck on WO-01 + all @25%  ] slot-v1.2.1 {'LIVELOCK': 300} | runs with a KEY re-injected beyond its cap: 300 | emergency=0 dropped=0
+[verifier stuck on WO-01 + all @25%  ] slot-patch  {'BLOCKED': 300} | runs with a KEY re-injected beyond its cap: 28 | emergency=2430 dropped=0
+[verifier stuck on WO-01 + all @25%  ] ref-keyed   {'BLOCKED': 300} | runs with a KEY re-injected beyond its cap: 0 | emergency=2432 dropped=0
