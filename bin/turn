@@ -1,0 +1,39 @@
+#!/usr/bin/env python3
+import os
+import sys
+
+_here = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(_here, "lib"))
+
+from dfturn.engine import RefusedError, cmd_begin, cmd_commit, cmd_emergency, cmd_sweep
+
+
+def main(argv: list[str]) -> int:
+    if not argv:
+        print("usage: bin/turn <begin|commit|emergency|sweep> [args]", file=sys.stderr)
+        return 2
+    sub = argv[0]
+    try:
+        if sub == "begin":
+            if len(argv) != 1:
+                print("REFUSED: bin/turn begin takes no arguments", file=sys.stderr)
+                return 2
+            text, rc = cmd_begin()
+        elif sub == "commit":
+            text, rc = cmd_commit(argv[1:])
+        elif sub == "emergency":
+            text, rc = cmd_emergency()
+        elif sub == "sweep":
+            text, rc = cmd_sweep()
+        else:
+            print(f"REFUSED: unknown subcommand {sub!r}", file=sys.stderr)
+            return 2
+    except RefusedError as exc:
+        print(f"REFUSED: {exc}")
+        return 3
+    print(text)
+    return rc
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

@@ -1,0 +1,383 @@
+import hashlib
+import json
+import os
+import shutil
+import subprocess
+import sys
+
+import pytest
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(ROOT, "bin", "lib"))
+
+from dfref import gitops, inbox, outbox
+from dfturn.protocol import hash_file_map, parse_header
+
+
+def _write(repo: str, rel: str, text: str) -> None:
+    p = os.path.join(repo, rel)
+    os.makedirs(os.path.dirname(p), exist_ok=True)
+    with open(p, "w", encoding="utf-8", newline="\n") as f:
+        f.write(text)
+
+
+def _setup_repo(tmp_path):
+    repo = str(tmp_path / "repo")
+    state = str(tmp_path / "state")
+    cfg_path = str(tmp_path / "config.json")
+    os.makedirs(repo)
+    for sub in ("inbox", "outbox", "confirmed", "counters", "turn", "receipts", "mutants", "jobs", "defer", "stash", "logs", "preflight"):
+        os.makedirs(os.path.join(state, sub), exist_ok=True)
+    with open(cfg_path, "w", encoding="utf-8") as f:
+        json.dump({
+            "turn_budget_s": 1200,
+            "reinject_cap": {"lead-architect": 3, "core-builder": 2, "gate-verifier": 2},
+            "defer_cap": 3,
+        }, f)
+
+    shutil.copytree(os.path.join(ROOT, "bin"), os.path.join(repo, "bin"))
+    shutil.copytree(os.path.join(ROOT, ".githooks"), os.path.join(repo, ".githooks"))
+    shutil.copy2(os.path.join(ROOT, ".gitignore"), os.path.join(repo, ".gitignore"))
+    shutil.copy2(os.path.join(ROOT, "FACTORY.md"), os.path.join(repo, "FACTORY.md"))
+    os.makedirs(os.path.join(repo, "plan"), exist_ok=True)
+    os.makedirs(os.path.join(repo, "review"), exist_ok=True)
+    os.makedirs(os.path.join(repo, "verification"), exist_ok=True)
+
+    subprocess.run(["git", "-C", repo, "init", "-b", "main"], check=True, capture_output=True)
+    subprocess.run(["git", "-C", repo, "config", "core.hooksPath", ".githooks"], check=True)
+    subprocess.run(["git", "-C", repo, "config", "user.name", "operator"], check=True)
+    subprocess.run(["git", "-C", repo, "config", "user.email", "operator@factory.local"], check=True)
+    subprocess.run(["git", "-C", repo, "add", "-A"], check=True)
+    env = dict(os.environ, **gitops.ident_env("operator"))
+    subprocess.run(["git", "-C", repo, "commit", "-q", "-m", "OPERATOR: init test repo"], check=True, env=env)
+    return repo, state, cfg_path
+
+
+def _env(repo: str, state: str, cfg: str, seat: str, extra: dict | None = None) -> dict:
+    e = dict(os.environ)
+    e.update({
+        "DF_REPO": repo,
+        "DF_STATE": state,
+        "DF_CONFIG": cfg,
+        "DF_MANIFEST": os.path.join(state, "nonexistent-manifest"),
+        "DF_SEAT": seat,
+    })
+    if extra:
+        e.update(extra)
+    return e
+
+
+def _preturn(repo: str, state: str, cfg: str, seat: str, sender: str, msg_id: str, body: str) -> dict:
+    p = subprocess.run(
+        [os.path.join(repo, "bin", "preturn-hook"), "--sender", sender, "--message-id", msg_id],
+        input=body,
+        text=True,
+        capture_output=True,
+        cwd=repo,
+        env=_env(repo, state, cfg, seat),
+    )
+    assert p.returncode == 0, f"preturn failed: rc={p.returncode}\nstdout={p.stdout}\nstderr={p.stderr}"
+    return json.loads(p.stdout)
+
+
+def _outbox(repo: str, state: str, cfg: str, seat: str, *args: str) -> dict:
+    p = subprocess.run(
+        [os.path.join(repo, "bin", "outbox-hook"), *args],
+        text=True,
+        capture_output=True,
+        cwd=repo,
+        env=_env(repo, state, cfg, seat),
+    )
+    assert p.returncode == 0, f"outbox failed: rc={p.returncode}\nstdout={p.stdout}\nstderr={p.stderr}"
+    return json.loads(p.stdout)
+
+
+def _run_turn_commit(repo: str, state: str, cfg: str, seat: str, *args: str) -> tuple[int, str]:
+    p = subprocess.run(
+        [os.path.join(repo, "bin", "run"), "commit", "--", "bin/turn", "commit", *args],
+        text=True,
+        capture_output=True,
+        cwd=repo,
+        env=_env(repo, state, cfg, seat),
+    )
+    return p.returncode, p.stdout
+
+
+def _extract_message(output: str) -> str:
+    idx = output.find("MESSAGE:\n")
+    assert idx != -1, f"MESSAGE block not found in:\n{output}"
+    return output[idx + len("MESSAGE:\n"):].strip()
+
+
+def _stamp_preflight(repo: str, state: str, stage: int) -> str:
+    old = os.environ.get("DF_STATE")
+    os.environ["DF_STATE"] = state
+    try:
+        tree = gitops.tree_of_worktree(repo, f"stage-{stage}")
+    finally:
+        if old is None:
+            os.environ.pop("DF_STATE", None)
+        else:
+            os.environ["DF_STATE"] = old
+    assert tree
+    p = os.path.join(state, "preflight", f"{tree}.ok")
+    with open(p, "w", encoding="utf-8") as f:
+        f.write("ok\n")
+    return tree
+
+
+def _write_receipt(repo: str, state: str, stage: int, wo: str, attempt: int, cand_sha: str, tree_sha: str, verdict: str, route: str, reason: str, scope: list[str]) -> dict:
+    v_dir = os.path.join(repo, f"verification/stage-{stage}")
+    fmap = {}
+    for cur, _, files in os.walk(v_dir):
+        for fn in sorted(files):
+            full = os.path.join(cur, fn)
+            rel = os.path.relpath(full, repo).replace(os.sep, "/")
+            fmap[rel] = open(full, "rb").read()
+    tests_sha = hash_file_map(fmap)
+    rc = {
+        "schema": "df.receipt/1.2",
+        "run_id": f"run-{stage}-{wo}-a{attempt}",
+        "key": f"S{stage}/{wo}/A{attempt}/VERIFY",
+        "stage": stage,
+        "work_order": wo,
+        "attempt": attempt,
+        "commit_sha": cand_sha,
+        "tree_sha": tree_sha,
+        "tests_sha256": tests_sha,
+        "tests_source": "HEAD",
+        "scope": scope,
+        "scope_hash": hashlib.sha256(",".join(sorted(scope)).encode()).hexdigest()[:16],
+        "verdict": verdict,
+        "route": route,
+        "reason": reason,
+        "signature": "deadbeef12345678" if verdict == "REJECT" else None,
+        "exit_codes": {"diff_audit": 0, "static_scan": 0, "docker_build": 0, "airgap_boot": 0, "isolated_suite": 0 if verdict == "ACCEPT" else 1, "mutation_smoke": 0},
+        "metrics": {"tests_total": len(scope), "tests_failed": 0 if verdict == "ACCEPT" else 1, "failing_ids": [] if verdict == "ACCEPT" else ["t::f"], "requests_seen": 5, "mutants": {"M1": "killed"}, "mutation": "ok", "durations_s": {}},
+        "gate_sha256": None,
+        "hmac": None,
+    }
+    p = os.path.join(state, "receipts", f"{stage}-{wo}-a{attempt}.json")
+    with open(p, "w", encoding="utf-8") as f:
+        json.dump(rc, f, indent=2)
+    return rc
+
+
+def test_full_two_stage_flow_and_t1_replay_t2_crash_recovery(tmp_path):
+    repo, state, cfg = _setup_repo(tmp_path)
+
+    res = _preturn(repo, state, cfg, "lead-architect", "@human", "m-disp-1", "Build an HTTP health service returning 200 on /health")
+    assert res["outcome"] == "WORK"
+    assert "DISPATCH" in res["raw_output"]
+
+    _write(repo, "plan/stage-1/ledger.md", (
+        "INTERFACE: http\n"
+        "HEALTH: /health\n"
+        'REQ-01 | NEW | GET /health returns 200 ok | GET /health status 200 | "returning 200 on /health"\n'
+    ))
+    _write(repo, "plan/stage-1/wo.md", (
+        "WO-01 | REQ-01 | Implement health endpoint | GET /health returns 200\n"
+    ))
+
+    rc, out = _run_turn_commit(repo, state, cfg, "lead-architect")
+    assert rc == 0, out
+    msg_wt = _extract_message(out)
+    hdr_wt = parse_header(msg_wt)
+    assert hdr_wt["action"] == "WRITE_TESTS" and hdr_wt["wo"] == "TESTS"
+
+    rep1 = _preturn(repo, state, cfg, "lead-architect", "@human", "m-disp-1-dup", "Build an HTTP health service returning 200 on /health")
+    assert rep1["outcome"] == "SEND"
+    assert "VIA: REPLAY" in rep1["message"]
+
+    _outbox(repo, state, cfg, "lead-architect", "--confirm", hdr_wt["commit_sha"])
+    rep2 = _preturn(repo, state, cfg, "lead-architect", "@human", "m-disp-1-dup2", "Build an HTTP health service returning 200 on /health")
+    assert rep2["outcome"] == "NO_REPLY"
+
+    res_v = _preturn(repo, state, cfg, "gate-verifier", "@lead-architect", "m-wt-1", msg_wt)
+    assert res_v["outcome"] == "WORK"
+    _write(repo, "verification/stage-1/test_health.py", (
+        "import pytest\n\n"
+        "@pytest.mark.req('REQ-01')\n"
+        "def test_health(http, base_url):\n"
+        "    r = http.get(base_url + '/health')\n"
+        "    assert r.status_code == 200\n"
+    ))
+    rc, out = _run_turn_commit(repo, state, cfg, "gate-verifier")
+    assert rc == 0, out
+    msg_tr = _extract_message(out)
+    _outbox(repo, state, cfg, "gate-verifier", "--confirm", parse_header(msg_tr)["commit_sha"])
+
+    res_auto_build = _preturn(repo, state, cfg, "lead-architect", "@gate-verifier", "m-tr-1", msg_tr)
+    assert res_auto_build["outcome"] == "SEND"
+    msg_build = res_auto_build["message"]
+    assert parse_header(msg_build)["action"] == "BUILD" and parse_header(msg_build)["wo"] == "WO-01"
+    _outbox(repo, state, cfg, "lead-architect", "--confirm", res_auto_build["commit"])
+
+    res_b1 = _preturn(repo, state, cfg, "core-builder", "@lead-architect", "m-b-1", msg_build)
+    assert res_b1["outcome"] == "WORK"
+    _write(repo, "stage-1/app.py", "print('ok')\n")
+    res_b1_redeliver = _preturn(repo, state, cfg, "core-builder", "@lead-architect", "m-b-1-retry", msg_build)
+    assert res_b1_redeliver["outcome"] == "WORK"
+    assert os.path.isfile(os.path.join(repo, "stage-1/app.py"))
+
+    rc_no_pre, out_no_pre = _run_turn_commit(repo, state, cfg, "core-builder", "--action", "VERIFY")
+    assert rc_no_pre == 3 and "preflight" in out_no_pre
+
+    tree1 = _stamp_preflight(repo, state, 1)
+    rc, out = _run_turn_commit(repo, state, cfg, "core-builder", "--action", "VERIFY")
+    assert rc == 0, out
+    msg_ver = _extract_message(out)
+    cand_sha = parse_header(msg_ver)["commit_sha"]
+    _outbox(repo, state, cfg, "core-builder", "--confirm", cand_sha)
+
+    res_gv = _preturn(repo, state, cfg, "gate-verifier", "@core-builder", "m-v-1", msg_ver)
+    assert res_gv["outcome"] == "WORK"
+    _write_receipt(repo, state, 1, "WO-01", 1, cand_sha, tree1, "ACCEPT", "ACCEPTED", "NONE", ["REQ-01"])
+    rc, out = _run_turn_commit(repo, state, cfg, "gate-verifier")
+    assert rc == 0, out
+    msg_acc = _extract_message(out)
+    assert parse_header(msg_acc)["action"] == "ACCEPTED"
+    _outbox(repo, state, cfg, "gate-verifier", "--confirm", parse_header(msg_acc)["commit_sha"])
+
+    res_done = _preturn(repo, state, cfg, "lead-architect", "@gate-verifier", "m-acc-1", msg_acc)
+    assert res_done["outcome"] == "SEND"
+    assert res_done["to"] == "@human"
+    assert parse_header(res_done["message"])["action"] == "STAGE_DONE"
+    _outbox(repo, state, cfg, "lead-architect", "--confirm", res_done["commit"])
+
+    frozen = open(os.path.join(repo, "plan/frozen"), encoding="utf-8").read()
+    assert "stage-1/" in frozen
+
+    res_d2 = _preturn(repo, state, cfg, "lead-architect", "@human", "m-disp-2", "Stage 2: add /version returning 200")
+    assert res_d2["outcome"] == "WORK"
+    assert os.path.isfile(os.path.join(repo, "stage-2/app.py"))
+    _write(repo, "plan/stage-2/ledger.md", (
+        "INTERFACE: http\n"
+        "HEALTH: /health\n"
+        'REQ-01 | BASELINE | GET /health returns 200 ok | GET /health status 200 | "stage-1"\n'
+        'REQ-02 | NEW | GET /version returns 200 | GET /version status 200 | "add /version returning 200"\n'
+    ))
+    _write(repo, "plan/stage-2/wo.md", (
+        "WO-01 | REQ-02 | Add version endpoint | GET /version returns 200\n"
+    ))
+    rc, out = _run_turn_commit(repo, state, cfg, "lead-architect")
+    assert rc == 0, out
+    assert parse_header(_extract_message(out))["stage"] == 2
+
+
+def test_t15_abandoned_turn_reinject_emergency_and_sweep(tmp_path):
+    repo, state, cfg = _setup_repo(tmp_path)
+
+    res = _preturn(repo, state, cfg, "lead-architect", "@human", "m-d1", "Build CLI echo tool")
+    assert res["outcome"] == "WORK"
+    tkey = res["turn_key"]
+
+    for _ in range(3):
+        dec = _outbox(repo, state, cfg, "lead-architect", "--turn-key", tkey, "--no-reply-called", "1")
+        assert dec["decision"] == "REINJECT"
+
+    dec_em = _outbox(repo, state, cfg, "lead-architect", "--turn-key", tkey)
+    assert dec_em["decision"] == "EMERGENCY"
+    assert dec_em["to"] == "@human"
+    assert parse_header(dec_em["message"])["action"] == "STAGE_BLOCKED"
+
+    sw = _outbox(repo, state, cfg, "lead-architect", "--sweep")
+    assert len(sw["pending"]) == 1
+    assert sw["pending"][0]["slot"]["commit"] == dec_em["commit"]
+
+    _outbox(repo, state, cfg, "lead-architect", "--confirm", dec_em["commit"])
+    sw2 = _outbox(repo, state, cfg, "lead-architect", "--sweep")
+    assert sw2["pending"] == []
+
+
+def test_t25_clarify_retest_and_tests_escalation(tmp_path):
+    repo, state, cfg = _setup_repo(tmp_path)
+
+    _preturn(repo, state, cfg, "lead-architect", "@human", "m-d1", "Build calculator")
+    _write(repo, "plan/stage-1/ledger.md", (
+        "INTERFACE: http\n"
+        "HEALTH: /health\n"
+        'REQ-01 | NEW | POST /add sums two ints | returns sum | "calculator"\n'
+    ))
+    _write(repo, "plan/stage-1/wo.md", "WO-01 | REQ-01 | Add endpoint | returns sum\n")
+    rc, out = _run_turn_commit(repo, state, cfg, "lead-architect")
+    assert rc == 0
+    msg_wt = _extract_message(out)
+    _outbox(repo, state, cfg, "lead-architect", "--confirm", parse_header(msg_wt)["commit_sha"])
+
+    _preturn(repo, state, cfg, "gate-verifier", "@lead-architect", "m-wt-1", msg_wt)
+    rc, out = _run_turn_commit(repo, state, cfg, "gate-verifier", "--action", "ESCALATE", "--reason", "NO_PROGRESS")
+    assert rc == 0, out
+    msg_esc_tests = _extract_message(out)
+    _outbox(repo, state, cfg, "gate-verifier", "--confirm", parse_header(msg_esc_tests)["commit_sha"])
+
+    res_auto_tr = _preturn(repo, state, cfg, "lead-architect", "@gate-verifier", "m-et-1", msg_esc_tests)
+    assert res_auto_tr["outcome"] == "SEND"
+    hdr_tr1 = parse_header(res_auto_tr["message"])
+    assert hdr_tr1["action"] == "WRITE_TESTS" and hdr_tr1["wo"] == "TESTS.r1"
+    _outbox(repo, state, cfg, "lead-architect", "--confirm", res_auto_tr["commit"])
+
+    _preturn(repo, state, cfg, "gate-verifier", "@lead-architect", "m-wt-2", res_auto_tr["message"])
+    _write(repo, "verification/stage-1/test_calc.py", (
+        "import pytest\n\n"
+        "@pytest.mark.req('REQ-01')\n"
+        "def test_add(http, base_url):\n"
+        "    assert http.post(base_url + '/add', json={'a': 1, 'b': 2}).status_code == 200\n"
+    ))
+    rc, out = _run_turn_commit(repo, state, cfg, "gate-verifier")
+    assert rc == 0, out
+    msg_tr = _extract_message(out)
+    _outbox(repo, state, cfg, "gate-verifier", "--confirm", parse_header(msg_tr)["commit_sha"])
+
+    res_b = _preturn(repo, state, cfg, "lead-architect", "@gate-verifier", "m-tr-2", msg_tr)
+    assert res_b["outcome"] == "SEND"
+    msg_b = res_b["message"]
+    _outbox(repo, state, cfg, "lead-architect", "--confirm", res_b["commit"])
+
+    _preturn(repo, state, cfg, "core-builder", "@lead-architect", "m-b-1", msg_b)
+    rc, out = _run_turn_commit(repo, state, cfg, "core-builder", "--action", "BLOCKED", "--reason", "AMBIGUOUS", "--note", "Need float or int spec")
+    assert rc == 0, out
+    msg_blk = _extract_message(out)
+    _outbox(repo, state, cfg, "core-builder", "--confirm", parse_header(msg_blk)["commit_sha"])
+
+    res_l = _preturn(repo, state, cfg, "lead-architect", "@core-builder", "m-blk-1", msg_blk)
+    assert res_l["outcome"] == "WORK"
+    _write(repo, "plan/stage-1/ledger.md", (
+        "INTERFACE: http\n"
+        "HEALTH: /health\n"
+        'REQ-01 | NEW | POST /add sums two 64-bit integers | returns integer sum | "calculator"\n'
+    ))
+    rc, out = _run_turn_commit(repo, state, cfg, "lead-architect")
+    assert rc == 0, out
+    hdr_clar = parse_header(_extract_message(out))
+    assert hdr_clar["action"] == "WRITE_TESTS" and hdr_clar["wo"] == "TESTS.r2"
+    st = json.load(open(os.path.join(repo, "plan/stage-1/state.json"), encoding="utf-8"))
+    assert "WO-01.r1a" in st["wo"] and st["wo"]["WO-01.r1a"]["restore"] == "keep"
+    assert st["changed_reqs"] == ["REQ-01"]
+    _outbox(repo, state, cfg, "lead-architect", "--confirm", hdr_clar["commit_sha"])
+
+    _preturn(repo, state, cfg, "gate-verifier", "@lead-architect", "m-wt-3", _extract_message(out))
+    rc, out = _run_turn_commit(repo, state, cfg, "gate-verifier")
+    assert rc == 0, out
+    _outbox(repo, state, cfg, "gate-verifier", "--confirm", parse_header(_extract_message(out))["commit_sha"])
+
+    res_b2 = _preturn(repo, state, cfg, "lead-architect", "@gate-verifier", "m-tr-3", _extract_message(out))
+    assert res_b2["outcome"] == "SEND"
+    assert parse_header(res_b2["message"])["wo"] == "WO-01.r1a"
+    _outbox(repo, state, cfg, "lead-architect", "--confirm", res_b2["commit"])
+
+    _preturn(repo, state, cfg, "core-builder", "@lead-architect", "m-b-2", res_b2["message"])
+    rc, out = _run_turn_commit(repo, state, cfg, "core-builder", "--action", "BLOCKED", "--reason", "DISPUTE", "--note", "Test expects wrong field")
+    assert rc == 0, out
+    msg_blk2 = _extract_message(out)
+    _outbox(repo, state, cfg, "core-builder", "--confirm", parse_header(msg_blk2)["commit_sha"])
+
+    res_l2 = _preturn(repo, state, cfg, "lead-architect", "@core-builder", "m-blk-2", msg_blk2)
+    assert res_l2["outcome"] == "WORK"
+    rc, out = _run_turn_commit(repo, state, cfg, "lead-architect", "--retest", "REQ-01")
+    assert rc == 0, out
+    hdr_rt = parse_header(_extract_message(out))
+    assert hdr_rt["action"] == "WRITE_TESTS" and hdr_rt["wo"] == "TESTS.r3"
+    st2 = json.load(open(os.path.join(repo, "plan/stage-1/state.json"), encoding="utf-8"))
+    assert st2["retest_reqs"] == ["REQ-01"]
+    assert "WO-01.r2a" in st2["wo"] and st2["wo"]["WO-01.r2a"]["restore"] == "keep"

@@ -1,0 +1,439 @@
+import asyncio
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+from typing import Any, Sequence
+
+import band
+from band.adapters.opencode.adapter import OpencodeAdapter
+from band.adapters.opencode.config import OpencodeAdapterConfig
+from band_rest.client import RestClient
+from band_rest.types.chat_message_request import ChatMessageRequest
+from band_rest.types.chat_message_request_mentions_item import (
+    ChatMessageRequestMentionsItem,
+)
+
+from dfref import outbox
+from dfref.atomic import read_json, write_json
+from dfref.paths import SEATS, state_dir
+
+DENIED_TOOL_FRAGMENTS = (
+    "create_chatroom",
+    "store_memory",
+    "get_memory",
+    "list_memories",
+    "archive_memory",
+    "supersede_memory",
+    "list_room_files",
+    "read_room_file",
+    "send_room_file",
+)
+
+
+def load_handle_map() -> dict[str, str]:
+    path = os.environ.get("DF_HANDLES_FILE", "/opt/darkfactory/handles.json")
+    raw = read_json(path, {}) or {}
+    mapping: dict[str, str] = {str(k).lstrip("@").lower(): str(v).lstrip("@") for k, v in raw.items()}
+    for seat in SEATS:
+        env_key = f"DF_HANDLE_{seat.upper().replace('-', '_')}"
+        val = os.environ.get(env_key, "").strip().lstrip("@")
+        if val:
+            mapping[seat] = val
+    return mapping
+
+
+def reverse_seat_from_sender(
+    sender_type: str,
+    sender_name: str | None,
+    sender_id: str,
+    metadata: dict[str, Any] | None,
+    handle_map: dict[str, str],
+) -> str:
+    meta = metadata or {}
+    meta_handle = str(meta.get("sender_handle") or meta.get("handle") or "").strip().lstrip("@")
+    if sender_type == "User":
+        val = meta_handle or (sender_name or "").strip().lstrip("@") or sender_id
+        return f"@{val}"
+    candidates = [
+        meta_handle.lower(),
+        (sender_name or "").strip().lstrip("@").lower(),
+        sender_id.strip().lower(),
+    ]
+    for seat, mapped in handle_map.items():
+        m_low = mapped.lower()
+        slug = m_low.rsplit("/", 1)[-1]
+        for c in candidates:
+            if not c:
+                continue
+            if c == seat or c == m_low or c == slug or c.endswith("/" + seat) or c.endswith("/" + slug):
+                return f"@{seat}"
+    for seat in SEATS:
+        for c in candidates:
+            if c == seat or c.endswith("/" + seat) or c.replace(" ", "-") == seat:
+                return f"@{seat}"
+    val = meta_handle or (sender_name or "").strip().lstrip("@") or sender_id
+    return f"@{val}"
+
+
+def resolve_band_handle(to_target: str, handle_map: dict[str, str]) -> str:
+    clean = (to_target or "").strip().lstrip("@")
+    low = clean.lower()
+    if low in handle_map:
+        return handle_map[low]
+    return clean
+
+
+def resolve_agent_id(rest_url: str, api_key: str) -> str:
+    env_id = os.environ.get("BAND_AGENT_ID", "").strip()
+    if env_id:
+        return env_id
+    client = RestClient(base_url=rest_url, api_key=api_key)
+    resp = client.agent_api_identity.get_agent_me()
+    data = getattr(resp, "data", resp)
+    agent_id = getattr(data, "id", None) or getattr(data, "agent_id", None)
+    if not agent_id:
+        raise RuntimeError(f"Unable to resolve agent_id from {resp!r}")
+    return str(agent_id)
+
+
+def _normalize_mentions(mentions: Any) -> list[str]:
+    out: list[str] = []
+    if not mentions:
+        return out
+    for item in mentions:
+        if isinstance(item, str):
+            out.append(item)
+        elif isinstance(item, dict):
+            val = item.get("handle") or item.get("name") or item.get("id")
+            if val:
+                out.append(str(val))
+    return out
+
+
+class ToolCallRecorder:
+    def __init__(self, inner: Any) -> None:
+        self._inner = inner
+        self.calls: list[dict[str, Any]] = []
+        self.settled: bool = False
+
+    def __getattr__(self, name: str) -> Any:
+        if any(frag in name for frag in DENIED_TOOL_FRAGMENTS):
+            async def _denied(*_args: Any, **_kwargs: Any) -> Any:
+                raise PermissionError(f"Tool {name} is denied by Dark Factory policy")
+            return _denied
+        return getattr(self._inner, name)
+
+    async def send_message(
+        self,
+        content: str,
+        mentions: Any = None,
+        *,
+        attachment_ids: list[str] | None = None,
+    ) -> Any:
+        self.calls.append({
+            "name": "band_send_message",
+            "args": {"content": content, "mentions": _normalize_mentions(mentions)},
+        })
+        self.settled = True
+        return await self._inner.send_message(content, mentions, attachment_ids=attachment_ids)
+
+    async def no_reply(self, reason: str | None = None) -> dict[str, str]:
+        self.calls.append({"name": "band_no_reply", "args": {"reason": reason}})
+        self.settled = True
+        return await self._inner.no_reply(reason)
+
+    async def execute_tool_call(self, name: str, arguments: dict[str, Any], *args: Any, **kwargs: Any) -> Any:
+        if any(frag in name for frag in DENIED_TOOL_FRAGMENTS):
+            raise PermissionError(f"Tool {name} is denied by Dark Factory policy")
+        if name in ("band_send_message", "send_message"):
+            self.calls.append({
+                "name": "band_send_message",
+                "args": {
+                    "content": arguments.get("content") or arguments.get("message") or "",
+                    "mentions": _normalize_mentions(arguments.get("mentions")),
+                },
+            })
+            self.settled = True
+        elif name in ("band_no_reply", "no_reply"):
+            self.calls.append({"name": "band_no_reply", "args": {"reason": arguments.get("reason")}})
+            self.settled = True
+        return await self._inner.execute_tool_call(name, arguments, *args, **kwargs)
+
+    async def execute_tool_call_structured(self, name: str, arguments: dict[str, Any], *args: Any, **kwargs: Any) -> Any:
+        if any(frag in name for frag in DENIED_TOOL_FRAGMENTS):
+            raise PermissionError(f"Tool {name} is denied by Dark Factory policy")
+        if name in ("band_send_message", "send_message"):
+            self.calls.append({
+                "name": "band_send_message",
+                "args": {
+                    "content": arguments.get("content") or arguments.get("message") or "",
+                    "mentions": _normalize_mentions(arguments.get("mentions")),
+                },
+            })
+            self.settled = True
+        elif name in ("band_no_reply", "no_reply"):
+            self.calls.append({"name": "band_no_reply", "args": {"reason": arguments.get("reason")}})
+            self.settled = True
+        return await self._inner.execute_tool_call_structured(name, arguments, *args, **kwargs)
+
+
+class DarkFactoryAdapter(OpencodeAdapter):
+    def __init__(
+        self,
+        *,
+        seat: str,
+        repo: str,
+        opencode_url: str = "http://127.0.0.1:4096",
+        provider_id: str | None = None,
+        model_id: str | None = None,
+        turn_timeout_s: float = 1200.0,
+        skip_preflight: bool = False,
+    ) -> None:
+        mandate_path = Path(repo) / "mandates" / f"{seat}.md"
+        mandate_text = mandate_path.read_text(encoding="utf-8") if mandate_path.is_file() else ""
+        cfg = OpencodeAdapterConfig(
+            base_url=opencode_url,
+            directory=repo,
+            provider_id=provider_id,
+            model_id=model_id,
+            custom_section=mandate_text,
+            include_base_instructions=False,
+            fallback_send_agent_text=False,
+            turn_timeout_s=turn_timeout_s,
+            approval_mode="auto_accept",
+            question_mode="auto_reject",
+        )
+        super().__init__(config=cfg)
+        self._seat = seat
+        self._repo = repo
+        self._skip_preflight = skip_preflight
+        self._rest = None
+        self._bg_tasks: set[asyncio.Task[None]] = set()
+        self._poller_task: asyncio.Task[None] | None = None
+
+    async def _preflight_server(self) -> None:
+        if self._skip_preflight:
+            return
+        await super()._preflight_server()
+
+    def _mcp_tool_visibility(self) -> dict[str, bool]:
+        vis = dict(super()._mcp_tool_visibility())
+        for key in list(vis.keys()):
+            if any(frag in key for frag in DENIED_TOOL_FRAGMENTS):
+                vis[key] = False
+        prefix = getattr(self, "_mcp_server_name", "band")
+        for frag in DENIED_TOOL_FRAGMENTS:
+            vis[f"{prefix}_{frag}"] = False
+            vis[f"band_{frag}"] = False
+        return vis
+
+    def _hook_env(self) -> dict[str, str]:
+        env = dict(os.environ)
+        env["DF_SEAT"] = self._seat
+        env["DF_REPO"] = self._repo
+        env["DF_STATE"] = state_dir()
+        return env
+
+    def _run_preturn_hook(self, sender: str, message_id: str, body: str) -> dict[str, Any]:
+        p = subprocess.run(
+            [os.path.join(self._repo, "bin", "preturn-hook"), "--sender", sender, "--message-id", message_id],
+            input=body,
+            text=True,
+            capture_output=True,
+            cwd=self._repo,
+            env=self._hook_env(),
+            check=False,
+        )
+        if p.returncode != 0:
+            raise RuntimeError(f"preturn-hook rc={p.returncode}: {p.stdout} {p.stderr}")
+        return json.loads(p.stdout)
+
+    def _run_outbox_hook(self, *args: str) -> dict[str, Any]:
+        p = subprocess.run(
+            [os.path.join(self._repo, "bin", "outbox-hook"), *args],
+            text=True,
+            capture_output=True,
+            cwd=self._repo,
+            env=self._hook_env(),
+            check=False,
+        )
+        if p.returncode != 0:
+            raise RuntimeError(f"outbox-hook rc={p.returncode}: {p.stdout} {p.stderr}")
+        return json.loads(p.stdout)
+
+    def _room_file(self) -> str:
+        return os.path.join(state_dir(), "turn", f"{self._seat}-room.json")
+
+    def _save_room_id(self, room_id: str) -> None:
+        write_json(self._room_file(), {"room_id": room_id})
+
+    def _load_room_id(self) -> str | None:
+        env_room = os.environ.get("DF_ROOM_ID", "").strip()
+        if env_room:
+            return env_room
+        rec = read_json(self._room_file(), {}) or {}
+        return rec.get("room_id")
+
+    async def _post_via_tools(self, tools: Any, to_target: str, message: str) -> None:
+        hmap = load_handle_map()
+        handle = resolve_band_handle(to_target, hmap)
+        mentions = [{"handle": handle}] if handle else None
+        await tools.send_message(message, mentions=mentions)
+
+    async def _post_unsolicited(self, room_id: str, to_target: str, message: str) -> None:
+        rest = self.require_rest_client(self._rest)
+        hmap = load_handle_map()
+        handle = resolve_band_handle(to_target, hmap)
+        mentions = [ChatMessageRequestMentionsItem(handle=handle)] if handle else []
+        req = ChatMessageRequest(content=message, mentions=mentions)
+        await rest.agent_api_messages.create_agent_chat_message(room_id, message=req)
+
+    def _spawn_bg(self, coro: Any) -> None:
+        task = asyncio.create_task(coro)
+        self._bg_tasks.add(task)
+        task.add_done_callback(self._bg_tasks.discard)
+
+    async def _delayed_reinject(self, room_id: str, body: str) -> None:
+        await asyncio.sleep(1.5)
+        await self._post_unsolicited(room_id, f"@{self._seat}", body)
+
+    async def _defer_poller_loop(self) -> None:
+        defer_path = os.path.join(state_dir(), "defer", f"{self._seat}.json")
+        while True:
+            await asyncio.sleep(2.0)
+            rec = read_json(defer_path)
+            if not rec:
+                continue
+            jid = rec.get("jid")
+            meta = read_json(os.path.join(state_dir(), "jobs", str(jid), "meta.json")) if jid else None
+            if meta is None or meta.get("done"):
+                try:
+                    os.unlink(defer_path)
+                except FileNotFoundError:
+                    pass
+                room_id = self._load_room_id()
+                inb = read_json(os.path.join(state_dir(), "inbox", f"{self._seat}.json"), {}) or {}
+                body = inb.get("body", "")
+                if room_id and body:
+                    try:
+                        await self._post_unsolicited(room_id, f"@{self._seat}", body)
+                    except Exception:
+                        pass
+
+    async def startup_sweep(self) -> list[str]:
+        posted: list[str] = []
+        room_id = self._load_room_id()
+        if not room_id:
+            return posted
+        for seat, slot in outbox.sweep([self._seat]):
+            if seat != self._seat:
+                continue
+            to_target = slot.get("to") or ""
+            msg = slot.get("message") or ""
+            commit = slot.get("commit")
+            if msg and to_target:
+                await self._post_unsolicited(room_id, to_target, msg)
+                if commit:
+                    self._run_outbox_hook("--confirm", commit)
+                    posted.append(commit)
+        return posted
+
+    async def on_started(self, agent_name: str, agent_description: str) -> None:
+        await super().on_started(agent_name, agent_description)
+        self._rest = self.build_rest_client()
+        await self.startup_sweep()
+        if self._poller_task is None:
+            self._poller_task = asyncio.create_task(self._defer_poller_loop())
+
+    async def on_turn(
+        self,
+        messages: Sequence[band.PlatformMessage],
+        tools: Any,
+        history: Any,
+        participants_msg: str | None,
+        contacts_msg: str | None,
+        *,
+        is_session_bootstrap: bool,
+        room_id: str,
+    ) -> None:
+        self._save_room_id(room_id)
+        last = messages[-1]
+        hmap = load_handle_map()
+        sender = reverse_seat_from_sender(
+            last.sender_type,
+            last.sender_name,
+            last.sender_id,
+            last.metadata,
+            hmap,
+        )
+        pre = self._run_preturn_hook(sender, last.id, last.content)
+        outcome = pre.get("outcome")
+        turn_key = pre.get("turn_key") or ""
+
+        if outcome == "NO_REPLY":
+            await tools.no_reply(pre.get("why") or "preturn_no_reply")
+            return
+
+        if outcome == "SEND":
+            await self._post_via_tools(tools, pre.get("to") or "", pre.get("message") or "")
+            if pre.get("commit"):
+                self._run_outbox_hook("--confirm", pre["commit"])
+            return
+
+        recorder = ToolCallRecorder(tools)
+        try:
+            await super().on_turn(
+                messages,
+                recorder,
+                history,
+                participants_msg,
+                contacts_msg,
+                is_session_bootstrap=is_session_bootstrap,
+                room_id=room_id,
+            )
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            pass
+
+        dec = self._run_outbox_hook(
+            "--turn-key",
+            turn_key,
+            "--tool-calls-json",
+            json.dumps(recorder.calls),
+        )
+        decision = dec.get("decision")
+
+        if decision == "CONFIRMED":
+            return
+
+        if decision == "DEFER_WAIT":
+            if not recorder.settled:
+                await tools.no_reply("deferred_job_waiting")
+            return
+
+        if decision == "SETTLE_NO_REPLY":
+            if not recorder.settled:
+                await tools.no_reply("slot_no_reply")
+            return
+
+        if decision in ("POST_SLOT", "EMERGENCY"):
+            to_target = dec.get("to") or ""
+            msg = dec.get("message") or ""
+            commit = dec.get("commit")
+            if msg and to_target:
+                if not recorder.settled:
+                    await self._post_via_tools(tools, to_target, msg)
+                else:
+                    await self._post_unsolicited(room_id, to_target, msg)
+                if commit:
+                    self._run_outbox_hook("--confirm", commit)
+            return
+
+        if decision == "REINJECT":
+            if not recorder.settled:
+                await tools.no_reply("reinject_pending")
+            self._spawn_bg(self._delayed_reinject(room_id, last.content))
+            return

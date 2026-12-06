@@ -1,0 +1,60 @@
+#!/usr/bin/env python3
+import argparse
+import asyncio
+import inspect
+import os
+import sys
+
+_here = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(_here, "lib"))
+
+import band
+from dfref.paths import SEATS
+from dfturn.adapter import DarkFactoryAdapter, resolve_agent_id
+
+
+def main(argv: list[str]) -> int:
+    ap = argparse.ArgumentParser(prog="bin/band-adapter")
+    ap.add_argument("--seat", required=True, choices=SEATS)
+    ap.add_argument("--repo", default=os.environ.get("DF_REPO", os.getcwd()))
+    ap.add_argument("--opencode-url", default=os.environ.get("OPENCODE_BASE_URL", "http://127.0.0.1:4096"))
+    ap.add_argument("--provider-id", default=os.environ.get("OPENCODE_PROVIDER_ID"))
+    ap.add_argument("--model-id", default=os.environ.get("OPENCODE_MODEL_ID"))
+    ap.add_argument("--turn-timeout", type=float, default=float(os.environ.get("DF_TURN_BUDGET_S", "1200")))
+    ap.add_argument("--rest-url", default=os.environ.get("BAND_REST_URL", "https://app.band.ai"))
+    ap.add_argument("--ws-url", default=os.environ.get("BAND_WS_URL", "wss://app.band.ai/api/v1/socket/websocket"))
+    args = ap.parse_args(argv)
+
+    api_key = os.environ.get("BAND_API_KEY", "").strip()
+    if not api_key:
+        print("BAND_API_KEY is required in adapter environment", file=sys.stderr)
+        return 2
+
+    os.environ["DF_SEAT"] = args.seat
+    os.environ["DF_REPO"] = os.path.abspath(args.repo)
+    agent_id = resolve_agent_id(args.rest_url, api_key)
+
+    adapter = DarkFactoryAdapter(
+        seat=args.seat,
+        repo=os.path.abspath(args.repo),
+        opencode_url=args.opencode_url,
+        provider_id=args.provider_id,
+        model_id=args.model_id,
+        turn_timeout_s=args.turn_timeout,
+    )
+    agent = band.Agent.create(
+        adapter=adapter,
+        agent_id=agent_id,
+        api_key=api_key,
+        ws_url=args.ws_url,
+        rest_url=args.rest_url,
+    )
+    if inspect.iscoroutinefunction(agent.run):
+        asyncio.run(agent.run())
+    else:
+        agent.run()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

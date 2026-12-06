@@ -1,0 +1,1673 @@
+import hashlib
+import json
+import os
+import re
+import shutil
+import subprocess
+import time
+
+from dfref import gitops, guards, inbox, outbox, procs
+from dfref.atomic import read_json, write_json
+from dfref.paths import SEATS, state_dir
+from dfturn.plan import (
+    base_wo_id,
+    diff_ledger_reqs,
+    extract_defects_section,
+    next_revision_index,
+    next_tests_revision,
+    parse_ledger,
+    parse_wo,
+    render_gate_env,
+    render_stage_report,
+    render_verdict_frontmatter,
+    validate_defects,
+    validate_dispatch_plan,
+)
+from dfturn.protocol import (
+    TERMINAL_ACTIONS,
+    format_commit_body,
+    format_commit_subject,
+    format_message,
+    hash_file_map,
+    is_seat_sender,
+    make_key,
+    parse_commit_event,
+    parse_header,
+    route_for,
+    route_seat_name,
+    verify_infra_manifest,
+)
+
+STATE_RX = re.compile(r"^plan/stage-(\d+)/state\.json$")
+BLOCKED_REASONS = {"REFLECTIONS", "NO_PROGRESS", "AMBIGUOUS", "DISPUTE"}
+
+
+class RefusedError(Exception):
+    pass
+
+
+def _repo() -> str:
+    return os.environ.get("DF_REPO", os.getcwd())
+
+
+def _seat() -> str:
+    s = os.environ.get("DF_SEAT", "").strip()
+    if s not in SEATS:
+        raise RefusedError(f"invalid DF_SEAT={s!r}")
+    return s
+
+
+def _turn_path(seat: str) -> str:
+    return os.path.join(state_dir(), "turn", f"{seat}.json")
+
+
+def _nudged_path() -> str:
+    return os.path.join(state_dir(), "nudged.json")
+
+
+def _config() -> dict:
+    path = os.environ.get("DF_CONFIG", "/opt/darkfactory/config.json")
+    return read_json(path, {}) or {}
+
+
+def _manifest_path() -> str:
+    return os.environ.get("DF_MANIFEST", "/opt/darkfactory/manifest.sha256")
+
+
+def _head_stages(repo: str) -> dict[int, dict]:
+    if not gitops.has_head(repo):
+        return {}
+    out: dict[int, dict] = {}
+    ls = gitops.git(repo, "ls-tree", "-r", "--name-only", "HEAD", "plan/", check=False).stdout.split()
+    for p in ls:
+        m = STATE_RX.match(p)
+        if m:
+            raw = gitops.git(repo, "show", f"HEAD:{p}").stdout
+            out[int(m.group(1))] = json.loads(raw)
+    return out
+
+
+def _read_head_file(repo: str, rel: str) -> str | None:
+    if not gitops.has_head(repo):
+        return None
+    r = gitops.git(repo, "show", f"HEAD:{rel}", check=False)
+    return r.stdout if r.returncode == 0 else None
+
+
+def _read_head_tree_files(repo: str, prefix: str) -> dict[str, bytes]:
+    if not gitops.has_head(repo):
+        return {}
+    r = gitops.git(repo, "ls-tree", "-r", "--name-only", "HEAD", prefix, check=False)
+    if r.returncode != 0:
+        return {}
+    out: dict[str, bytes] = {}
+    for rel in r.stdout.splitlines():
+        rel = rel.strip()
+        if not rel:
+            continue
+        p = subprocess.run(["git", "-C", repo, "show", f"HEAD:{rel}"], capture_output=True, check=True)
+        out[rel] = p.stdout
+    return out
+
+
+def _read_worktree_files(repo: str, prefix: str) -> dict[str, bytes]:
+    root = os.path.join(repo, prefix.rstrip("/"))
+    if not os.path.isdir(root):
+        return {}
+    out: dict[str, bytes] = {}
+    for cur, dirs, files in os.walk(root):
+        dirs[:] = sorted(d for d in dirs if d != "__pycache__")
+        for fn in sorted(files):
+            if fn.endswith(".pyc"):
+                continue
+            full = os.path.join(cur, fn)
+            rel = os.path.relpath(full, repo).replace(os.sep, "/")
+            out[rel] = open(full, "rb").read()
+    return out
+
+
+def _is_ancestor(repo: str, sha: str) -> bool:
+    if not gitops.has_head(repo):
+        return False
+    return gitops.git(repo, "merge-base", "--is-ancestor", sha, "HEAD", check=False).returncode == 0
+
+
+def _head_events(repo: str) -> list[dict]:
+    if not gitops.has_head(repo):
+        return []
+    sep_rec = "\x1e"
+    sep_fld = "\x1f"
+    fmt = f"%H{sep_fld}%an{sep_fld}%s{sep_fld}%b{sep_rec}"
+    raw = gitops.git(repo, "log", f"--format={fmt}", "HEAD", check=False).stdout
+    events: list[dict] = []
+    for rec in raw.split(sep_rec):
+        rec = rec.strip("\n")
+        if not rec:
+            continue
+        parts = rec.split(sep_fld, 3)
+        if len(parts) != 4:
+            continue
+        ev = parse_commit_event(parts[0], parts[1], parts[2], parts[3])
+        if ev:
+            events.append(ev)
+    return events
+
+
+def _answered_map(events: list[dict]) -> dict[str, dict]:
+    ans: dict[str, dict] = {}
+    for ev in events:
+        if ev["in_key"] not in ans:
+            ans[ev["in_key"]] = ev
+    return ans
+
+
+def _max_attempt_for_wo(events: list[dict], stage: int, wo: str) -> int:
+    mx = 1
+    for ev in events:
+        if ev["in_stage"] == stage and ev["in_wo"] == wo:
+            mx = max(mx, ev["in_attempt"])
+        if ev["out_stage"] == stage and ev["out_wo"] == wo:
+            mx = max(mx, ev["out_attempt"])
+    return mx
+
+
+def _event_to_message(ev: dict, to: str | None = None, via: str | None = None) -> tuple[str, str]:
+    target = to or ev["out_to"] or route_for(ev["out_action"])
+    summary = [s.strip() for s in (ev["summary"] or "").split("|") if s.strip()]
+    if ev.get("note"):
+        summary.append(ev["note"])
+    msg = format_message(
+        to=target,
+        stage=ev["out_stage"],
+        wo=ev["out_wo"],
+        attempt=ev["out_attempt"],
+        commit_sha=ev["sha"],
+        artifacts=ev["out_artifacts"],
+        action=ev["out_action"],
+        reason=ev["out_reason"],
+        summary_lines=summary or [f"{ev['out_action']} committed"],
+        via=via,
+    )
+    return target, msg
+
+
+def _format_no_reply(why: str) -> str:
+    return f"OUTCOME: NO_REPLY\nWHY: {why}"
+
+
+def _format_send(to: str, msg: str) -> str:
+    target = to if to.startswith("@") else f"@{to}"
+    return f"OUTCOME: SEND\nTO: {target}\nMESSAGE:\n{msg}"
+
+
+def _format_work(case: str, stage: int, wo: str, attempt: int, task: str, next_cmd: str) -> str:
+    if len(task) > 3000:
+        task = task[:2960] + "\n...[truncated; inspect file path]"
+    text = (
+        f"OUTCOME: WORK\n"
+        f"CASE: {case}\n"
+        f"STAGE: {stage}   WO: {wo}   ATTEMPT: {attempt}/3\n"
+        f"TASK:\n{task}\n"
+        f"NEXT: {next_cmd}"
+    )
+    if len(text) > 4000:
+        over = len(text) - 3960
+        task = task[: max(200, len(task) - over)] + "\n...[truncated]"
+        text = (
+            f"OUTCOME: WORK\n"
+            f"CASE: {case}\n"
+            f"STAGE: {stage}   WO: {wo}   ATTEMPT: {attempt}/3\n"
+            f"TASK:\n{task}\n"
+            f"NEXT: {next_cmd}"
+        )
+    return text
+
+
+def _write_repo_file(repo: str, rel: str, content: str | bytes) -> None:
+    full = os.path.join(repo, rel)
+    os.makedirs(os.path.dirname(full), exist_ok=True)
+    if isinstance(content, bytes):
+        with open(full, "wb") as f:
+            f.write(content)
+    else:
+        with open(full, "w", encoding="utf-8", newline="\n") as f:
+            f.write(content)
+
+
+def _stash_and_reset_file(repo: str, rel: str) -> None:
+    full = os.path.join(repo, rel)
+    if os.path.isfile(full):
+        dst_dir = os.path.join(state_dir(), "stash")
+        os.makedirs(dst_dir, exist_ok=True)
+        dst = os.path.join(dst_dir, f"{int(time.time() * 1000)}-{os.getpid()}-{rel.replace('/', '_')}")
+        shutil.copy2(full, dst)
+    head_bytes = None
+    if gitops.has_head(repo):
+        r = subprocess.run(["git", "-C", repo, "show", f"HEAD:{rel}"], capture_output=True)
+        if r.returncode == 0:
+            head_bytes = r.stdout
+    if head_bytes is not None:
+        _write_repo_file(repo, rel, head_bytes)
+    elif os.path.isfile(full):
+        os.unlink(full)
+
+
+def _reset_seat_work(repo: str, seat: str, stage: int) -> None:
+    if seat == "lead-architect":
+        _stash_and_reset_file(repo, f"plan/stage-{stage}/ledger.md")
+        _stash_and_reset_file(repo, f"plan/stage-{stage}/wo.md")
+    elif seat == "gate-verifier":
+        if gitops.has_head(repo) and gitops.git(repo, "rev-parse", "--verify", "-q", f"HEAD:verification/stage-{stage}", check=False).returncode == 0:
+            gitops.restore_dir(repo, f"verification/stage-{stage}", "HEAD")
+        else:
+            gitops.restore_dir(repo, f"verification/stage-{stage}", None)
+
+
+def _find_last_verify_builder_commit(events: list[dict], st: dict, stage: int, wo: str) -> str | None:
+    chain = [wo]
+    cur = wo
+    seen = {wo}
+    while True:
+        parent = (st.get("wo", {}).get(cur) or {}).get("parent")
+        if not parent or parent in seen:
+            break
+        chain.append(parent)
+        seen.add(parent)
+        cur = parent
+    for wid in chain:
+        for ev in events:
+            if ev["author"] == "core-builder" and ev["out_stage"] == stage and ev["out_wo"] == wid and ev["out_action"] == "VERIFY":
+                return ev["sha"]
+    return None
+
+
+def _prior_stage_req_ids(repo: str, n: int) -> set[str]:
+    ids: set[str] = set()
+    for k in range(1, n):
+        raw = _read_head_file(repo, f"plan/stage-{k}/ledger.md")
+        if not raw:
+            continue
+        parsed, _ = parse_ledger(raw)
+        if parsed:
+            ids.update(parsed["reqs"].keys())
+    return ids
+
+
+def _stage_receipts_from_head(repo: str, n: int) -> list[dict]:
+    files = _read_head_tree_files(repo, f"review/stage-{n}/receipts/")
+    out: list[dict] = []
+    for rel in sorted(files):
+        if rel.endswith(".json"):
+            try:
+                out.append(json.loads(files[rel].decode("utf-8")))
+            except ValueError:
+                pass
+    return out
+
+
+def _commit_event(
+    repo: str,
+    seat: str,
+    in_key: str,
+    in_tag: str,
+    out_stage: int,
+    out_wo: str,
+    out_attempt: int,
+    out_action: str,
+    out_reason: str,
+    to: str,
+    paths: list[str],
+    summary_lines: list[str],
+    empty: bool = False,
+    note: str | None = None,
+    extra_env: dict[str, str] | None = None,
+) -> tuple[str, str, str]:
+    artifacts = "none" if (empty or not paths) else ", ".join(paths)
+    subject = format_commit_subject(in_key, out_action, in_tag)
+    body = format_commit_body(
+        to=to,
+        stage=out_stage,
+        wo=out_wo,
+        attempt=out_attempt,
+        artifacts=artifacts,
+        action=out_action,
+        reason=out_reason,
+        summary_lines=summary_lines,
+        note=note,
+    )
+    sha = gitops.commit(
+        repo=repo,
+        author=seat,
+        subject=subject,
+        paths=() if empty else paths,
+        body=body,
+        empty=empty,
+        turn=True,
+        extra_env=extra_env,
+    )
+    msg = format_message(
+        to=to,
+        stage=out_stage,
+        wo=out_wo,
+        attempt=out_attempt,
+        commit_sha=sha,
+        artifacts=artifacts,
+        action=out_action,
+        reason=out_reason,
+        summary_lines=summary_lines + ([note] if note else []),
+    )
+    outbox.set_slot(seat, in_key, "SEND", to=to, message=msg, commit=sha)
+    return sha, to, msg
+
+
+def _record_turn(seat: str, data: dict) -> None:
+    write_json(_turn_path(seat), data)
+
+
+def _auto_block_stage(
+    repo: str,
+    st: dict,
+    in_key: str,
+    in_tag: str,
+    reason: str,
+    summary: list[str],
+    extra_env: dict[str, str] | None = None,
+) -> tuple[str, str, str]:
+    n = st["stage"]
+    st = dict(st)
+    st["status"] = "BLOCKED"
+    st["current"] = "BLOCKED"
+    state_rel = f"plan/stage-{n}/state.json"
+    report_rel = f"plan/stage-{n}/report.md"
+    receipts = _stage_receipts_from_head(repo, n)
+    _write_repo_file(repo, state_rel, json.dumps(st, indent=2) + "\n")
+    _write_repo_file(repo, report_rel, render_stage_report(st, receipts))
+    to = route_for("STAGE_BLOCKED", st.get("dispatch_author"))
+    return _commit_event(
+        repo=repo,
+        seat="lead-architect",
+        in_key=in_key,
+        in_tag=in_tag,
+        out_stage=n,
+        out_wo="BLOCKED",
+        out_attempt=1,
+        out_action="STAGE_BLOCKED",
+        out_reason=reason,
+        to=to,
+        paths=[state_rel, report_rel],
+        summary_lines=summary,
+        extra_env=extra_env,
+    )
+
+
+def _auto_protocol_reissue(
+    repo: str,
+    st: dict,
+    events: list[dict],
+    in_key: str,
+    in_tag: str,
+    summary_prefix: str,
+    extra_env: dict[str, str] | None = None,
+) -> tuple[str, str, str]:
+    n = st["stage"]
+    st = json.loads(json.dumps(st))
+    cur = st["current"]
+    if st.get("interventions", 0) >= st.get("icap", 5):
+        return _auto_block_stage(
+            repo,
+            st,
+            in_key,
+            in_tag,
+            "INFRA",
+            [f"Intervention cap {st['icap']} exhausted during {summary_prefix}"],
+            extra_env=extra_env,
+        )
+    st["interventions"] = st.get("interventions", 0) + 1
+    state_rel = f"plan/stage-{n}/state.json"
+    if cur.startswith("TESTS"):
+        t_rev = next_tests_revision(cur, events)
+        new_wo = f"TESTS.r{t_rev}"
+        st["current"] = new_wo
+        _write_repo_file(repo, state_rel, json.dumps(st, indent=2) + "\n")
+        return _commit_event(
+            repo=repo,
+            seat="lead-architect",
+            in_key=in_key,
+            in_tag=in_tag,
+            out_stage=n,
+            out_wo=new_wo,
+            out_attempt=1,
+            out_action="WRITE_TESTS",
+            out_reason="NONE",
+            to=route_for("WRITE_TESTS"),
+            paths=[state_rel],
+            summary_lines=[f"{summary_prefix}: re-issued {new_wo}"],
+            extra_env=extra_env,
+        )
+    base = base_wo_id(cur)
+    rev = next_revision_index(list(st["wo"].keys()), base)
+    child_id = f"{base}.r{rev}a"
+    old_wo = st["wo"][cur]
+    old_wo["status"] = "SUPERSEDED"
+    st["wo"][child_id] = {
+        "reqs": list(old_wo["reqs"]),
+        "status": "IN_PROGRESS",
+        "restore": "keep",
+        "accepted_sha": None,
+        "parent": cur,
+    }
+    idx = st["wo_order"].index(cur)
+    st["wo_order"].insert(idx + 1, child_id)
+    st["current"] = child_id
+    _write_repo_file(repo, state_rel, json.dumps(st, indent=2) + "\n")
+    return _commit_event(
+        repo=repo,
+        seat="lead-architect",
+        in_key=in_key,
+        in_tag=in_tag,
+        out_stage=n,
+        out_wo=child_id,
+        out_attempt=1,
+        out_action="BUILD",
+        out_reason="NONE",
+        to=route_for("BUILD"),
+        paths=[state_rel],
+        summary_lines=[f"{summary_prefix}: superseded {cur} -> {child_id} (restore=keep)"],
+        extra_env=extra_env,
+    )
+
+
+def _auto_retest_weak(
+    repo: str,
+    st: dict,
+    events: list[dict],
+    in_key: str,
+    in_tag: str,
+) -> tuple[str, str, str]:
+    n = st["stage"]
+    st = json.loads(json.dumps(st))
+    cur = st["current"]
+    if st.get("interventions", 0) >= st.get("icap", 5):
+        return _auto_block_stage(
+            repo,
+            st,
+            in_key,
+            in_tag,
+            "WEAK_TESTS",
+            [f"Intervention cap {st['icap']} exhausted on WEAK_TESTS"],
+        )
+    st["interventions"] = st.get("interventions", 0) + 1
+    t_rev = next_tests_revision(cur, events)
+    new_tests = f"TESTS.r{t_rev}"
+    if cur in st.get("wo", {}):
+        base = base_wo_id(cur)
+        rev = next_revision_index(list(st["wo"].keys()), base)
+        child_id = f"{base}.r{rev}a"
+        old_wo = st["wo"][cur]
+        old_wo["status"] = "SUPERSEDED"
+        st["wo"][child_id] = {
+            "reqs": list(old_wo["reqs"]),
+            "status": "PENDING",
+            "restore": "keep",
+            "accepted_sha": None,
+            "parent": cur,
+        }
+        idx = st["wo_order"].index(cur)
+        st["wo_order"].insert(idx + 1, child_id)
+        st["retest_reqs"] = list(old_wo["reqs"])
+    st["changed_reqs"] = []
+    st["current"] = new_tests
+    state_rel = f"plan/stage-{n}/state.json"
+    _write_repo_file(repo, state_rel, json.dumps(st, indent=2) + "\n")
+    return _commit_event(
+        repo=repo,
+        seat="lead-architect",
+        in_key=in_key,
+        in_tag=in_tag,
+        out_stage=n,
+        out_wo=new_tests,
+        out_attempt=1,
+        out_action="WRITE_TESTS",
+        out_reason="WEAK_TESTS",
+        to=route_for("WRITE_TESTS"),
+        paths=[state_rel],
+        summary_lines=[f"AUTO retest for WEAK_TESTS on {cur}: {', '.join(st.get('retest_reqs', []))}"],
+    )
+
+
+def _verify_accepted_receipt(repo: str, st: dict, events: list[dict], hdr: dict) -> tuple[bool, str, str | None, dict | None]:
+    n = st["stage"]
+    wo = hdr["wo"]
+    k = hdr["attempt"]
+    rc_rel = f"review/stage-{n}/receipts/{wo}-a{k}.json"
+    rc_raw = _read_head_file(repo, rc_rel)
+    if not rc_raw:
+        return False, f"missing committed receipt {rc_rel}", None, None
+    try:
+        rc = json.loads(rc_raw)
+    except ValueError:
+        return False, f"invalid JSON in {rc_rel}", None, None
+
+    if rc.get("verdict") != "ACCEPT":
+        return False, f"receipt verdict is {rc.get('verdict')!r}, expected ACCEPT", None, None
+    exit_codes = rc.get("exit_codes") or {}
+    if not exit_codes or any(v != 0 for v in exit_codes.values()):
+        return False, f"non-zero exit_codes in receipt: {exit_codes}", None, None
+
+    cand_sha = rc.get("commit_sha")
+    builder_sha = None
+    for ev in events:
+        if ev["author"] == "core-builder" and ev["out_stage"] == n and ev["out_wo"] == wo and ev["out_attempt"] == k and ev["out_action"] == "VERIFY":
+            builder_sha = ev["sha"]
+            break
+    if not builder_sha or cand_sha != builder_sha:
+        return False, f"receipt commit_sha {cand_sha} != builder VERIFY commit {builder_sha}", None, None
+
+    tree_r = gitops.git(repo, "rev-parse", "--verify", "-q", f"{cand_sha}:stage-{n}", check=False)
+    if tree_r.returncode != 0 or tree_r.stdout.strip() != rc.get("tree_sha"):
+        return False, f"receipt tree_sha mismatch for {cand_sha}:stage-{n}", None, None
+
+    rev_raw = _read_head_file(repo, f"review/stage-{n}/state.json")
+    if rev_raw:
+        rev_st = json.loads(rev_raw)
+        if rev_st.get("tests_sha256") and rc.get("tests_sha256") != rev_st.get("tests_sha256"):
+            return False, "receipt tests_sha256 differs from review state", None, None
+
+    gate_path = os.path.join(repo, "verification", "gate.sh")
+    if os.path.isfile(gate_path) and rc.get("gate_sha256"):
+        actual_gate_sha = hashlib.sha256(open(gate_path, "rb").read()).hexdigest()
+        if rc.get("gate_sha256") != actual_gate_sha:
+            return False, "receipt gate_sha256 differs from verification/gate.sh", None, None
+
+    manifest_errs = verify_infra_manifest(repo, _manifest_path())
+    if manifest_errs:
+        return False, "; ".join(manifest_errs), None, None
+
+    return True, "ok", builder_sha, rc
+
+
+def _handle_auto_lead(repo: str, st: dict, events: list[dict], hdr: dict) -> tuple[str, str, str] | None:
+    n = st["stage"]
+    action = hdr["action"]
+    reason = hdr["reason"]
+    in_key = hdr["key"]
+    in_tag = hdr["tag"]
+
+    if action == "TESTS_READY":
+        st_new = json.loads(json.dumps(st))
+        next_wo = next((w for w in st_new["wo_order"] if st_new["wo"][w]["status"] == "PENDING"), None)
+        if not next_wo:
+            return _auto_block_stage(repo, st_new, in_key, in_tag, "INFRA", ["TESTS_READY but no PENDING WO found"])
+        st_new["current"] = next_wo
+        st_new["wo"][next_wo]["status"] = "IN_PROGRESS"
+        state_rel = f"plan/stage-{n}/state.json"
+        _write_repo_file(repo, state_rel, json.dumps(st_new, indent=2) + "\n")
+        return _commit_event(
+            repo=repo,
+            seat="lead-architect",
+            in_key=in_key,
+            in_tag=in_tag,
+            out_stage=n,
+            out_wo=next_wo,
+            out_attempt=1,
+            out_action="BUILD",
+            out_reason="NONE",
+            to=route_for("BUILD"),
+            paths=[state_rel],
+            summary_lines=[f"Tests ready; starting {next_wo} ({', '.join(st_new['wo'][next_wo]['reqs'])})"],
+        )
+
+    if action == "ACCEPTED":
+        ok, why, builder_sha, rc = _verify_accepted_receipt(repo, st, events, hdr)
+        if not ok:
+            return _auto_block_stage(repo, st, in_key, in_tag, "INFRA", [f"ACCEPTED receipt check failed: {why}"])
+        st_new = json.loads(json.dumps(st))
+        cur = st_new["current"]
+        st_new["wo"][cur]["status"] = "ACCEPTED"
+        st_new["wo"][cur]["accepted_sha"] = builder_sha
+        st_new["last_accepted_sha"] = builder_sha
+        next_wo = next((w for w in st_new["wo_order"] if st_new["wo"][w]["status"] == "PENDING"), None)
+        state_rel = f"plan/stage-{n}/state.json"
+        if next_wo:
+            st_new["current"] = next_wo
+            st_new["wo"][next_wo]["status"] = "IN_PROGRESS"
+            _write_repo_file(repo, state_rel, json.dumps(st_new, indent=2) + "\n")
+            return _commit_event(
+                repo=repo,
+                seat="lead-architect",
+                in_key=in_key,
+                in_tag=in_tag,
+                out_stage=n,
+                out_wo=next_wo,
+                out_attempt=1,
+                out_action="BUILD",
+                out_reason="NONE",
+                to=route_for("BUILD"),
+                paths=[state_rel],
+                summary_lines=[f"{cur} accepted ({builder_sha[:7]}); starting {next_wo}"],
+            )
+        if any(info["status"] not in ("ACCEPTED", "SUPERSEDED") for info in st_new["wo"].values()):
+            return _auto_block_stage(repo, st_new, in_key, in_tag, "INFRA", ["Stage close invariant failed: unfinished WO"])
+        ledger_raw = _read_head_file(repo, f"plan/stage-{n}/ledger.md") or ""
+        parsed_ledger, _ = parse_ledger(ledger_raw)
+        if parsed_ledger:
+            full_scope = set(parsed_ledger["reqs"].keys())
+            rc_scope = set(rc.get("scope") or [])
+            if not full_scope.issubset(rc_scope):
+                missing = sorted(full_scope - rc_scope)
+                return _auto_block_stage(repo, st_new, in_key, in_tag, "INFRA", [f"Final receipt missing REQs: {', '.join(missing)}"])
+            if parsed_ledger["organizer_checks"]:
+                org_ok = (rc.get("metrics") or {}).get("organizer_checks_ok", True)
+                if not org_ok:
+                    return _auto_block_stage(repo, st_new, in_key, in_tag, "INFRA", ["Final receipt failed ORGANIZER_CHECK"])
+
+        st_new["status"] = "DONE"
+        st_new["current"] = "DONE"
+        frozen_old = _read_head_file(repo, "plan/frozen") or ""
+        if frozen_old and not frozen_old.endswith("\n"):
+            frozen_old += "\n"
+        entry = f"stage-{n}/\n"
+        frozen_new = frozen_old if entry in frozen_old.splitlines(True) else (frozen_old + entry)
+        report_rel = f"plan/stage-{n}/report.md"
+        receipts = _stage_receipts_from_head(repo, n)
+        _write_repo_file(repo, state_rel, json.dumps(st_new, indent=2) + "\n")
+        _write_repo_file(repo, report_rel, render_stage_report(st_new, receipts))
+        _write_repo_file(repo, "plan/frozen", frozen_new)
+        to = route_for("STAGE_DONE", st_new.get("dispatch_author"))
+        return _commit_event(
+            repo=repo,
+            seat="lead-architect",
+            in_key=in_key,
+            in_tag=in_tag,
+            out_stage=n,
+            out_wo="DONE",
+            out_attempt=1,
+            out_action="STAGE_DONE",
+            out_reason="NONE",
+            to=to,
+            paths=[state_rel, report_rel, "plan/frozen"],
+            summary_lines=[f"Stage {n} complete; frozen stage-{n}/; last accepted {builder_sha[:7]}"],
+        )
+
+    if action in ("ESCALATE", "BLOCKED"):
+        if reason == "INFRA" or st.get("interventions", 0) >= st.get("icap", 5):
+            why = "INFRA failure" if reason == "INFRA" else f"intervention cap {st.get('icap')} reached"
+            return _auto_block_stage(repo, st, in_key, in_tag, reason if reason != "NONE" else "INFRA", [f"Stage {n} blocked: {why}"])
+        if reason == "WEAK_TESTS":
+            return _auto_retest_weak(repo, st, events, in_key, in_tag)
+        if st["current"].startswith("TESTS"):
+            return _auto_protocol_reissue(repo, st, events, in_key, in_tag, f"AUTO {action} ({reason}) while {st['current']}")
+        if reason == "PROTOCOL":
+            return _auto_protocol_reissue(repo, st, events, in_key, in_tag, "AUTO PROTOCOL re-issue")
+
+    return None
+
+
+def _build_task_block(repo: str, case: str, stage: int, st: dict | None, wo: str, attempt: int, extra: dict) -> tuple[str, str]:
+    if case == "DISPATCH":
+        disp_path = extra["dispatch_path"]
+        prev_ledger = f"plan/stage-{stage - 1}/ledger.md" if stage > 1 and _read_head_file(repo, f"plan/stage-{stage - 1}/ledger.md") else "none"
+        task = (
+            f"Dispatch file: {disp_path}\n"
+            f"Previous ledger: {prev_ledger}\n"
+            f"Write plan/stage-{stage}/ledger.md and plan/stage-{stage}/wo.md.\n"
+            "Ledger grammar:\n"
+            "  INTERFACE: http|cli|unspecified\n"
+            "  HEALTH: <path>|tcp|<cli args>|unspecified\n"
+            "  REQ-<xx> | NEW|CHANGED|BASELINE | <observable> | <black-box check> | \"<quote>\"\n"
+            "WO grammar (<=3 REQs each, every NEW/CHANGED REQ in exactly one WO):\n"
+            "  WO-<xx> | REQ-<xx>[, REQ-<yy>] | <goal> | <done-when>"
+        )
+        return task, "bin/run commit -- bin/turn commit"
+
+    ledger_raw = _read_head_file(repo, f"plan/stage-{stage}/ledger.md") or ""
+    parsed_ledger, _ = parse_ledger(ledger_raw)
+    reqs_map = parsed_ledger["reqs"] if parsed_ledger else {}
+
+    if case == "WRITE_TESTS":
+        listed = list(dict.fromkeys((st.get("changed_reqs") or []) + (st.get("retest_reqs") or []))) if wo.startswith("TESTS.r") else []
+        if not listed:
+            listed = [rid for rid in (parsed_ledger["req_order"] if parsed_ledger else []) if reqs_map[rid]["status"] in ("NEW", "CHANGED")]
+        rows = [reqs_map[r]["raw"] for r in listed if r in reqs_map]
+        task = (
+            f"Test dir: verification/stage-{stage}/ (files test_*.py, each test needs @pytest.mark.req('REQ-xx'))\n"
+            f"Fixtures: base_url, http, page, run_cli\n"
+            f"Exempt REQs (rewrite allowed): {', '.join(sorted(set((st.get('changed_reqs') or []) + (st.get('retest_reqs') or [])))) or 'none'}\n"
+            f"Target REQs ({len(rows)}):\n" + "\n".join(rows)
+        )
+        return task, "bin/run commit -- bin/turn commit"
+
+    if case in ("BUILD", "REPAIR"):
+        wo_info = (st or {}).get("wo", {}).get(wo, {})
+        target_ids = wo_info.get("reqs", [])
+        keep_ids = list(dict.fromkeys(
+            (st.get("baseline_reqs") or [])
+            + [r for wid, winfo in st.get("wo", {}).items() if winfo.get("status") == "ACCEPTED" for r in winfo.get("reqs", [])]
+        ))
+        target_rows = [reqs_map[r]["raw"] for r in target_ids if r in reqs_map]
+        base_img_file = "/opt/darkfactory/base-images.txt"
+        base_imgs = open(base_img_file, encoding="utf-8").read().strip() if os.path.isfile(base_img_file) else "see /opt/darkfactory/base-images.txt"
+        lines = [
+            f"Work dir: stage-{stage}/",
+            f"INTERFACE: {st.get('interface')}   HEALTH: {st.get('health')}",
+            f"Keep green REQs: {', '.join(keep_ids) or 'none'}",
+            f"Allowlisted base images:\n{base_imgs}",
+            f"Target REQs:\n" + "\n".join(target_rows),
+        ]
+        if case == "REPAIR":
+            prev_verdict = f"review/stage-{stage}/{wo}-a{attempt - 1}.md"
+            lines.append(f"Latest verdict: review/VERDICT.md (archive: {prev_verdict})")
+        return "\n".join(lines), "bin/run commit -- bin/turn commit --action VERIFY"
+
+    if case == "VERIFY":
+        wo_info = (st or {}).get("wo", {}).get(wo, {})
+        scope = list(dict.fromkeys(
+            (st.get("baseline_reqs") or [])
+            + [r for wid, winfo in st.get("wo", {}).items() if winfo.get("status") == "ACCEPTED" for r in winfo.get("reqs", [])]
+            + wo_info.get("reqs", [])
+        ))
+        task = (
+            f"Candidate SHA: {extra['commit_sha']}\n"
+            f"WO: {wo}   Attempt: {attempt}/3\n"
+            f"Scope REQs: {', '.join(scope)}\n"
+            f"Run: bin/run gate -- verification/gate.sh run"
+        )
+        return task, "bin/run commit -- bin/turn commit"
+
+    if case in ("ESCALATE", "BLOCKED"):
+        rev_raw = _read_head_file(repo, f"review/stage-{stage}/state.json")
+        rev_st = json.loads(rev_raw) if rev_raw else {}
+        verdicts = (rev_st.get("verdicts") or [])[-2:]
+        sig = (rev_st.get("signatures") or {}).get(wo)
+        note = extra.get("note") or "none"
+        task = (
+            f"Trigger: {case}   Reason: {extra.get('reason')}\n"
+            f"Budget: interventions {st.get('interventions', 0)}/{st.get('icap', 5)}, "
+            f"repairs {rev_st.get('repairs_sent', 0)}/{rev_st.get('cap', 6)}\n"
+            f"Last verdicts: {', '.join(verdicts) or 'none'}\n"
+            f"Signature: {json.dumps(sig) if sig else 'none'}\n"
+            f"Builder/verifier note: {note}\n"
+            "Allowed plan fixes (pick exactly ONE):\n"
+            f"  1. Re-slice: replace {wo} in plan/stage-{stage}/wo.md with 1-3 rows <base>.r<i>a/b/c\n"
+            f"  2. Clarify: edit REQ rows in plan/stage-{stage}/ledger.md only\n"
+            "  3. Retest: no file edits, run bin/run commit -- bin/turn commit --retest REQ-a,REQ-b"
+        )
+        return task, "bin/run commit -- bin/turn commit"
+
+    raise RefusedError(f"unsupported case {case}")
+
+
+def _malformed_baton_locate(repo: str, seat: str, msg: dict, stages: dict[int, dict], events: list[dict], answered: dict[str, dict]) -> tuple[str, dict]:
+    if not stages:
+        pkey = f"S1/PROTO-{inbox.proto_hash(msg)}/A1/PROTOCOL"
+        outbox.set_slot(seat, pkey, "NO_REPLY")
+        return _format_no_reply("malformed message and no stage exists"), {"key": pkey, "mode": "NO_REPLY"}
+
+    latest_n = max(stages)
+    st = stages[latest_n]
+    cur = st.get("current")
+    baton = None
+    for ev in events:
+        if ev["out_stage"] == latest_n and ev["out_wo"] == cur:
+            is_term_unconf = ev["out_action"] in TERMINAL_ACTIONS and not outbox.is_confirmed("lead-architect", ev["sha"])
+            is_unanswered = ev["out_key"] not in answered
+            if is_term_unconf or is_unanswered:
+                baton = ev
+                break
+
+    pkey = f"S{latest_n}/PROTO-{inbox.proto_hash(msg)}/A1/PROTOCOL"
+    if not baton:
+        outbox.set_slot(seat, pkey, "NO_REPLY")
+        return _format_no_reply("malformed message and no active baton"), {"key": pkey, "mode": "NO_REPLY"}
+
+    to = route_for(baton["out_action"], st.get("dispatch_author"))
+    if baton["out_action"] in TERMINAL_ACTIONS and seat != "lead-architect":
+        to = "@lead-architect"
+
+    if route_seat_name(to) == seat:
+        synth_hdr = {
+            "stage": baton["out_stage"],
+            "wo": baton["out_wo"],
+            "attempt": baton["out_attempt"],
+            "commit_sha": baton["sha"],
+            "artifacts": baton["out_artifacts"],
+            "action": baton["out_action"],
+            "reason": baton["out_reason"],
+            "via": None,
+            "key": baton["out_key"],
+            "tag": "B",
+        }
+        return _process_valid_header(repo, seat, msg, synth_hdr, stages, events, answered)
+
+    nudged = read_json(_nudged_path(), {}) or {}
+    nudge_key = f"{seat}:{baton['out_key']}"
+    if nudge_key not in nudged:
+        nudged[nudge_key] = time.time()
+        write_json(_nudged_path(), nudged)
+        target, text = _event_to_message(baton, to=to, via=f"NUDGE {baton['sha'][:7]}")
+        outbox.set_slot(seat, pkey, "SEND", to=target, message=text, commit=None)
+        return _format_send(target, text), {"key": pkey, "mode": "SEND", "to": target}
+
+    if st["status"] != "OPEN":
+        outbox.set_slot(seat, pkey, "NO_REPLY")
+        return _format_no_reply("malformed message after nudge on closed stage"), {"key": pkey, "mode": "NO_REPLY"}
+
+    if pkey in answered:
+        ev = answered[pkey]
+        if ev["author"] == seat and not outbox.is_confirmed(seat, ev["sha"]):
+            target, text = _event_to_message(ev, via=f"REPLAY {ev['sha'][:7]}")
+            outbox.set_slot(seat, pkey, "SEND", to=target, message=text, commit=ev["sha"])
+            return _format_send(target, text), {"key": pkey, "mode": "SEND", "commit": ev["sha"]}
+        outbox.set_slot(seat, pkey, "NO_REPLY")
+        return _format_no_reply("PROTOCOL key already answered"), {"key": pkey, "mode": "NO_REPLY"}
+
+    if seat == "lead-architect":
+        sha, target, text = _auto_protocol_reissue(repo, st, events, pkey, "P", "PROTOCOL recovery")
+        return _format_send(target, text), {"key": pkey, "mode": "SEND", "commit": sha}
+
+    out_action = "BLOCKED" if seat == "core-builder" else "ESCALATE"
+    cur_k = _max_attempt_for_wo(events, latest_n, cur)
+    sha, target, text = _commit_event(
+        repo=repo,
+        seat=seat,
+        in_key=pkey,
+        in_tag="P",
+        out_stage=latest_n,
+        out_wo=cur,
+        out_attempt=cur_k,
+        out_action=out_action,
+        out_reason="PROTOCOL",
+        to="@lead-architect",
+        paths=[],
+        summary_lines=[f"Malformed baton after nudge; reporting PROTOCOL on {cur}"],
+        empty=True,
+    )
+    return _format_send(target, text), {"key": pkey, "mode": "SEND", "commit": sha}
+
+
+def _process_valid_header(
+    repo: str,
+    seat: str,
+    msg: dict,
+    hdr: dict,
+    stages: dict[int, dict],
+    events: list[dict],
+    answered: dict[str, dict],
+) -> tuple[str, dict]:
+    prev_turn = read_json(_turn_path(seat), {}) or {}
+    key = hdr["key"]
+    msg_id = msg.get("message_id", "")
+
+    if key in answered:
+        ev = answered[key]
+        if ev["author"] == seat and not outbox.is_confirmed(seat, ev["sha"]):
+            via = None if (prev_turn.get("message_id") == msg_id and prev_turn.get("commit") == ev["sha"]) else f"REPLAY {ev['sha'][:7]}"
+            target, text = _event_to_message(ev, via=via)
+            outbox.set_slot(seat, key, "SEND", to=target, message=text, commit=ev["sha"])
+            return _format_send(target, text), {"key": key, "mode": "SEND", "commit": ev["sha"], "message_id": msg_id}
+        outbox.set_slot(seat, key, "NO_REPLY")
+        return _format_no_reply(f"KEY {key} already answered"), {"key": key, "mode": "NO_REPLY", "message_id": msg_id}
+
+    st = stages.get(hdr["stage"])
+    if hdr["action"] in TERMINAL_ACTIONS and st and hdr["wo"] == st.get("current"):
+        term_ev = next((e for e in events if e["sha"] == hdr["commit_sha"]), None)
+        term_sha = term_ev["sha"] if term_ev else hdr["commit_sha"]
+        if outbox.is_confirmed("lead-architect", term_sha):
+            outbox.set_slot(seat, key, "NO_REPLY")
+            return _format_no_reply("terminal message already confirmed"), {"key": key, "mode": "NO_REPLY", "message_id": msg_id}
+        if seat == "lead-architect":
+            target = route_for(hdr["action"], st.get("dispatch_author"))
+            if term_ev:
+                target, text = _event_to_message(term_ev, to=target)
+            else:
+                text = format_message(target, hdr["stage"], hdr["wo"], 1, term_sha, hdr["artifacts"], hdr["action"], hdr["reason"], ["Terminal stage notice"])
+            outbox.set_slot(seat, key, "SEND", to=target, message=text, commit=term_sha)
+            return _format_send(target, text), {"key": key, "mode": "SEND", "commit": term_sha, "message_id": msg_id}
+        text = format_message("@lead-architect", hdr["stage"], hdr["wo"], 1, term_sha, hdr["artifacts"], hdr["action"], hdr["reason"], ["Forwarding terminal notice to lead"], via=f"NOTE {term_sha[:7]}")
+        outbox.set_slot(seat, key, "SEND", to="@lead-architect", message=text, commit=None)
+        return _format_send("@lead-architect", text), {"key": key, "mode": "SEND", "message_id": msg_id}
+
+    latest_n = max(stages) if stages else 0
+    if st is None or st.get("status") != "OPEN" or hdr["stage"] != latest_n:
+        outbox.set_slot(seat, key, "NO_REPLY")
+        return _format_no_reply(f"stage {hdr['stage']} is not OPEN"), {"key": key, "mode": "NO_REPLY", "message_id": msg_id}
+
+    if hdr["wo"] != st.get("current"):
+        outbox.set_slot(seat, key, "NO_REPLY")
+        return _format_no_reply(f"stale WO {hdr['wo']} != current {st.get('current')}"), {"key": key, "mode": "NO_REPLY", "message_id": msg_id}
+
+    max_k = _max_attempt_for_wo(events, hdr["stage"], hdr["wo"])
+    if hdr["attempt"] < max_k:
+        outbox.set_slot(seat, key, "NO_REPLY")
+        return _format_no_reply(f"stale attempt A{hdr['attempt']} < current A{max_k}"), {"key": key, "mode": "NO_REPLY", "message_id": msg_id}
+
+    expected_to = route_for(hdr["action"], st.get("dispatch_author"))
+    expected_seat = route_seat_name(expected_to)
+    if expected_seat != seat:
+        fwd_to = "@lead-architect" if (expected_seat is None and seat != "lead-architect") else expected_to
+        text = format_message(
+            to=fwd_to,
+            stage=hdr["stage"],
+            wo=hdr["wo"],
+            attempt=hdr["attempt"],
+            commit_sha=hdr["commit_sha"],
+            artifacts=hdr["artifacts"],
+            action=hdr["action"],
+            reason=hdr["reason"],
+            summary_lines=[f"Forwarded misrouted {hdr['action']} baton"],
+            via=f"FORWARD {hdr['commit_sha'][:7]}",
+        )
+        outbox.set_slot(seat, key, "SEND", to=fwd_to, message=text, commit=None)
+        return _format_send(fwd_to, text), {"key": key, "mode": "SEND", "message_id": msg_id}
+
+    if seat == "lead-architect":
+        auto = _handle_auto_lead(repo, st, events, hdr)
+        if auto is not None:
+            sha, target, text = auto
+            return _format_send(target, text), {"key": key, "mode": "SEND", "commit": sha, "message_id": msg_id}
+
+    is_new_key = prev_turn.get("key") != key
+    if hdr["action"] == "BUILD" and hdr["attempt"] == 1 and is_new_key:
+        policy = (st.get("wo", {}).get(hdr["wo"]) or {}).get("restore", "last_accepted")
+        target_commit = None
+        if policy == "keep":
+            target_commit = _find_last_verify_builder_commit(events, st, hdr["stage"], hdr["wo"])
+        if target_commit is None:
+            target_commit = st.get("last_accepted_sha") or st.get("stage_init_sha")
+        gitops.restore_dir(repo, f"stage-{hdr['stage']}", target_commit)
+    elif is_new_key:
+        _reset_seat_work(repo, seat, hdr["stage"])
+
+    in_ev = next((e for e in events if e["sha"] == hdr["commit_sha"]), None)
+    case = hdr["action"]
+    task, next_cmd = _build_task_block(
+        repo,
+        case,
+        hdr["stage"],
+        st,
+        hdr["wo"],
+        hdr["attempt"],
+        {"commit_sha": hdr["commit_sha"], "reason": hdr["reason"], "note": (in_ev or {}).get("note", "")},
+    )
+    outbox.set_slot(seat, key, "WORK_PENDING")
+    turn_ctx = {
+        "seat": seat,
+        "key": key,
+        "mode": "WORK",
+        "case": case,
+        "stage": hdr["stage"],
+        "wo": hdr["wo"],
+        "attempt": hdr["attempt"],
+        "in_tag": hdr["tag"],
+        "in_commit_sha": hdr["commit_sha"],
+        "reason": hdr["reason"],
+        "message_id": msg_id,
+        "began": time.time(),
+    }
+    return _format_work(case, hdr["stage"], hdr["wo"], hdr["attempt"], task, next_cmd), turn_ctx
+
+
+def cmd_begin() -> tuple[str, int]:
+    repo = _repo()
+    seat = _seat()
+    msg = inbox.read_inbox(seat)
+    sender = msg.get("sender", "")
+    msg_id = msg.get("message_id", "")
+    body = msg.get("body", "")
+
+    with gitops.repo_lock():
+        procs.reset(seat)
+        prev_turn = read_json(_turn_path(seat), {}) or {}
+        stages = _head_stages(repo)
+        events = _head_events(repo)
+        answered = _answered_map(events)
+
+        if not is_seat_sender(sender):
+            if seat != "lead-architect":
+                key = f"S{max(stages) if stages else 1}/PROTO-{inbox.proto_hash(msg)}/A1/PROTOCOL"
+                outbox.set_slot(seat, key, "NO_REPLY")
+                _record_turn(seat, {"seat": seat, "key": key, "mode": "NO_REPLY", "message_id": msg_id, "began": time.time()})
+                return _format_no_reply("only lead-architect accepts human dispatches"), 0
+
+            dtag = inbox.dispatch_tag(body)
+            latest_n = max(stages) if stages else 0
+            latest_st = stages.get(latest_n)
+
+            matched_stage = None
+            for sn, sst in stages.items():
+                if msg_id and sst.get("dispatch_message_id") == msg_id:
+                    matched_stage = sn
+                    break
+            if matched_stage is None and latest_st and latest_st.get("status") == "OPEN" and latest_st.get("dispatch_tag") == dtag:
+                matched_stage = latest_n
+
+            if matched_stage is not None:
+                dkey = make_key(matched_stage, "PLAN", 1, "DISPATCH")
+                ev = answered.get(dkey)
+                if ev and ev["author"] == seat and not outbox.is_confirmed(seat, ev["sha"]):
+                    via = None if (prev_turn.get("message_id") == msg_id and prev_turn.get("commit") == ev["sha"]) else f"REPLAY {ev['sha'][:7]}"
+                    target, text = _event_to_message(ev, via=via)
+                    outbox.set_slot(seat, dkey, "SEND", to=target, message=text, commit=ev["sha"])
+                    _record_turn(seat, {"seat": seat, "key": dkey, "mode": "SEND", "commit": ev["sha"], "message_id": msg_id, "began": time.time()})
+                    return _format_send(target, text), 0
+                outbox.set_slot(seat, dkey, "NO_REPLY")
+                _record_turn(seat, {"seat": seat, "key": dkey, "mode": "NO_REPLY", "message_id": msg_id, "began": time.time()})
+                return _format_no_reply(f"dispatch {dkey} already answered"), 0
+
+            if latest_n == 0 or (latest_st and latest_st.get("status") in ("DONE", "BLOCKED")):
+                n = latest_n + 1
+                dkey = make_key(n, "PLAN", 1, "DISPATCH")
+                if dkey in answered:
+                    ev = answered[dkey]
+                    if ev["author"] == seat and not outbox.is_confirmed(seat, ev["sha"]):
+                        target, text = _event_to_message(ev, via=f"REPLAY {ev['sha'][:7]}")
+                        outbox.set_slot(seat, dkey, "SEND", to=target, message=text, commit=ev["sha"])
+                        _record_turn(seat, {"seat": seat, "key": dkey, "mode": "SEND", "commit": ev["sha"], "message_id": msg_id, "began": time.time()})
+                        return _format_send(target, text), 0
+                    outbox.set_slot(seat, dkey, "NO_REPLY")
+                    _record_turn(seat, {"seat": seat, "key": dkey, "mode": "NO_REPLY", "message_id": msg_id, "began": time.time()})
+                    return _format_no_reply(f"dispatch {dkey} already answered"), 0
+
+                disp_path = inbox.save_dispatch(n, body)
+                stage_init_sha = gitops.stage_init(repo, n) if n > 1 else None
+                if prev_turn.get("key") != dkey:
+                    _reset_seat_work(repo, seat, n)
+                task, next_cmd = _build_task_block(repo, "DISPATCH", n, None, "PLAN", 1, {"dispatch_path": disp_path})
+                outbox.set_slot(seat, dkey, "WORK_PENDING")
+                author = sender if sender.startswith("@") else f"@{sender}"
+                _record_turn(seat, {
+                    "seat": seat,
+                    "key": dkey,
+                    "mode": "WORK",
+                    "case": "DISPATCH",
+                    "stage": n,
+                    "wo": "PLAN",
+                    "attempt": 1,
+                    "in_tag": dtag,
+                    "dispatch_author": author,
+                    "dispatch_tag": dtag,
+                    "dispatch_message_id": msg_id,
+                    "stage_init_sha": stage_init_sha,
+                    "message_id": msg_id,
+                    "began": time.time(),
+                })
+                return _format_work("DISPATCH", n, "PLAN", 1, task, next_cmd), 0
+
+            dkey = make_key(latest_n, "PLAN", 1, "DISPATCH")
+            outbox.set_slot(seat, dkey, "NO_REPLY")
+            _record_turn(seat, {"seat": seat, "key": dkey, "mode": "NO_REPLY", "message_id": msg_id, "began": time.time()})
+            return _format_no_reply(f"stage {latest_n} is OPEN; no mid-stage steering"), 0
+
+        hdr = parse_header(body)
+        if hdr is None or not _is_ancestor(repo, hdr["commit_sha"]):
+            out_text, tctx = _malformed_baton_locate(repo, seat, msg, stages, events, answered)
+            tctx.update({"seat": seat, "message_id": msg_id, "began": time.time()})
+            _record_turn(seat, tctx)
+            return out_text, 0
+
+        out_text, tctx = _process_valid_header(repo, seat, msg, hdr, stages, events, answered)
+        tctx.update({"seat": seat, "message_id": msg_id, "began": time.time()})
+        _record_turn(seat, tctx)
+        return out_text, 0
+
+
+def _check_verifier_req_coverage(repo: str, stage: int, listed_reqs: list[str], py_sources: dict[str, str]) -> list[str]:
+    inv, inv_errs = guards.test_inventory(py_sources)
+    if inv_errs:
+        return inv_errs
+    covered: set[str] = set()
+    for reqs, n_asserts, skipped in inv.values():
+        if not skipped and n_asserts > 0:
+            covered.update(reqs)
+    missing = [r for r in listed_reqs if r not in covered]
+    if missing:
+        return [f"missing collected tests for REQs: {', '.join(missing)}"]
+    return []
+
+
+def _parse_commit_args(argv: list[str]) -> dict:
+    out = {"action": None, "reason": None, "note": None, "retest": None}
+    i = 0
+    while i < len(argv):
+        a = argv[i]
+        if a in ("--action", "--reason", "--note", "--retest"):
+            if i + 1 >= len(argv):
+                raise RefusedError(f"{a} requires a value")
+            out[a[2:]] = argv[i + 1]
+            i += 2
+        else:
+            raise RefusedError(f"unknown argument {a!r}")
+    return out
+
+
+def cmd_commit(argv: list[str]) -> tuple[str, int]:
+    repo = _repo()
+    seat = _seat()
+    opts = _parse_commit_args(argv)
+
+    with gitops.repo_lock():
+        procs.reap(seat)
+        turn = read_json(_turn_path(seat))
+        if not turn or turn.get("mode") != "WORK":
+            raise RefusedError("no active WORK turn — run bin/run begin -- bin/turn begin first")
+
+        key = turn["key"]
+        events = _head_events(repo)
+        answered = _answered_map(events)
+        if key in answered:
+            ev = answered[key]
+            target, text = _event_to_message(ev)
+            outbox.set_slot(seat, key, "SEND", to=target, message=text, commit=ev["sha"])
+            return _format_send(target, text), 0
+
+        manifest_errs = verify_infra_manifest(repo, _manifest_path())
+        if manifest_errs:
+            raise RefusedError("infra manifest mismatch: " + "; ".join(manifest_errs))
+
+        case = turn["case"]
+        n = turn["stage"]
+        wo = turn["wo"]
+        k = turn["attempt"]
+        in_tag = turn["in_tag"]
+        stages = _head_stages(repo)
+        st = stages.get(n)
+
+        if case != "DISPATCH" and (not st or st.get("status") != "OPEN"):
+            raise RefusedError(f"stage {n} is not OPEN")
+
+        if seat == "lead-architect" and case == "DISPATCH":
+            ledger_rel = f"plan/stage-{n}/ledger.md"
+            wo_rel = f"plan/stage-{n}/wo.md"
+            ledger_full = os.path.join(repo, ledger_rel)
+            wo_full = os.path.join(repo, wo_rel)
+            if not os.path.isfile(ledger_full) or not os.path.isfile(wo_full):
+                raise RefusedError(f"missing {ledger_rel} or {wo_rel} — write both files before commit")
+            ledger, l_errs = parse_ledger(open(ledger_full, encoding="utf-8").read())
+            if l_errs:
+                raise RefusedError("; ".join(l_errs))
+            wos, w_errs = parse_wo(open(wo_full, encoding="utf-8").read())
+            if w_errs:
+                raise RefusedError("; ".join(w_errs))
+            prior_ids = _prior_stage_req_ids(repo, n)
+            v_errs = validate_dispatch_plan(ledger, wos, prior_ids)
+            if v_errs:
+                raise RefusedError("; ".join(v_errs))
+
+            disp_src = os.path.join(state_dir(), "inbox", f"dispatch-stage-{n}.md")
+            disp_rel = f"plan/stage-{n}/dispatch.md"
+            disp_body = open(disp_src, encoding="utf-8").read() if os.path.isfile(disp_src) else ""
+            _write_repo_file(repo, disp_rel, disp_body)
+
+            gate_env_rel = f"plan/stage-{n}/gate.env"
+            _write_repo_file(repo, gate_env_rel, render_gate_env(ledger))
+
+            w_count = len(wos)
+            wo_dict = {
+                w["id"]: {
+                    "reqs": w["reqs"],
+                    "status": "PENDING",
+                    "restore": "last_accepted",
+                    "accepted_sha": None,
+                    "parent": None,
+                }
+                for w in wos
+            }
+            new_state = {
+                "schema": "df.plan/1.2",
+                "stage": n,
+                "status": "OPEN",
+                "dispatch_author": turn["dispatch_author"],
+                "dispatch_tag": turn["dispatch_tag"],
+                "interface": ledger["interface"],
+                "health": ledger["health"],
+                "current": "TESTS",
+                "n_wo_initial": w_count,
+                "icap": max(5, w_count),
+                "interventions": 0,
+                "baseline_reqs": [rid for rid in ledger["req_order"] if ledger["reqs"][rid]["status"] == "BASELINE"],
+                "changed_reqs": [rid for rid in ledger["req_order"] if ledger["reqs"][rid]["status"] == "CHANGED"],
+                "retest_reqs": [],
+                "last_accepted_sha": None,
+                "stage_init_sha": turn.get("stage_init_sha"),
+                "dispatch_message_id": turn.get("dispatch_message_id", ""),
+                "wo_order": [w["id"] for w in wos],
+                "wo": wo_dict,
+            }
+            state_rel = f"plan/stage-{n}/state.json"
+            _write_repo_file(repo, state_rel, json.dumps(new_state, indent=2) + "\n")
+            paths = [ledger_rel, wo_rel, disp_rel, gate_env_rel, state_rel]
+            _, target, text = _commit_event(
+                repo, seat, key, in_tag, n, "TESTS", 1, "WRITE_TESTS", "NONE",
+                route_for("WRITE_TESTS"), paths,
+                [f"Stage {n} opened with {w_count} WOs ({len(ledger['reqs'])} REQs)"],
+            )
+            return _format_send(target, text), 0
+
+        if seat == "gate-verifier" and case == "WRITE_TESTS":
+            if opts["action"] == "ESCALATE" and opts["reason"] == "NO_PROGRESS":
+                _, target, text = _commit_event(
+                    repo, seat, key, in_tag, n, wo, k, "ESCALATE", "NO_PROGRESS",
+                    route_for("ESCALATE"), [], [f"Verifier reported NO_PROGRESS on {wo}"], empty=True,
+                )
+                return _format_send(target, text), 0
+            if opts["action"] is not None:
+                raise RefusedError("WRITE_TESTS accepts no --action (or --action ESCALATE --reason NO_PROGRESS)")
+
+            v_prefix = f"verification/stage-{n}/"
+            wt_files = _read_worktree_files(repo, v_prefix)
+            head_files = _read_head_tree_files(repo, v_prefix)
+            wt_py = {p: b.decode("utf-8", errors="replace") for p, b in wt_files.items() if p.endswith(".py")}
+            head_py = {p: b.decode("utf-8", errors="replace") for p, b in head_files.items() if p.endswith(".py")}
+            if not wt_py:
+                raise RefusedError(f"no Python test files found in {v_prefix}")
+
+            ledger_raw = _read_head_file(repo, f"plan/stage-{n}/ledger.md") or ""
+            parsed_ledger, _ = parse_ledger(ledger_raw)
+            listed = list(dict.fromkeys((st.get("changed_reqs") or []) + (st.get("retest_reqs") or []))) if wo.startswith("TESTS.r") else []
+            if not listed:
+                listed = [rid for rid in parsed_ledger["req_order"] if parsed_ledger["reqs"][rid]["status"] in ("NEW", "CHANGED")]
+            cov_errs = _check_verifier_req_coverage(repo, n, listed, wt_py)
+            if cov_errs:
+                raise RefusedError("; ".join(cov_errs))
+
+            exempt = set(st.get("changed_reqs") or []) | set(st.get("retest_reqs") or [])
+            s_errs = guards.strengthen_only(head_py, wt_py, retest=exempt)
+            if s_errs:
+                raise RefusedError("strengthen-only failed: " + "; ".join(s_errs))
+
+            tests_sha = hash_file_map(wt_files)
+            rev_rel = f"review/stage-{n}/state.json"
+            rev_raw = _read_head_file(repo, rev_rel)
+            if rev_raw:
+                rev_st = json.loads(rev_raw)
+                rev_st["tests_version"] = rev_st.get("tests_version", 0) + 1
+                rev_st["tests_sha256"] = tests_sha
+            else:
+                w_init = st.get("n_wo_initial", len(st.get("wo_order", [])))
+                rev_st = {
+                    "schema": "df.review/1.2",
+                    "stage": n,
+                    "cap": max(6, 2 * w_init),
+                    "repairs_sent": 0,
+                    "tests_version": 1,
+                    "tests_sha256": tests_sha,
+                    "rejected": [],
+                    "signatures": {},
+                    "verdicts": [],
+                }
+            _write_repo_file(repo, rev_rel, json.dumps(rev_st, indent=2) + "\n")
+            _, target, text = _commit_event(
+                repo, seat, key, in_tag, n, wo, 1, "TESTS_READY", "NONE",
+                route_for("TESTS_READY"), [v_prefix, rev_rel],
+                [f"Tests ready v{rev_st['tests_version']} covering {len(listed)} REQs (sha {tests_sha[:12]})"],
+            )
+            return _format_send(target, text), 0
+
+        if seat == "core-builder" and case in ("BUILD", "REPAIR"):
+            act = opts["action"]
+            if act == "BLOCKED":
+                reason = opts["reason"]
+                note = (opts["note"] or "").strip()
+                if reason not in BLOCKED_REASONS:
+                    raise RefusedError(f"--reason must be one of {sorted(BLOCKED_REASONS)}")
+                if not note or len(note) > 600:
+                    raise RefusedError("--note is required and must be <=600 chars")
+                _, target, text = _commit_event(
+                    repo, seat, key, in_tag, n, wo, k, "BLOCKED", reason,
+                    route_for("BLOCKED"), [], [f"Builder BLOCKED ({reason}) on {wo}"], empty=True, note=note,
+                )
+                return _format_send(target, text), 0
+            if act != "VERIFY":
+                raise RefusedError("builder commit requires --action VERIFY or --action BLOCKED")
+
+            stage_dir = f"stage-{n}/"
+            tree = gitops.tree_of_worktree(repo, f"stage-{n}")
+            if not tree:
+                raise RefusedError(f"stage-{n}/ is empty — write service code and run bin/preflight first")
+            stamp = os.path.join(state_dir(), "preflight", f"{tree}.ok")
+            if not os.path.isfile(stamp):
+                raise RefusedError(f"missing preflight stamp for tree {tree[:12]} — run bin/run pre -- bin/preflight")
+            _, target, text = _commit_event(
+                repo, seat, key, in_tag, n, wo, k, "VERIFY", "NONE",
+                route_for("VERIFY"), [stage_dir],
+                [f"Candidate ready for {wo} attempt {k}/3 (tree {tree[:12]})"],
+            )
+            return _format_send(target, text), 0
+
+        if seat == "gate-verifier" and case == "VERIFY":
+            if opts["action"] == "ESCALATE" and opts["reason"] == "NO_PROGRESS":
+                _, target, text = _commit_event(
+                    repo, seat, key, in_tag, n, wo, k, "ESCALATE", "NO_PROGRESS",
+                    route_for("ESCALATE"), [], [f"Verifier reported NO_PROGRESS on {wo}"], empty=True,
+                )
+                return _format_send(target, text), 0
+            if opts["action"] is not None:
+                raise RefusedError("VERIFY commit takes no --action (or --action ESCALATE --reason NO_PROGRESS)")
+
+            master_path = os.path.join(state_dir(), "receipts", f"{n}-{wo}-a{k}.json")
+            if not os.path.isfile(master_path):
+                raise RefusedError(f"missing master receipt {master_path} — run bin/run gate -- verification/gate.sh run")
+            master_bytes = open(master_path, "rb").read()
+            rc = json.loads(master_bytes.decode("utf-8"))
+            if rc.get("key") != key or rc.get("commit_sha") != turn.get("in_commit_sha"):
+                raise RefusedError("master receipt does not match this turn KEY/candidate — rerun gate.sh")
+            if rc.get("verdict") == "MUTANT_SURVIVED":
+                raise RefusedError("MUTANT_SURVIVED — strengthen tests and rerun bin/run gate -- verification/gate.sh run")
+
+            v_prefix = f"verification/stage-{n}/"
+            head_files = _read_head_tree_files(repo, v_prefix)
+            wt_files = _read_worktree_files(repo, v_prefix)
+            tests_changed = head_files != wt_files
+            mut_path = os.path.join(state_dir(), "mutants", key.replace("/", "_") + ".json")
+            mut_rec = read_json(mut_path, {"survivals": 0}) or {"survivals": 0}
+
+            if tests_changed:
+                if mut_rec.get("survivals", 0) < 1:
+                    raise RefusedError("verification tests modified during VERIFY without prior MUTANT_SURVIVED — revert tests")
+                head_py = {p: b.decode("utf-8", errors="replace") for p, b in head_files.items() if p.endswith(".py")}
+                wt_py = {p: b.decode("utf-8", errors="replace") for p, b in wt_files.items() if p.endswith(".py")}
+                s_errs = guards.strengthen_only(head_py, wt_py, retest=set())
+                if s_errs:
+                    raise RefusedError("strengthen-only failed during VERIFY: " + "; ".join(s_errs))
+                if hash_file_map(wt_files) != rc.get("tests_sha256"):
+                    raise RefusedError("working-tree tests hash differs from gate receipt — rerun gate.sh")
+            else:
+                if hash_file_map(head_files) != rc.get("tests_sha256"):
+                    raise RefusedError("HEAD tests hash differs from gate receipt — rerun gate.sh")
+
+            verdict_full = os.path.join(repo, "review", "VERDICT.md")
+            wt_verdict = open(verdict_full, encoding="utf-8").read() if os.path.isfile(verdict_full) else ""
+            defects_body = extract_defects_section(wt_verdict)
+            d_errs = validate_defects(rc["verdict"], defects_body)
+            if d_errs:
+                raise RefusedError("; ".join(d_errs))
+
+            receipt_copy_rel = f"review/stage-{n}/receipts/{wo}-a{k}.json"
+            archive_rel = f"review/stage-{n}/{wo}-a{k}.md"
+            fm = render_verdict_frontmatter(rc, receipt_copy_rel)
+            rebuilt_verdict = fm + "\n## DEFECTS\n" + (f"\n{defects_body}\n" if defects_body else "\nnone\n")
+            _write_repo_file(repo, "review/VERDICT.md", rebuilt_verdict)
+            _write_repo_file(repo, archive_rel, rebuilt_verdict)
+            _write_repo_file(repo, receipt_copy_rel, master_bytes)
+
+            rev_rel = f"review/stage-{n}/state.json"
+            rev_raw = _read_head_file(repo, rev_rel)
+            if not rev_raw:
+                raise RefusedError(f"missing {rev_rel} in HEAD")
+            rev_st = json.loads(rev_raw)
+            if tests_changed:
+                rev_st["tests_sha256"] = rc["tests_sha256"]
+                rev_st["tests_version"] = rev_st.get("tests_version", 0) + 1
+            if rc["verdict"] == "REJECT":
+                rev_st.setdefault("rejected", []).append({
+                    "tree": rc.get("tree_sha"),
+                    "tests": rc.get("tests_sha256"),
+                    "scope": rc.get("scope_hash"),
+                })
+                rev_st.setdefault("signatures", {})[wo] = {
+                    "k": k,
+                    "sig": rc.get("signature"),
+                    "n_failed": (rc.get("metrics") or {}).get("tests_failed", 0),
+                }
+            if rc["route"] == "REPAIR":
+                rev_st["repairs_sent"] = rev_st.get("repairs_sent", 0) + 1
+            if archive_rel not in rev_st.setdefault("verdicts", []):
+                rev_st["verdicts"].append(archive_rel)
+            _write_repo_file(repo, rev_rel, json.dumps(rev_st, indent=2) + "\n")
+
+            paths = ["review/VERDICT.md", archive_rel, receipt_copy_rel, rev_rel]
+            if tests_changed:
+                paths.append(v_prefix)
+            out_action = rc["route"]
+            out_reason = rc.get("reason", "NONE")
+            out_attempt = (k + 1) if out_action == "REPAIR" else k
+            _, target, text = _commit_event(
+                repo, seat, key, in_tag, n, wo, out_attempt, out_action, out_reason,
+                route_for(out_action), paths,
+                [f"Gate {rc['verdict']} -> {out_action} ({out_reason}); archive {archive_rel}"],
+            )
+            return _format_send(target, text), 0
+
+        if seat == "lead-architect" and case in ("ESCALATE", "BLOCKED"):
+            ledger_rel = f"plan/stage-{n}/ledger.md"
+            wo_rel = f"plan/stage-{n}/wo.md"
+            head_ledger_raw = _read_head_file(repo, ledger_rel) or ""
+            head_wo_raw = _read_head_file(repo, wo_rel) or ""
+            wt_ledger_raw = open(os.path.join(repo, ledger_rel), encoding="utf-8").read() if os.path.isfile(os.path.join(repo, ledger_rel)) else head_ledger_raw
+            wt_wo_raw = open(os.path.join(repo, wo_rel), encoding="utf-8").read() if os.path.isfile(os.path.join(repo, wo_rel)) else head_wo_raw
+
+            ledger_changed = wt_ledger_raw != head_ledger_raw
+            wo_changed = wt_wo_raw != head_wo_raw
+            retest_arg = (opts["retest"] or "").strip()
+
+            fix_count = int(bool(retest_arg)) + int(ledger_changed) + int(wo_changed)
+            if fix_count == 0:
+                raise RefusedError("unchanged plan — apply one fix: re-slice wo.md, clarify ledger.md, or pass --retest")
+            if fix_count > 1:
+                raise RefusedError("combine only one fix per escalation (wo.md re-slice OR ledger.md clarify OR --retest)")
+
+            st_new = json.loads(json.dumps(st))
+            cur = st_new["current"]
+            base = base_wo_id(cur)
+            rev = next_revision_index(list(st_new["wo"].keys()), base)
+            t_rev = next_tests_revision(cur, events)
+            state_rel = f"plan/stage-{n}/state.json"
+
+            if retest_arg:
+                parsed_ledger, _ = parse_ledger(head_ledger_raw)
+                retest_ids = [r.strip() for r in re.split(r"[,\s]+", retest_arg) if r.strip()]
+                unknown = [r for r in retest_ids if r not in parsed_ledger["reqs"]]
+                if not retest_ids or unknown:
+                    raise RefusedError(f"invalid --retest REQ IDs: {unknown or 'empty'}")
+                child_id = f"{base}.r{rev}a"
+                old_wo = st_new["wo"][cur]
+                old_wo["status"] = "SUPERSEDED"
+                st_new["wo"][child_id] = {
+                    "reqs": list(old_wo["reqs"]),
+                    "status": "PENDING",
+                    "restore": "keep",
+                    "accepted_sha": None,
+                    "parent": cur,
+                }
+                idx = st_new["wo_order"].index(cur)
+                st_new["wo_order"].insert(idx + 1, child_id)
+                st_new["retest_reqs"] = retest_ids
+                st_new["changed_reqs"] = []
+                st_new["current"] = f"TESTS.r{t_rev}"
+                st_new["interventions"] = st_new.get("interventions", 0) + 1
+                _write_repo_file(repo, state_rel, json.dumps(st_new, indent=2) + "\n")
+                _, target, text = _commit_event(
+                    repo, seat, key, in_tag, n, f"TESTS.r{t_rev}", 1, "WRITE_TESTS", "NONE",
+                    route_for("WRITE_TESTS"), [state_rel],
+                    [f"Retest requested for {', '.join(retest_ids)}; child {child_id} (restore=keep)"],
+                )
+                return _format_send(target, text), 0
+
+            if ledger_changed:
+                old_ledger, _ = parse_ledger(head_ledger_raw)
+                new_ledger, l_errs = parse_ledger(wt_ledger_raw)
+                if l_errs:
+                    raise RefusedError("; ".join(l_errs))
+                changed = diff_ledger_reqs(old_ledger, new_ledger)
+                if not changed:
+                    raise RefusedError("ledger.md changed without modifying any REQ row")
+                for rid in changed:
+                    if rid in old_ledger["reqs"] and old_ledger["reqs"][rid]["status"] == "BASELINE" and new_ledger["reqs"][rid]["status"] == "BASELINE":
+                        raise RefusedError(f"clarified BASELINE row {rid} must change status to CHANGED")
+                child_id = f"{base}.r{rev}a"
+                old_wo = st_new["wo"][cur]
+                old_wo["status"] = "SUPERSEDED"
+                st_new["wo"][child_id] = {
+                    "reqs": list(old_wo["reqs"]),
+                    "status": "PENDING",
+                    "restore": "keep",
+                    "accepted_sha": None,
+                    "parent": cur,
+                }
+                idx = st_new["wo_order"].index(cur)
+                st_new["wo_order"].insert(idx + 1, child_id)
+                st_new["changed_reqs"] = changed
+                st_new["retest_reqs"] = []
+                st_new["current"] = f"TESTS.r{t_rev}"
+                st_new["interventions"] = st_new.get("interventions", 0) + 1
+                gate_env_rel = f"plan/stage-{n}/gate.env"
+                _write_repo_file(repo, gate_env_rel, render_gate_env(new_ledger))
+                _write_repo_file(repo, state_rel, json.dumps(st_new, indent=2) + "\n")
+                _, target, text = _commit_event(
+                    repo, seat, key, in_tag, n, f"TESTS.r{t_rev}", 1, "WRITE_TESTS", "NONE",
+                    route_for("WRITE_TESTS"), [ledger_rel, gate_env_rel, state_rel],
+                    [f"Clarified {', '.join(changed)}; auto child {child_id} -> TESTS.r{t_rev}"],
+                )
+                return _format_send(target, text), 0
+
+            old_wos, _ = parse_wo(head_wo_raw)
+            new_wos, w_errs = parse_wo(wt_wo_raw)
+            if w_errs:
+                raise RefusedError("; ".join(w_errs))
+            old_ids = [w["id"] for w in old_wos]
+            new_ids = [w["id"] for w in new_wos]
+            if cur in new_ids:
+                raise RefusedError(f"re-slice must replace {cur} with 1-3 child rows {base}.r{rev}a/b/c")
+            added = [w for w in new_wos if w["id"] not in old_ids]
+            removed = [w for w in old_wos if w["id"] not in new_ids]
+            if len(removed) != 1 or removed[0]["id"] != cur:
+                raise RefusedError(f"re-slice may only remove {cur}")
+            if not (1 <= len(added) <= 3):
+                raise RefusedError("re-slice must add between 1 and 3 child WO rows")
+            child_rx = re.compile(rf"^{re.escape(base)}\.r(\d+)([a-c])$")
+            revs_used = set()
+            for w in added:
+                m = child_rx.match(w["id"])
+                if not m or int(m.group(1)) < rev:
+                    raise RefusedError(f"invalid child WO id {w['id']}; expected {base}.r{rev}[a-c]")
+                revs_used.add(int(m.group(1)))
+            if len(revs_used) != 1:
+                raise RefusedError("all re-sliced children must share one revision number")
+            old_reqs = set(st_new["wo"][cur]["reqs"])
+            child_union = {r for w in added for r in w["reqs"]}
+            if not old_reqs.issubset(child_union):
+                raise RefusedError(f"re-sliced children miss REQs: {sorted(old_reqs - child_union)}")
+
+            st_new["wo"][cur]["status"] = "SUPERSEDED"
+            idx = st_new["wo_order"].index(cur)
+            for offset, w in enumerate(added, 1):
+                st_new["wo"][w["id"]] = {
+                    "reqs": w["reqs"],
+                    "status": "IN_PROGRESS" if offset == 1 else "PENDING",
+                    "restore": "last_accepted",
+                    "accepted_sha": None,
+                    "parent": cur,
+                }
+                st_new["wo_order"].insert(idx + offset, w["id"])
+            st_new["current"] = added[0]["id"]
+            st_new["interventions"] = st_new.get("interventions", 0) + 1
+            _write_repo_file(repo, state_rel, json.dumps(st_new, indent=2) + "\n")
+            _, target, text = _commit_event(
+                repo, seat, key, in_tag, n, added[0]["id"], 1, "BUILD", "NONE",
+                route_for("BUILD"), [wo_rel, state_rel],
+                [f"Re-sliced {cur} into {', '.join(w['id'] for w in added)}; starting {added[0]['id']}"],
+            )
+            return _format_send(target, text), 0
+
+        raise RefusedError(f"unsupported transition for {seat} in case {case}")
+
+
+def cmd_emergency() -> tuple[str, int]:
+    if os.environ.get("DF_HOOK") != "1":
+        raise RefusedError("bin/turn emergency requires DF_HOOK=1 (adapter hook only)")
+    repo = _repo()
+    seat = _seat()
+
+    with gitops.repo_lock():
+        procs.reap(seat)
+        turn = read_json(_turn_path(seat))
+        if not turn:
+            raise RefusedError("no turn context for emergency")
+        key = turn["key"]
+        events = _head_events(repo)
+        answered = _answered_map(events)
+        if key in answered:
+            ev = answered[key]
+            target, text = _event_to_message(ev)
+            outbox.set_slot(seat, key, "SEND", to=target, message=text, commit=ev["sha"])
+            return _format_send(target, text), 0
+
+        n = turn["stage"]
+        wo = turn["wo"]
+        k = turn.get("attempt", 1)
+        case = turn.get("case", "")
+
+        if seat == "core-builder":
+            _, target, text = _commit_event(
+                repo, seat, key, "E", n, wo, k, "BLOCKED", "NO_PROGRESS",
+                route_for("BLOCKED"), [], [f"Emergency close after re-inject cap on {wo}"],
+                empty=True, extra_env={"DF_HOOK": "1"},
+            )
+            return _format_send(target, text), 0
+
+        if seat == "gate-verifier":
+            _, target, text = _commit_event(
+                repo, seat, key, "E", n, wo, k, "ESCALATE", "NO_PROGRESS",
+                route_for("ESCALATE"), [], [f"Emergency close after re-inject cap on {wo}"],
+                empty=True, extra_env={"DF_HOOK": "1"},
+            )
+            return _format_send(target, text), 0
+
+        if seat == "lead-architect" and case == "DISPATCH":
+            st_block = {
+                "schema": "df.plan/1.2",
+                "stage": n,
+                "status": "BLOCKED",
+                "dispatch_author": turn.get("dispatch_author", "@human"),
+                "dispatch_tag": turn.get("dispatch_tag", "D00000000"),
+                "interface": "unspecified",
+                "health": "unspecified",
+                "current": "BLOCKED",
+                "n_wo_initial": 0,
+                "icap": 5,
+                "interventions": 0,
+                "baseline_reqs": [],
+                "changed_reqs": [],
+                "retest_reqs": [],
+                "last_accepted_sha": None,
+                "stage_init_sha": turn.get("stage_init_sha"),
+                "dispatch_message_id": turn.get("dispatch_message_id", ""),
+                "wo_order": [],
+                "wo": {},
+            }
+            state_rel = f"plan/stage-{n}/state.json"
+            report_rel = f"plan/stage-{n}/report.md"
+            disp_rel = f"plan/stage-{n}/dispatch.md"
+            disp_src = os.path.join(state_dir(), "inbox", f"dispatch-stage-{n}.md")
+            _write_repo_file(repo, state_rel, json.dumps(st_block, indent=2) + "\n")
+            _write_repo_file(repo, report_rel, render_stage_report(st_block, []))
+            paths = [state_rel, report_rel]
+            if os.path.isfile(disp_src):
+                _write_repo_file(repo, disp_rel, open(disp_src, encoding="utf-8").read())
+                paths.append(disp_rel)
+            to = route_for("STAGE_BLOCKED", st_block["dispatch_author"])
+            _, target, text = _commit_event(
+                repo, seat, key, "E", n, "BLOCKED", 1, "STAGE_BLOCKED", "INFRA",
+                to, paths, [f"Emergency DISPATCH close on stage {n} after re-inject cap"],
+                extra_env={"DF_HOOK": "1"},
+            )
+            return _format_send(target, text), 0
+
+        if seat == "lead-architect":
+            stages = _head_stages(repo)
+            st = stages.get(n)
+            if not st or st.get("status") != "OPEN":
+                raise RefusedError(f"stage {n} is not OPEN for emergency")
+            _, target, text = _auto_protocol_reissue(
+                repo, st, events, key, "E", "Emergency lead re-issue", extra_env={"DF_HOOK": "1"}
+            )
+            return _format_send(target, text), 0
+
+        raise RefusedError(f"unsupported emergency for {seat}")
+
+
+def cmd_sweep() -> tuple[str, int]:
+    if os.environ.get("DF_HOOK") != "1":
+        raise RefusedError("bin/turn sweep requires DF_HOOK=1")
+    pending = outbox.sweep(SEATS)
+    return json.dumps([{"seat": s, "slot": slot} for s, slot in pending]), 0

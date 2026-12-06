@@ -1,0 +1,118 @@
+#!/usr/bin/env python3
+import argparse
+import json
+import os
+import re
+import sys
+
+_here = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(_here, "lib"))
+
+from dfref import outbox
+from dfref.atomic import read_json
+from dfref.paths import SEATS, state_dir
+from dfturn.engine import RefusedError, cmd_emergency
+from dfturn.protocol import parse_header
+
+
+def _default_cap(seat: str) -> int:
+    cfg = read_json(os.environ.get("DF_CONFIG", "/opt/darkfactory/config.json"), {}) or {}
+    caps = cfg.get("reinject_cap") or {}
+    if seat in caps:
+        return int(caps[seat])
+    return 3 if seat == "lead-architect" else 2
+
+
+def matches_slot(slot: dict, sent_body: str, sent_mentions: list[str]) -> bool:
+    if not slot or slot.get("mode") != "SEND" or not slot.get("message"):
+        return False
+    want_hdr = parse_header(slot["message"])
+    got_hdr = parse_header(sent_body)
+    if not want_hdr or not got_hdr:
+        return False
+    if got_hdr["commit_sha"] != want_hdr["commit_sha"] or got_hdr["action"] != want_hdr["action"]:
+        return False
+    want_to = (slot.get("to") or "").strip().lstrip("@").lower()
+    if not want_to:
+        return True
+    norm_mentions = [m.strip().lstrip("@").lower() for m in (sent_mentions or [])]
+    if any(m == want_to or m.endswith("/" + want_to) for m in norm_mentions):
+        return True
+    first_tokens = re.findall(r"@([A-Za-z0-9_.\-/]+)", sent_body or "")
+    return any(t.lower() == want_to or t.lower().endswith("/" + want_to) for t in first_tokens)
+
+
+def main(argv: list[str]) -> int:
+    ap = argparse.ArgumentParser(prog="bin/outbox-hook")
+    ap.add_argument("--sweep", action="store_true")
+    ap.add_argument("--confirm")
+    ap.add_argument("--turn-key")
+    ap.add_argument("--sent-ok", type=int, default=0)
+    ap.add_argument("--no-reply-called", type=int, default=0)
+    ap.add_argument("--tool-calls-json")
+    ap.add_argument("--cap", type=int)
+    args = ap.parse_args(argv)
+
+    if args.sweep:
+        pending = outbox.sweep(SEATS)
+        print(json.dumps({"pending": [{"seat": s, "slot": sl} for s, sl in pending]}))
+        return 0
+
+    seat = os.environ.get("DF_SEAT", "").strip()
+    if not seat:
+        print(json.dumps({"error": "DF_SEAT is required"}), file=sys.stderr)
+        return 2
+
+    if args.confirm:
+        outbox.confirm(seat, args.confirm)
+        print(json.dumps({"confirmed": args.confirm, "seat": seat}))
+        return 0
+
+    turn = read_json(os.path.join(state_dir(), "turn", f"{seat}.json"), {}) or {}
+    turn_key = args.turn_key or turn.get("key") or ""
+    slot = outbox.get_slot(seat)
+    sent_ok = bool(args.sent_ok)
+    no_reply_called = bool(args.no_reply_called)
+
+    if args.tool_calls_json:
+        calls = json.loads(args.tool_calls_json)
+        for c in calls:
+            name = c.get("name", "")
+            c_args = c.get("args") or {}
+            if name == "band_no_reply":
+                no_reply_called = True
+            elif name == "band_send_message":
+                body = c_args.get("content") or c_args.get("message") or ""
+                mentions = c_args.get("mentions") or []
+                if slot and slot.get("key") == turn_key and matches_slot(slot, body, mentions):
+                    sent_ok = True
+
+    cap = args.cap if args.cap is not None else _default_cap(seat)
+    decision = outbox.hook_decision(seat, turn_key, sent_ok, no_reply_called, cap)
+
+    result = {"decision": decision, "seat": seat, "turn_key": turn_key, "to": None, "message": None, "commit": None}
+    if decision == "CONFIRMED" and slot and slot.get("commit"):
+        outbox.confirm(seat, slot["commit"])
+        result["commit"] = slot["commit"]
+    elif decision == "POST_SLOT" and slot:
+        result["to"] = slot.get("to")
+        result["message"] = slot.get("message")
+        result["commit"] = slot.get("commit")
+    elif decision == "EMERGENCY":
+        os.environ["DF_HOOK"] = "1"
+        try:
+            cmd_emergency()
+        except RefusedError as exc:
+            print(json.dumps({"decision": "ERROR", "error": str(exc)}))
+            return 3
+        em_slot = outbox.get_slot(seat) or {}
+        result["to"] = em_slot.get("to")
+        result["message"] = em_slot.get("message")
+        result["commit"] = em_slot.get("commit")
+
+    print(json.dumps(result))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
