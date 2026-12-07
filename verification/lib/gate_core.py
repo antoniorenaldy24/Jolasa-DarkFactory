@@ -144,6 +144,10 @@ def _resolve_iface_health(repo: str, stage: int, cand_dir: str) -> tuple[str, st
                         iface = v.strip()
                     elif ku == "HEALTH" and health == "unspecified":
                         health = v.strip()
+    if iface == "http":
+        m_http = re.match(r"^(?:GET|HEAD)\s+(/\S*)$", health, re.IGNORECASE)
+        if m_http:
+            health = m_http.group(1)
     return iface, health, org_checks
 
 

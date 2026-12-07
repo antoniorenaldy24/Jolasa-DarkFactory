@@ -76,6 +76,11 @@ def parse_ledger(text: str) -> tuple[dict | None, list[str]]:
         errs.append("ledger: missing INTERFACE header")
     if health is None:
         errs.append("ledger: missing HEALTH header")
+    elif interface == "http" and health not in ("tcp", "unspecified") and not re.fullmatch(r"/\S*", health):
+        errs.append(
+            f"ledger: HEALTH for INTERFACE=http must be a URL path starting with '/' (e.g. '/health'), "
+            f"'tcp', or 'unspecified', got {health!r}"
+        )
     if not reqs:
         errs.append("ledger: no REQ rows found")
 

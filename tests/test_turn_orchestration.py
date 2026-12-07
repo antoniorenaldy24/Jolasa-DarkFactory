@@ -614,6 +614,19 @@ def test_dispatch_commit_rejects_ungrounded_organizer_check_and_accepts_verbatim
     rc_ok2, out_ok2 = _run_turn_commit(repo2, state2, cfg2, "lead-architect")
     assert rc_ok2 == 0, out_ok2
 
+    # HTTP HEALTH with method prefix ("GET /health") must be rejected deterministically
+    repo3, state3, cfg3 = _setup_repo(tmp_path / "bad_health")
+    _preturn(repo3, state3, cfg3, "lead-architect", "@human", "m-org-3", "Build service.\nGET /health returns 200.")
+    _write(repo3, "plan/stage-1/ledger.md", (
+        "INTERFACE: http\n"
+        "HEALTH: GET /health\n"
+        'REQ-01 | NEW | GET /health returns 200 | curl /health | "GET /health returns 200."\n'
+    ))
+    _write(repo3, "plan/stage-1/wo.md", "WO-01 | REQ-01 | Health endpoint | 200 ok\n")
+    rc_bh, out_bh = _run_turn_commit(repo3, state3, cfg3, "lead-architect")
+    assert rc_bh == 3
+    assert "URL path starting with '/'" in out_bh
+
 
 def test_phase_b_candidate_readiness_failure_returns_reject_result_not_infra(tmp_path, monkeypatch):
     import importlib.util
