@@ -446,3 +446,67 @@ def test_build_task_includes_ledger_constraints_and_dispatch_grammar_lists_const
     res_build = _preturn(repo, state, cfg, "core-builder", "@lead-architect", "m-bld-c1", res_b["message"])
     assert res_build["outcome"] == "WORK"
     assert "Python 3 standard library only, Dockerfile using FROM python:3.12-alpine" in res_build["raw_output"]
+    assert "AS test` BEFORE the final runtime stage" in res_build["raw_output"]
+
+
+def test_faultproxy_exempts_untagged_health_probe_but_counts_tagged_health_test(tmp_path, monkeypatch):
+    import importlib.util
+    import threading
+    import urllib.request
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+
+    class _Upstream(BaseHTTPRequestHandler):
+        def log_message(self, fmt, *args):
+            return
+        def do_GET(self):
+            body = b'{"status":"ok"}'
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    up = HTTPServer(("127.0.0.1", 0), _Upstream)
+    up_port = up.server_address[1]
+    t_up = threading.Thread(target=up.serve_forever, daemon=True)
+    t_up.start()
+
+    stats_file = str(tmp_path / "proxy.json")
+    monkeypatch.setenv("UPSTREAM_URL", f"http://127.0.0.1:{up_port}")
+    monkeypatch.setenv("PROXY_MODE", "M1")
+    monkeypatch.setenv("PROXY_INTERFACE", "http")
+    monkeypatch.setenv("HEALTH_PATH", "/health")
+    monkeypatch.setenv("STATS_PATH", stats_file)
+
+    spec = importlib.util.spec_from_file_location("df_faultproxy_test", os.path.join(ROOT, "verification/lib/faultproxy/proxy.py"))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    px = HTTPServer(("127.0.0.1", 0), mod.FaultProxyHandler)
+    px_port = px.server_address[1]
+    t_px = threading.Thread(target=px.serve_forever, daemon=True)
+    t_px.start()
+    try:
+        # 1. Untagged readiness probe on /health must NOT be mutated or counted
+        with urllib.request.urlopen(f"http://127.0.0.1:{px_port}/health", timeout=5) as r:
+            assert r.status == 200
+        assert mod.STATS["requests_seen"] == 0
+        assert mod.STATS["mutant_applied"] == 0
+
+        # 2. Tagged pytest test on /health MUST be mutated under M1 and counted
+        req = urllib.request.Request(
+            f"http://127.0.0.1:{px_port}/health",
+            headers={"X-DF-Test-Id": "verification/stage-1/test_health.py::test_ok"},
+        )
+        try:
+            urllib.request.urlopen(req, timeout=5)
+            assert False, "expected HTTP 500 from M1 mutant"
+        except urllib.error.HTTPError as err:
+            assert err.code == 500
+        assert mod.STATS["requests_seen"] == 1
+        assert mod.STATS["mutant_applied"] == 1
+    finally:
+        px.shutdown()
+        px.server_close()
+        up.shutdown()
+        up.server_close()

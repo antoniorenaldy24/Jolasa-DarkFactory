@@ -772,6 +772,7 @@ def _build_task_block(repo: str, case: str, stage: int, st: dict | None, wo: str
             f"Work dir: stage-{stage}/",
             f"INTERFACE: {st.get('interface')}   HEALTH: {st.get('health')}",
             f"Constraints:\n{constraints_text}",
+            "Dockerfile note: if using a multi-stage Dockerfile with an `AS test` stage, place `AS test` BEFORE the final runtime stage (the final stage must run the service via CMD/ENTRYPOINT).",
             f"Keep green REQs: {', '.join(keep_ids) or 'none'}",
             f"Allowlisted base images:\n{base_imgs}",
             f"Target REQs:\n" + "\n".join(target_rows),

@@ -183,14 +183,16 @@ class FaultProxyHandler(BaseHTTPRequestHandler):
         ct = next((v for k, v in resp_headers if k.lower() == "content-type"), "")
         test_id = self.headers.get("X-DF-Test-Id", "")
 
-        is_health = (HEALTH_PATH.startswith("/") and req_path == HEALTH_PATH) or req_path == "/__df_ping"
+        is_probe = req_path == "/__df_ping" or (
+            not test_id and HEALTH_PATH.startswith("/") and req_path == HEALTH_PATH
+        )
         applied = False
         if INTERFACE == "cli":
             if req_path == "/__df_exec":
                 cli_applied = next((v for k, v in resp_headers if k.lower() == "x-df-mutant-applied"), "0") == "1"
                 record_req(test_id, cli_applied)
         else:
-            if not is_health and not is_static_asset(ct):
+            if not is_probe and not is_static_asset(ct):
                 if MODE in ("M1", "M2", "M3"):
                     status, resp_body, applied = mutate_http(MODE, status, ct, resp_body)
                 record_req(test_id, applied)
