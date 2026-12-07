@@ -184,3 +184,51 @@ def test_sender_normalization():
     hmap = {"lead-architect": "antoniorenaldy24/lead-architect"}
     assert reverse_seat_from_sender("Agent", "Lead Architect", "id-1", {"handle": "antoniorenaldy24/lead-architect"}, hmap) == "@lead-architect"
     assert reverse_seat_from_sender("User", "renaldy", "id-2", {"handle": "antoniorenaldy24"}, hmap) == "@antoniorenaldy24"
+
+
+def test_adapter_mcp_visibility_blocks_hashed_band_prefix(tmp_path, monkeypatch):
+    repo, state, cfg = _make_repo(tmp_path)
+    monkeypatch.setenv("DF_STATE", state)
+    monkeypatch.setenv("DF_CONFIG", cfg)
+
+    async def noop(msgs, tools):
+        return
+
+    adapter = HarnessAdapter(seat="lead-architect", repo=repo, model_behavior=noop)
+    adapter._mcp_server_name = "band_521585cf"
+    vis = adapter._mcp_tool_visibility()
+    assert vis["band_521585cf_band_create_chatroom"] is False
+    assert vis["band_521585cf_band_store_memory"] is False
+    assert vis["band_521585cf_band_send_room_file"] is False
+
+
+def test_adapter_internal_reinject_avoids_self_mention(tmp_path, monkeypatch):
+    repo, state, cfg = _make_repo(tmp_path)
+    monkeypatch.setenv("DF_STATE", state)
+    monkeypatch.setenv("DF_CONFIG", cfg)
+    monkeypatch.setenv("DF_MANIFEST", os.path.join(state, "none"))
+    monkeypatch.setenv("DF_HANDLE_LEAD_ARCHITECT", "owner/lead-architect")
+
+    woke = {"count": 0}
+
+    async def model_does_nothing(msgs, tools):
+        woke["count"] += 1
+
+    adapter = HarnessAdapter(seat="lead-architect", repo=repo, model_behavior=model_does_nothing)
+    msg = _msg("m-self", "User", "renaldy", "Build health API")
+
+    async def _run():
+        t1 = FakeTools()
+        await adapter.on_turn([msg], t1, None, None, None, is_session_bootstrap=False, room_id="room-1")
+        for task in list(adapter._bg_tasks):
+            task.cancel()
+        await adapter._run_internal_reinject("room-1", msg)
+
+    asyncio.run(_run())
+    assert woke["count"] == 2
+    posted = adapter._rest.agent_api_messages.posted
+    assert len(posted) == 1
+    assert "ACTION_REQUIRED: STAGE_BLOCKED" in posted[0][1].content
+    handles = [m.handle for m in posted[0][1].mentions]
+    assert handles == ["renaldy"]
+    assert "owner/lead-architect" not in handles

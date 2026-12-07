@@ -1,4 +1,5 @@
 import asyncio
+import datetime
 import json
 import os
 import subprocess
@@ -112,6 +113,27 @@ def _normalize_mentions(mentions: Any) -> list[str]:
     return out
 
 
+class _FallbackInternalTools:
+    def __init__(self, adapter: "DarkFactoryAdapter", room_id: str) -> None:
+        self._adapter = adapter
+        self._room_id = room_id
+
+    async def send_message(
+        self,
+        content: str,
+        mentions: Any = None,
+        *,
+        attachment_ids: list[str] | None = None,
+    ) -> Any:
+        norm = _normalize_mentions(mentions)
+        target = norm[0] if norm else ""
+        await self._adapter._post_unsolicited(self._room_id, target, content)
+        return {"ok": True}
+
+    async def no_reply(self, reason: str | None = None) -> dict[str, str]:
+        return {"status": "no_reply"}
+
+
 class ToolCallRecorder:
     def __init__(self, inner: Any) -> None:
         self._inner = inner
@@ -124,6 +146,20 @@ class ToolCallRecorder:
                 raise PermissionError(f"Tool {name} is denied by Dark Factory policy")
             return _denied
         return getattr(self._inner, name)
+
+    def _record_if_settlement(self, name: str, arguments: dict[str, Any]) -> None:
+        if name in ("band_send_message", "send_message") or name.endswith("_band_send_message"):
+            self.calls.append({
+                "name": "band_send_message",
+                "args": {
+                    "content": arguments.get("content") or arguments.get("message") or "",
+                    "mentions": _normalize_mentions(arguments.get("mentions")),
+                },
+            })
+            self.settled = True
+        elif name in ("band_no_reply", "no_reply") or name.endswith("_band_no_reply"):
+            self.calls.append({"name": "band_no_reply", "args": {"reason": arguments.get("reason")}})
+            self.settled = True
 
     async def send_message(
         self,
@@ -147,35 +183,13 @@ class ToolCallRecorder:
     async def execute_tool_call(self, name: str, arguments: dict[str, Any], *args: Any, **kwargs: Any) -> Any:
         if any(frag in name for frag in DENIED_TOOL_FRAGMENTS):
             raise PermissionError(f"Tool {name} is denied by Dark Factory policy")
-        if name in ("band_send_message", "send_message"):
-            self.calls.append({
-                "name": "band_send_message",
-                "args": {
-                    "content": arguments.get("content") or arguments.get("message") or "",
-                    "mentions": _normalize_mentions(arguments.get("mentions")),
-                },
-            })
-            self.settled = True
-        elif name in ("band_no_reply", "no_reply"):
-            self.calls.append({"name": "band_no_reply", "args": {"reason": arguments.get("reason")}})
-            self.settled = True
+        self._record_if_settlement(name, arguments)
         return await self._inner.execute_tool_call(name, arguments, *args, **kwargs)
 
     async def execute_tool_call_structured(self, name: str, arguments: dict[str, Any], *args: Any, **kwargs: Any) -> Any:
         if any(frag in name for frag in DENIED_TOOL_FRAGMENTS):
             raise PermissionError(f"Tool {name} is denied by Dark Factory policy")
-        if name in ("band_send_message", "send_message"):
-            self.calls.append({
-                "name": "band_send_message",
-                "args": {
-                    "content": arguments.get("content") or arguments.get("message") or "",
-                    "mentions": _normalize_mentions(arguments.get("mentions")),
-                },
-            })
-            self.settled = True
-        elif name in ("band_no_reply", "no_reply"):
-            self.calls.append({"name": "band_no_reply", "args": {"reason": arguments.get("reason")}})
-            self.settled = True
+        self._record_if_settlement(name, arguments)
         return await self._inner.execute_tool_call_structured(name, arguments, *args, **kwargs)
 
 
@@ -212,6 +226,9 @@ class DarkFactoryAdapter(OpencodeAdapter):
         self._rest = None
         self._bg_tasks: set[asyncio.Task[None]] = set()
         self._poller_task: asyncio.Task[None] | None = None
+        self._cached_participants: dict[str, list[dict[str, Any]]] = {}
+        self._cached_agent_id: str | None = os.environ.get("BAND_AGENT_ID", "").strip() or None
+        self._turn_lock = asyncio.Lock()
 
     async def _preflight_server(self) -> None:
         if self._skip_preflight:
@@ -226,6 +243,7 @@ class DarkFactoryAdapter(OpencodeAdapter):
         prefix = getattr(self, "_mcp_server_name", "band")
         for frag in DENIED_TOOL_FRAGMENTS:
             vis[f"{prefix}_{frag}"] = False
+            vis[f"{prefix}_band_{frag}"] = False
             vis[f"band_{frag}"] = False
         return vis
 
@@ -295,9 +313,70 @@ class DarkFactoryAdapter(OpencodeAdapter):
         self._bg_tasks.add(task)
         task.add_done_callback(self._bg_tasks.discard)
 
-    async def _delayed_reinject(self, room_id: str, body: str) -> None:
+    async def _build_internal_tools(self, room_id: str) -> Any:
+        rest = self.require_rest_client(self._rest)
+        if hasattr(rest, "agent_api_participants"):
+            participants = list(self._cached_participants.get(room_id, []))
+            tools = band.AgentTools(
+                room_id=room_id,
+                rest=rest,
+                participants=participants,
+                agent_id=self._cached_agent_id,
+            )
+            if not participants:
+                try:
+                    await tools.get_participants()
+                    if tools.participants:
+                        self._cached_participants[room_id] = list(tools.participants)
+                except Exception:
+                    pass
+            return tools
+        return _FallbackInternalTools(self, room_id)
+
+    def _synthetic_message(self, room_id: str, inb: dict[str, Any]) -> band.PlatformMessage:
+        sender = str(inb.get("sender") or "").strip()
+        clean = sender.lstrip("@")
+        low = clean.lower()
+        is_seat = low in SEATS or any(low.endswith("/" + s) for s in SEATS)
+        return band.PlatformMessage(
+            id=str(inb.get("message_id") or f"reinject-{self._seat}"),
+            room_id=room_id,
+            content=str(inb.get("body") or ""),
+            sender_id=clean or self._seat,
+            sender_type="Agent" if is_seat else "User",
+            sender_name=clean or self._seat,
+            message_type="text",
+            metadata={},
+            created_at=datetime.datetime.now(datetime.timezone.utc),
+        )
+
+    async def _run_internal_reinject(
+        self,
+        room_id: str,
+        msg: band.PlatformMessage,
+        participants_msg: str | None = None,
+        contacts_msg: str | None = None,
+    ) -> None:
+        internal_tools = await self._build_internal_tools(room_id)
+        await self.on_turn(
+            [msg],
+            internal_tools,
+            None,
+            participants_msg,
+            contacts_msg,
+            is_session_bootstrap=False,
+            room_id=room_id,
+        )
+
+    async def _delayed_reinject(
+        self,
+        room_id: str,
+        msg: band.PlatformMessage,
+        participants_msg: str | None = None,
+        contacts_msg: str | None = None,
+    ) -> None:
         await asyncio.sleep(1.5)
-        await self._post_unsolicited(room_id, f"@{self._seat}", body)
+        await self._run_internal_reinject(room_id, msg, participants_msg, contacts_msg)
 
     async def _defer_poller_loop(self) -> None:
         defer_path = os.path.join(state_dir(), "defer", f"{self._seat}.json")
@@ -315,10 +394,9 @@ class DarkFactoryAdapter(OpencodeAdapter):
                     pass
                 room_id = self._load_room_id()
                 inb = read_json(os.path.join(state_dir(), "inbox", f"{self._seat}.json"), {}) or {}
-                body = inb.get("body", "")
-                if room_id and body:
+                if room_id and inb.get("body"):
                     try:
-                        await self._post_unsolicited(room_id, f"@{self._seat}", body)
+                        await self._run_internal_reinject(room_id, self._synthetic_message(room_id, inb))
                     except Exception:
                         pass
 
@@ -358,82 +436,90 @@ class DarkFactoryAdapter(OpencodeAdapter):
         is_session_bootstrap: bool,
         room_id: str,
     ) -> None:
-        self._save_room_id(room_id)
-        last = messages[-1]
-        hmap = load_handle_map()
-        sender = reverse_seat_from_sender(
-            last.sender_type,
-            last.sender_name,
-            last.sender_id,
-            last.metadata,
-            hmap,
-        )
-        pre = self._run_preturn_hook(sender, last.id, last.content)
-        outcome = pre.get("outcome")
-        turn_key = pre.get("turn_key") or ""
+        async with self._turn_lock:
+            self._save_room_id(room_id)
+            p_list = getattr(tools, "participants", None)
+            if isinstance(p_list, list) and p_list:
+                self._cached_participants[room_id] = list(p_list)
+            aid = getattr(tools, "agent_id", None)
+            if aid:
+                self._cached_agent_id = str(aid)
 
-        if outcome == "NO_REPLY":
-            await tools.no_reply(pre.get("why") or "preturn_no_reply")
-            return
-
-        if outcome == "SEND":
-            await self._post_via_tools(tools, pre.get("to") or "", pre.get("message") or "")
-            if pre.get("commit"):
-                self._run_outbox_hook("--confirm", pre["commit"])
-            return
-
-        recorder = ToolCallRecorder(tools)
-        try:
-            await super().on_turn(
-                messages,
-                recorder,
-                history,
-                participants_msg,
-                contacts_msg,
-                is_session_bootstrap=is_session_bootstrap,
-                room_id=room_id,
+            last = messages[-1]
+            hmap = load_handle_map()
+            sender = reverse_seat_from_sender(
+                last.sender_type,
+                last.sender_name,
+                last.sender_id,
+                last.metadata,
+                hmap,
             )
-        except asyncio.CancelledError:
-            raise
-        except Exception:
-            pass
+            pre = self._run_preturn_hook(sender, last.id, last.content)
+            outcome = pre.get("outcome")
+            turn_key = pre.get("turn_key") or ""
 
-        dec = self._run_outbox_hook(
-            "--turn-key",
-            turn_key,
-            "--tool-calls-json",
-            json.dumps(recorder.calls),
-        )
-        decision = dec.get("decision")
+            if outcome == "NO_REPLY":
+                await tools.no_reply(pre.get("why") or "preturn_no_reply")
+                return
 
-        if decision == "CONFIRMED":
-            return
+            if outcome == "SEND":
+                await self._post_via_tools(tools, pre.get("to") or "", pre.get("message") or "")
+                if pre.get("commit"):
+                    self._run_outbox_hook("--confirm", pre["commit"])
+                return
 
-        if decision == "DEFER_WAIT":
-            if not recorder.settled:
-                await tools.no_reply("deferred_job_waiting")
-            return
+            recorder = ToolCallRecorder(tools)
+            try:
+                await super().on_turn(
+                    messages,
+                    recorder,
+                    history,
+                    participants_msg,
+                    contacts_msg,
+                    is_session_bootstrap=is_session_bootstrap,
+                    room_id=room_id,
+                )
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                pass
 
-        if decision == "SETTLE_NO_REPLY":
-            if not recorder.settled:
-                await tools.no_reply("slot_no_reply")
-            return
+            dec = self._run_outbox_hook(
+                "--turn-key",
+                turn_key,
+                "--tool-calls-json",
+                json.dumps(recorder.calls),
+            )
+            decision = dec.get("decision")
 
-        if decision in ("POST_SLOT", "EMERGENCY"):
-            to_target = dec.get("to") or ""
-            msg = dec.get("message") or ""
-            commit = dec.get("commit")
-            if msg and to_target:
+            if decision == "CONFIRMED":
+                return
+
+            if decision == "DEFER_WAIT":
                 if not recorder.settled:
-                    await self._post_via_tools(tools, to_target, msg)
-                else:
-                    await self._post_unsolicited(room_id, to_target, msg)
-                if commit:
-                    self._run_outbox_hook("--confirm", commit)
-            return
+                    await tools.no_reply("deferred_job_waiting")
+                return
 
-        if decision == "REINJECT":
-            if not recorder.settled:
-                await tools.no_reply("reinject_pending")
-            self._spawn_bg(self._delayed_reinject(room_id, last.content))
-            return
+            if decision == "SETTLE_NO_REPLY":
+                if not recorder.settled:
+                    await tools.no_reply("slot_no_reply")
+                return
+
+            if decision in ("POST_SLOT", "EMERGENCY"):
+                to_target = dec.get("to") or ""
+                msg = dec.get("message") or ""
+                commit = dec.get("commit")
+                if msg and to_target:
+                    if not recorder.settled:
+                        await self._post_via_tools(tools, to_target, msg)
+                    else:
+                        await self._post_unsolicited(room_id, to_target, msg)
+                    if commit:
+                        self._run_outbox_hook("--confirm", commit)
+                return
+
+            if decision == "REINJECT":
+                if not recorder.settled:
+                    await tools.no_reply("reinject_pending")
+                self._spawn_bg(self._delayed_reinject(room_id, last, participants_msg, contacts_msg))
+                return
