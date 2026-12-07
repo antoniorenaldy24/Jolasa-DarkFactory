@@ -727,7 +727,7 @@ def _build_task_block(repo: str, case: str, stage: int, st: dict | None, wo: str
             "  INTERFACE: http|cli|unspecified\n"
             "  HEALTH: <path>|tcp|<cli args>|unspecified\n"
             "  CONSTRAINT: <stack/runtime/port/Dockerfile constraint from dispatch> (one line per constraint)\n"
-            "  ORGANIZER_CHECK: <command> (only if stated)\n"
+            "  ORGANIZER_CHECK: <command> (OMIT unless the exact command appears verbatim in Dispatch)\n"
             "  REQ-<xx> | NEW|CHANGED|BASELINE | <observable> | <black-box check> | \"<quote>\"\n"
             "WO grammar (<=3 REQs each, every NEW/CHANGED REQ in exactly one WO):\n"
             "  WO-<xx> | REQ-<xx>[, REQ-<yy>] | <goal> | <done-when>\n"
@@ -1256,14 +1256,14 @@ def cmd_commit(argv: list[str]) -> tuple[str, int]:
             wos, w_errs = parse_wo(open(wo_full, encoding="utf-8").read())
             if w_errs:
                 raise RefusedError("; ".join(w_errs))
-            prior_ids = _prior_stage_req_ids(repo, n)
-            v_errs = validate_dispatch_plan(ledger, wos, prior_ids)
-            if v_errs:
-                raise RefusedError("; ".join(v_errs))
-
             disp_src = os.path.join(state_dir(), "inbox", f"dispatch-stage-{n}.md")
             disp_rel = f"plan/stage-{n}/dispatch.md"
             disp_body = open(disp_src, encoding="utf-8").read() if os.path.isfile(disp_src) else ""
+            prior_ids = _prior_stage_req_ids(repo, n)
+            v_errs = validate_dispatch_plan(ledger, wos, prior_ids, dispatch_body=disp_body)
+            if v_errs:
+                raise RefusedError("; ".join(v_errs))
+
             _write_repo_file(repo, disp_rel, disp_body)
 
             gate_env_rel = f"plan/stage-{n}/gate.env"

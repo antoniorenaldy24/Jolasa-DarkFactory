@@ -576,3 +576,82 @@ def test_bin_run_denies_pkill_killall_and_broadcast_kill(tmp_path):
         r = subprocess.run([run_bin, *args], capture_output=True, text=True, cwd=repo, env=env)
         assert r.returncode == 126, f"expected 126 for {args}, got {r.returncode}: {r.stdout} {r.stderr}"
         assert "DENIED:" in r.stdout
+
+
+def test_dispatch_commit_rejects_ungrounded_organizer_check_and_accepts_verbatim(tmp_path):
+    repo, state, cfg = _setup_repo(tmp_path)
+    _preturn(repo, state, cfg, "lead-architect", "@human", "m-org-1", "Build Task Tracker on port 8080.\nGET /health returns 200.")
+    _write(repo, "plan/stage-1/ledger.md", (
+        "INTERFACE: http\n"
+        "HEALTH: /health\n"
+        "ORGANIZER_CHECK: python -m http.server --version\n"
+        'REQ-01 | NEW | GET /health returns 200 | curl /health | "GET /health returns 200."\n'
+    ))
+    _write(repo, "plan/stage-1/wo.md", "WO-01 | REQ-01 | Health endpoint | 200 ok\n")
+    rc_bad, out_bad = _run_turn_commit(repo, state, cfg, "lead-architect")
+    assert rc_bad == 3
+    assert "not present verbatim in dispatch" in out_bad
+
+    # Removing invented ORGANIZER_CHECK passes
+    _write(repo, "plan/stage-1/ledger.md", (
+        "INTERFACE: http\n"
+        "HEALTH: /health\n"
+        'REQ-01 | NEW | GET /health returns 200 | curl /health | "GET /health returns 200."\n'
+    ))
+    rc_ok, out_ok = _run_turn_commit(repo, state, cfg, "lead-architect")
+    assert rc_ok == 0, out_ok
+
+    # Explicit organizer command verbatim in dispatch is accepted
+    repo2, state2, cfg2 = _setup_repo(tmp_path / "explicit")
+    _preturn(repo2, state2, cfg2, "lead-architect", "@human", "m-org-2", "Build service.\nRun organizer check: curl -sf $BASE_URL/health")
+    _write(repo2, "plan/stage-1/ledger.md", (
+        "INTERFACE: http\n"
+        "HEALTH: /health\n"
+        "ORGANIZER_CHECK: curl -sf $BASE_URL/health\n"
+        'REQ-01 | NEW | GET /health returns 200 | curl /health | "Build service."\n'
+    ))
+    _write(repo2, "plan/stage-1/wo.md", "WO-01 | REQ-01 | Health endpoint | 200 ok\n")
+    rc_ok2, out_ok2 = _run_turn_commit(repo2, state2, cfg2, "lead-architect")
+    assert rc_ok2 == 0, out_ok2
+
+
+def test_phase_b_candidate_readiness_failure_returns_reject_result_not_infra(tmp_path, monkeypatch):
+    import importlib.util
+    from types import SimpleNamespace
+
+    spec = importlib.util.spec_from_file_location("df_gate_core_test", os.path.join(ROOT, "verification/lib/gate_core.py"))
+    gc = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(gc)
+
+    def fake_run(cmd, **kwargs):
+        if cmd[:2] == ["docker", "logs"]:
+            return SimpleNamespace(returncode=0, stdout="", stderr="Traceback: ModuleNotFoundError")
+        if cmd[:2] == ["docker", "inspect"]:
+            return SimpleNamespace(returncode=0, stdout="true\n", stderr="")
+        return SimpleNamespace(returncode=0, stdout="ok\n", stderr="")
+
+    monkeypatch.setattr(gc.subprocess, "run", fake_run)
+    monkeypatch.setattr(gc, "_wait_proxy_ready", lambda *a, **kw: False)
+
+    res = gc._run_suite_pair(
+        run_id="r1", pair_tag="pb", cand_image="df-cand:abc", iface="http", health="/health",
+        proxy_mode="pass", mutant_seed="seed", tests_dir=str(tmp_path), plugin_path=str(tmp_path / "p.py"),
+        scope=["REQ-01"], changed=[], cpus="2", memory="2g", timeout_s=10,
+    )
+    assert res["rc"] == 1
+    assert res["failing_ids"] == ["candidate_readiness"]
+    assert "ModuleNotFoundError" in res["output"]
+
+    # If proxy itself is not running, must still raise InfraError
+    def fake_run_dead_proxy(cmd, **kwargs):
+        if cmd[:2] == ["docker", "inspect"]:
+            return SimpleNamespace(returncode=0, stdout="false\n", stderr="")
+        return fake_run(cmd, **kwargs)
+
+    monkeypatch.setattr(gc.subprocess, "run", fake_run_dead_proxy)
+    with pytest.raises(gc.InfraError):
+        gc._run_suite_pair(
+            run_id="r2", pair_tag="pb", cand_image="df-cand:abc", iface="http", health="/health",
+            proxy_mode="pass", mutant_seed="seed", tests_dir=str(tmp_path), plugin_path=str(tmp_path / "p.py"),
+            scope=["REQ-01"], changed=[], cpus="2", memory="2g", timeout_s=10,
+        )

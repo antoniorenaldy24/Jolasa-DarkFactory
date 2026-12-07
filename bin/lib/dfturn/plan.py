@@ -139,8 +139,22 @@ def parse_wo(text: str) -> tuple[list[dict] | None, list[str]]:
     return rows, []
 
 
-def validate_dispatch_plan(ledger: dict, wos: list[dict], prior_req_ids: set[str]) -> list[str]:
+def validate_dispatch_plan(
+    ledger: dict,
+    wos: list[dict],
+    prior_req_ids: set[str],
+    dispatch_body: str | None = None,
+) -> list[str]:
     errs: list[str] = []
+    if dispatch_body is not None:
+        norm_disp = re.sub(r"\s+", " ", dispatch_body).strip()
+        for cmd in ledger.get("organizer_checks") or []:
+            norm_cmd = re.sub(r"\s+", " ", cmd).strip()
+            if not norm_cmd or norm_cmd not in norm_disp:
+                errs.append(
+                    f"ORGANIZER_CHECK {cmd!r} is not present verbatim in dispatch — "
+                    "omit ORGANIZER_CHECK unless the dispatch explicitly provides that command"
+                )
     reqs = ledger["reqs"]
     for rid, info in reqs.items():
         if info["status"] == "BASELINE" and rid not in prior_req_ids:

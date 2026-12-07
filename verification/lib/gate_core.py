@@ -432,7 +432,23 @@ def _run_suite_pair(
             raise InfraError(f"proxy start failed: {r_p.stderr}")
 
         if not _wait_proxy_ready(net_name, run_id, iface, health, timeout_s=20.0):
-            cand_logs = subprocess.run(["docker", "logs", cand_name], capture_output=True, text=True).stdout
+            r_logs = subprocess.run(["docker", "logs", cand_name], capture_output=True, text=True)
+            cand_logs = ((r_logs.stdout or "") + "\n" + (r_logs.stderr or "")).strip()
+            r_px = subprocess.run(["docker", "inspect", "-f", "{{.State.Running}}", proxy_name], capture_output=True, text=True)
+            proxy_running = r_px.returncode == 0 and r_px.stdout.strip().lower() == "true"
+            if pair_tag == "pb" and proxy_running:
+                return {
+                    "rc": 1,
+                    "output": f"candidate failed readiness check on {health}:\n{cand_logs[-1200:]}",
+                    "report": {},
+                    "stats": {"requests_seen": 0, "mutant_applied": 0, "by_test": {}},
+                    "tests_total": 1,
+                    "tests_failed": 1,
+                    "failing_ids": ["candidate_readiness"],
+                    "first_class": "ReadinessError",
+                    "organizer_checks_ok": True,
+                    "organizer_output": "",
+                }
             raise InfraError(f"pair {pair_tag} failed readiness check; cand logs:\n{cand_logs[-600:]}")
 
         runner_cmd = [
