@@ -381,3 +381,29 @@ def test_t25_clarify_retest_and_tests_escalation(tmp_path):
     st2 = json.load(open(os.path.join(repo, "plan/stage-1/state.json"), encoding="utf-8"))
     assert st2["retest_reqs"] == ["REQ-01"]
     assert "WO-01.r2a" in st2["wo"] and st2["wo"]["WO-01.r2a"]["restore"] == "keep"
+
+
+def test_dispatch_begin_inlines_body_without_state_path_and_caps_length(tmp_path):
+    repo, state, cfg = _setup_repo(tmp_path)
+    body = "Build Stage 1 Task Tracker HTTP service.\nGET /health returns 200."
+    res = _preturn(repo, state, cfg, "lead-architect", "@human", "m-inline-1", body)
+    assert res["outcome"] == "WORK"
+    raw = res["raw_output"]
+    assert state not in raw
+    assert "/var/factory" not in raw
+    assert "Dispatch file:" not in raw
+    assert "Build Stage 1 Task Tracker HTTP service." in raw
+    assert "NEXT: bin/run commit -- bin/turn commit" in raw
+    saved = open(os.path.join(state, "inbox/dispatch-stage-1.md"), encoding="utf-8").read()
+    assert saved == body
+
+    repo2, state2, cfg2 = _setup_repo(tmp_path / "long")
+    long_body = "HEADER\n" + ("requirement line 1234567890\n" * 150)
+    res2 = _preturn(repo2, state2, cfg2, "lead-architect", "@human", "m-inline-long", long_body)
+    assert res2["outcome"] == "WORK"
+    raw2 = res2["raw_output"]
+    assert len(raw2) < 3800
+    assert "...[truncated;" in raw2
+    assert "NEXT: bin/run commit -- bin/turn commit" in raw2
+    assert state2 not in raw2
+    assert open(os.path.join(state2, "inbox/dispatch-stage-1.md"), encoding="utf-8").read() == long_body

@@ -7,6 +7,7 @@ import subprocess
 import sys
 
 import band
+from band.core.exceptions import BandToolError
 import pytest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -14,6 +15,7 @@ sys.path.insert(0, os.path.join(ROOT, "bin", "lib"))
 
 from dfref import gitops, outbox
 from dfturn.adapter import DarkFactoryAdapter, ToolCallRecorder, reverse_seat_from_sender
+from dfturn.protocol import matches_slot
 
 
 class FakeTools:
@@ -54,6 +56,9 @@ class HarnessAdapter(DarkFactoryAdapter):
         self._rest = FakeRest()
 
     def require_rest_client(self, client):
+        return self._rest
+
+    def build_rest_client(self):
         return self._rest
 
     async def on_turn(self, messages, tools, history, participants_msg, contacts_msg, *, is_session_bootstrap, room_id):
@@ -232,3 +237,183 @@ def test_adapter_internal_reinject_avoids_self_mention(tmp_path, monkeypatch):
     handles = [m.handle for m in posted[0][1].mentions]
     assert handles == ["renaldy"]
     assert "owner/lead-architect" not in handles
+
+
+def test_user_sender_normalization_and_matches_slot_resolve_handle_map():
+    hmap = {
+        "lead-architect": "antoniorenaldy24/lead-architect",
+        "core-builder": "antoniorenaldy24/core-builder",
+        "renaldy antonio": "antoniorenaldy24",
+    }
+    assert reverse_seat_from_sender("User", "renaldy antonio", "id-2", {}, hmap) == "@antoniorenaldy24"
+    sha = "b" * 40
+    msg = (
+        "@renaldy antonio\n"
+        "STAGE: 1\n"
+        "WORK_ORDER_ID: DONE\n"
+        "ATTEMPT: 1/3\n"
+        f"COMMIT_SHA: {sha}\n"
+        "ARTIFACTS: plan/stage-1/report.md\n"
+        "ACTION_REQUIRED: STAGE_DONE\n"
+        "REASON: NONE\n"
+        "Stage 1 complete."
+    )
+    slot = {"key": "S1/WO-01/A1/ACCEPTED", "mode": "SEND", "to": "@renaldy antonio", "message": msg, "commit": sha}
+    assert matches_slot(slot, msg, ["@antoniorenaldy24"], hmap) is True
+    assert matches_slot(slot, msg, ["@other-user"], hmap) is False
+
+
+def test_adapter_mcp_visibility_blocks_nonessential_band_tools_and_builds_clean_prompt(tmp_path, monkeypatch):
+    repo, state, cfg = _make_repo(tmp_path)
+    monkeypatch.setenv("DF_STATE", state)
+    monkeypatch.setenv("DF_CONFIG", cfg)
+
+    async def noop(msgs, tools):
+        return
+
+    adapter = HarnessAdapter(seat="lead-architect", repo=repo, model_behavior=noop)
+
+    async def _start_and_stop():
+        await adapter.on_started("lead-architect", "Plans stages")
+        if adapter._poller_task is not None:
+            adapter._poller_task.cancel()
+            try:
+                await adapter._poller_task
+            except asyncio.CancelledError:
+                pass
+
+    asyncio.run(_start_and_stop())
+    adapter._mcp_server_name = "band_521585cf"
+
+    vis = adapter._mcp_tool_visibility()
+    for frag in (
+        "create_chatroom",
+        "store_memory",
+        "send_room_file",
+        "send_event",
+        "add_participant",
+        "remove_participant",
+        "lookup_peers",
+        "get_participants",
+    ):
+        assert vis[f"band_521585cf_band_{frag}"] is False
+    assert vis["band_521585cf_*"] is True
+
+    turn_sys = adapter._build_turn_system("room-42")
+    assert "When you need approval or clarification" not in turn_sys
+    assert "band_521585cf_band_send_message" in turn_sys
+    assert "band_521585cf_band_no_reply" in turn_sys
+    assert "Current chat_id: room-42" in turn_sys
+
+    adapter._active_preturn_output = "OUTCOME: WORK\nCASE: DISPATCH\nNEXT: bin/run commit -- bin/turn commit"
+    parts = adapter._build_prompt_parts([_msg("m1", "User", "renaldy", "Build app")], None, None)
+    assert "[DarkFactory Pre-Turn]" in parts[0]["text"]
+    assert "CASE: DISPATCH" in parts[0]["text"]
+
+
+def test_recorder_guards_work_pending_mismatch_double_send_and_no_reply(tmp_path, monkeypatch):
+    repo, state, cfg = _make_repo(tmp_path)
+    handles_path = tmp_path / "handles.json"
+    handles_path.write_text(json.dumps({
+        "lead-architect": "antoniorenaldy24/lead-architect",
+        "core-builder": "antoniorenaldy24/core-builder",
+        "gate-verifier": "antoniorenaldy24/gate-verifier",
+        "renaldy antonio": "antoniorenaldy24",
+    }), encoding="utf-8")
+    monkeypatch.setenv("DF_STATE", state)
+    monkeypatch.setenv("DF_CONFIG", cfg)
+    monkeypatch.setenv("DF_HANDLES_FILE", str(handles_path))
+
+    key = "S1/PLAN/A1/DISPATCH"
+    outbox.set_slot("lead-architect", key, "WORK_PENDING")
+    fake = FakeTools()
+    rec = ToolCallRecorder(fake, seat="lead-architect", turn_key=key)
+
+    with pytest.raises(BandToolError, match="WORK_PENDING"):
+        asyncio.run(rec.send_message("Stage 1 plan ready!", mentions=["@antoniorenaldy24"]))
+    assert fake.sent == []
+    assert rec.settled is False
+    assert rec.calls == []
+
+    with pytest.raises(BandToolError, match="WORK_PENDING"):
+        asyncio.run(rec.no_reply("hallucinated"))
+    assert fake.no_replies == []
+    assert rec.settled is False
+
+    # Defer marker allows no_reply during WORK_PENDING
+    defer_file = os.path.join(state, "defer", "lead-architect.json")
+    open(defer_file, "w", encoding="utf-8").write(json.dumps({"jid": "j1"}))
+    rec_defer = ToolCallRecorder(FakeTools(), seat="lead-architect", turn_key=key)
+    asyncio.run(rec_defer.no_reply("deferred"))
+    assert rec_defer.settled is True
+    os.unlink(defer_file)
+
+    sha = "c" * 40
+    valid_msg = (
+        "@gate-verifier\n"
+        "STAGE: 1\n"
+        "WORK_ORDER_ID: TESTS\n"
+        "ATTEMPT: 1/3\n"
+        f"COMMIT_SHA: {sha}\n"
+        "ARTIFACTS: plan/stage-1/ledger.md, plan/stage-1/wo.md\n"
+        "ACTION_REQUIRED: WRITE_TESTS\n"
+        "REASON: NONE\n"
+        "Stage 1 plan committed."
+    )
+    outbox.set_slot("lead-architect", key, "SEND", to="@gate-verifier", message=valid_msg, commit=sha)
+
+    with pytest.raises(BandToolError, match="does not match"):
+        asyncio.run(rec.send_message("Hallucinated prose", mentions=["@antoniorenaldy24/gate-verifier"]))
+    assert fake.sent == []
+    assert rec.settled is False
+
+    with pytest.raises(BandToolError, match="exactly one mention"):
+        asyncio.run(rec.send_message(valid_msg, mentions=["@antoniorenaldy24/gate-verifier", "@antoniorenaldy24"]))
+    assert fake.sent == []
+
+    with pytest.raises(BandToolError, match="committed SEND slot"):
+        asyncio.run(rec.no_reply("skip"))
+    assert fake.no_replies == []
+
+    asyncio.run(rec.send_message(valid_msg, mentions=["@antoniorenaldy24/gate-verifier"]))
+    assert len(fake.sent) == 1
+    assert rec.settled is True
+    assert len(rec.calls) == 1
+
+    with pytest.raises(BandToolError, match="already settled"):
+        asyncio.run(rec.send_message(valid_msg, mentions=["@antoniorenaldy24/gate-verifier"]))
+    assert len(fake.sent) == 1
+
+
+def test_guard_rejection_in_abandoned_turn_preserves_outbox_reinject_and_emergency(tmp_path, monkeypatch):
+    repo, state, cfg = _make_repo(tmp_path)
+    monkeypatch.setenv("DF_STATE", state)
+    monkeypatch.setenv("DF_CONFIG", cfg)
+    monkeypatch.setenv("DF_MANIFEST", os.path.join(state, "none"))
+    monkeypatch.setenv("DF_HANDLE_LEAD_ARCHITECT", "owner/lead-architect")
+
+    guard_errors = []
+
+    async def model_tries_rogue_send(msgs, tools):
+        try:
+            await tools.send_message("Hallucinated status update", mentions=["@renaldy"])
+        except BandToolError as exc:
+            guard_errors.append(str(exc))
+
+    adapter = HarnessAdapter(seat="lead-architect", repo=repo, model_behavior=model_tries_rogue_send)
+    msg = _msg("m-rogue", "User", "renaldy", "Build health API")
+
+    async def _run():
+        t1 = FakeTools()
+        await adapter.on_turn([msg], t1, None, None, None, is_session_bootstrap=False, room_id="room-1")
+        assert t1.sent == []
+        assert t1.no_replies == ["reinject_pending"]
+        for task in list(adapter._bg_tasks):
+            task.cancel()
+        await adapter._run_internal_reinject("room-1", msg)
+
+    asyncio.run(_run())
+    assert len(guard_errors) == 2
+    posted = adapter._rest.agent_api_messages.posted
+    assert len(posted) == 1
+    assert "ACTION_REQUIRED: STAGE_BLOCKED" in posted[0][1].content

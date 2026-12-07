@@ -1,6 +1,7 @@
 import hashlib
 import os
 import re
+from dfref.atomic import read_json
 from dfref.paths import SEATS, INFRA_PREFIXES
 
 ROUTE = {
@@ -282,6 +283,61 @@ def hash_file_map(file_map: dict[str, bytes | str]) -> str:
         h.update(hashlib.sha256(data).digest())
         h.update(b"\n")
     return h.hexdigest()
+
+
+def load_handle_map() -> dict[str, str]:
+    path = os.environ.get("DF_HANDLES_FILE", "/opt/darkfactory/handles.json")
+    raw = read_json(path, {}) or {}
+    mapping: dict[str, str] = {str(k).lstrip("@").lower(): str(v).lstrip("@") for k, v in raw.items()}
+    for seat in SEATS:
+        env_key = f"DF_HANDLE_{seat.upper().replace('-', '_')}"
+        val = os.environ.get(env_key, "").strip().lstrip("@")
+        if val:
+            mapping[seat] = val
+    return mapping
+
+
+def resolve_band_handle(to_target: str, handle_map: dict[str, str] | None = None) -> str:
+    hmap = load_handle_map() if handle_map is None else handle_map
+    clean = (to_target or "").strip().lstrip("@")
+    low = clean.lower()
+    if low in hmap:
+        return hmap[low]
+    return clean
+
+
+def _target_matches(token: str, candidates: set[str]) -> bool:
+    t = (token or "").strip().lstrip("@").lower()
+    if not t:
+        return False
+    return any(t == c or t.endswith("/" + c) or c.endswith("/" + t) for c in candidates if c)
+
+
+def matches_slot(
+    slot: dict | None,
+    sent_body: str,
+    sent_mentions: list[str] | None,
+    handle_map: dict[str, str] | None = None,
+) -> bool:
+    if not slot or slot.get("mode") != "SEND" or not slot.get("message"):
+        return False
+    want_hdr = parse_header(slot["message"])
+    got_hdr = parse_header(sent_body)
+    if not want_hdr or not got_hdr:
+        return False
+    if got_hdr["commit_sha"] != want_hdr["commit_sha"] or got_hdr["action"] != want_hdr["action"]:
+        return False
+    want_raw = (slot.get("to") or "").strip().lstrip("@").lower()
+    if not want_raw:
+        return True
+    hmap = load_handle_map() if handle_map is None else handle_map
+    want_resolved = resolve_band_handle(want_raw, hmap).lower()
+    candidates = {c for c in (want_raw, want_resolved) if c}
+    norm_mentions = [m.strip().lstrip("@").lower() for m in (sent_mentions or []) if isinstance(m, str) and m.strip()]
+    if any(_target_matches(m, candidates) for m in norm_mentions):
+        return True
+    first_tokens = re.findall(r"@([A-Za-z0-9_.\-/]+)", sent_body or "")
+    return any(_target_matches(t, candidates) for t in first_tokens)
 
 
 def verify_infra_manifest(repo: str, manifest_path: str = "/opt/darkfactory/manifest.sha256") -> list[str]:

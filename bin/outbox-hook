@@ -12,7 +12,7 @@ from dfref import outbox
 from dfref.atomic import read_json
 from dfref.paths import SEATS, state_dir
 from dfturn.engine import RefusedError, cmd_emergency
-from dfturn.protocol import parse_header
+from dfturn.protocol import matches_slot
 
 
 def _default_cap(seat: str) -> int:
@@ -21,25 +21,6 @@ def _default_cap(seat: str) -> int:
     if seat in caps:
         return int(caps[seat])
     return 3 if seat == "lead-architect" else 2
-
-
-def matches_slot(slot: dict, sent_body: str, sent_mentions: list[str]) -> bool:
-    if not slot or slot.get("mode") != "SEND" or not slot.get("message"):
-        return False
-    want_hdr = parse_header(slot["message"])
-    got_hdr = parse_header(sent_body)
-    if not want_hdr or not got_hdr:
-        return False
-    if got_hdr["commit_sha"] != want_hdr["commit_sha"] or got_hdr["action"] != want_hdr["action"]:
-        return False
-    want_to = (slot.get("to") or "").strip().lstrip("@").lower()
-    if not want_to:
-        return True
-    norm_mentions = [m.strip().lstrip("@").lower() for m in (sent_mentions or [])]
-    if any(m == want_to or m.endswith("/" + want_to) for m in norm_mentions):
-        return True
-    first_tokens = re.findall(r"@([A-Za-z0-9_.\-/]+)", sent_body or "")
-    return any(t.lower() == want_to or t.lower().endswith("/" + want_to) for t in first_tokens)
 
 
 def main(argv: list[str]) -> int:

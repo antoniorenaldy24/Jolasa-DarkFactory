@@ -10,6 +10,10 @@ from typing import Any, Sequence
 import band
 from band.adapters.opencode.adapter import OpencodeAdapter
 from band.adapters.opencode.config import OpencodeAdapterConfig
+from band.core.exceptions import BandToolError
+from band.runtime.formatters import SENDER_METADATA_INSTRUCTION
+from band.runtime.prompts import render_system_prompt
+from band.runtime.tools import CHAT_ID_FIELD_NAME
 from band_rest.client import RestClient
 from band_rest.types.chat_message_request import ChatMessageRequest
 from band_rest.types.chat_message_request_mentions_item import (
@@ -19,6 +23,7 @@ from band_rest.types.chat_message_request_mentions_item import (
 from dfref import outbox
 from dfref.atomic import read_json, write_json
 from dfref.paths import SEATS, state_dir
+from dfturn.protocol import load_handle_map, matches_slot, resolve_band_handle
 
 DENIED_TOOL_FRAGMENTS = (
     "create_chatroom",
@@ -30,19 +35,12 @@ DENIED_TOOL_FRAGMENTS = (
     "list_room_files",
     "read_room_file",
     "send_room_file",
+    "send_event",
+    "add_participant",
+    "remove_participant",
+    "lookup_peers",
+    "get_participants",
 )
-
-
-def load_handle_map() -> dict[str, str]:
-    path = os.environ.get("DF_HANDLES_FILE", "/opt/darkfactory/handles.json")
-    raw = read_json(path, {}) or {}
-    mapping: dict[str, str] = {str(k).lstrip("@").lower(): str(v).lstrip("@") for k, v in raw.items()}
-    for seat in SEATS:
-        env_key = f"DF_HANDLE_{seat.upper().replace('-', '_')}"
-        val = os.environ.get(env_key, "").strip().lstrip("@")
-        if val:
-            mapping[seat] = val
-    return mapping
 
 
 def reverse_seat_from_sender(
@@ -56,7 +54,8 @@ def reverse_seat_from_sender(
     meta_handle = str(meta.get("sender_handle") or meta.get("handle") or "").strip().lstrip("@")
     if sender_type == "User":
         val = meta_handle or (sender_name or "").strip().lstrip("@") or sender_id
-        return f"@{val}"
+        mapped = handle_map.get(val.lower())
+        return f"@{mapped or val}"
     candidates = [
         meta_handle.lower(),
         (sender_name or "").strip().lstrip("@").lower(),
@@ -76,14 +75,6 @@ def reverse_seat_from_sender(
                 return f"@{seat}"
     val = meta_handle or (sender_name or "").strip().lstrip("@") or sender_id
     return f"@{val}"
-
-
-def resolve_band_handle(to_target: str, handle_map: dict[str, str]) -> str:
-    clean = (to_target or "").strip().lstrip("@")
-    low = clean.lower()
-    if low in handle_map:
-        return handle_map[low]
-    return clean
 
 
 def resolve_agent_id(rest_url: str, api_key: str) -> str:
@@ -135,8 +126,16 @@ class _FallbackInternalTools:
 
 
 class ToolCallRecorder:
-    def __init__(self, inner: Any) -> None:
+    def __init__(
+        self,
+        inner: Any,
+        *,
+        seat: str | None = None,
+        turn_key: str | None = None,
+    ) -> None:
         self._inner = inner
+        self._seat = seat
+        self._turn_key = turn_key
         self.calls: list[dict[str, Any]] = []
         self.settled: bool = False
 
@@ -146,6 +145,59 @@ class ToolCallRecorder:
                 raise PermissionError(f"Tool {name} is denied by Dark Factory policy")
             return _denied
         return getattr(self._inner, name)
+
+    def _guard_send_message(self, content: str, norm_mentions: list[str]) -> None:
+        if not self._seat or not self._turn_key:
+            return
+        if self.settled:
+            raise BandToolError(
+                "Turn is already settled for this cycle. Do not send another message; "
+                "stop calling tools and end this turn with a brief plain-text confirmation (e.g. 'Done.')."
+            )
+        slot = outbox.get_slot(self._seat)
+        if not slot or slot.get("key") != self._turn_key or slot.get("mode") != "SEND":
+            raise BandToolError(
+                "Cannot send a message yet: no committed SEND slot exists for this turn (slot is WORK_PENDING). "
+                "Finish your task and run `bin/run commit -- bin/turn commit ...` first, then send its exact MESSAGE verbatim."
+            )
+        if len(norm_mentions) > 1:
+            want = resolve_band_handle(slot.get("to") or "", load_handle_map())
+            raise BandToolError(
+                f"Protocol requires exactly one mention (@{want}). Remove extra mentions and resend the exact MESSAGE verbatim."
+            )
+        hmap = load_handle_map()
+        if not matches_slot(slot, content, norm_mentions, hmap):
+            want = resolve_band_handle(slot.get("to") or "", hmap)
+            raise BandToolError(
+                f"Message does not match the committed outbox slot for {self._turn_key}. "
+                f"Mention ONLY @{want} and pass the exact MESSAGE printed by `bin/turn commit` verbatim."
+            )
+
+    def _guard_no_reply(self) -> None:
+        if not self._seat or not self._turn_key:
+            return
+        if self.settled:
+            raise BandToolError(
+                "Turn is already settled. Stop calling tools and finish this turn with a brief plain-text confirmation."
+            )
+        defer_path = os.path.join(state_dir(), "defer", f"{self._seat}.json")
+        if os.path.exists(defer_path):
+            return
+        slot = outbox.get_slot(self._seat)
+        if not slot or slot.get("key") != self._turn_key:
+            return
+        mode = slot.get("mode")
+        if mode == "WORK_PENDING":
+            raise BandToolError(
+                "Cannot call no_reply while turn is WORK_PENDING (and no job is deferred). "
+                "Complete your task and run `bin/run commit -- bin/turn commit ...` first."
+            )
+        if mode == "SEND":
+            want = resolve_band_handle(slot.get("to") or "", load_handle_map())
+            raise BandToolError(
+                f"Cannot call no_reply: a committed SEND slot is ready. "
+                f"Call band_send_message mentioning ONLY @{want} with the exact MESSAGE from `bin/turn commit`."
+            )
 
     def _record_if_settlement(self, name: str, arguments: dict[str, Any]) -> None:
         if name in ("band_send_message", "send_message") or name.endswith("_band_send_message"):
@@ -168,29 +220,46 @@ class ToolCallRecorder:
         *,
         attachment_ids: list[str] | None = None,
     ) -> Any:
+        norm = _normalize_mentions(mentions)
+        self._guard_send_message(content, norm)
+        res = await self._inner.send_message(content, mentions, attachment_ids=attachment_ids)
         self.calls.append({
             "name": "band_send_message",
-            "args": {"content": content, "mentions": _normalize_mentions(mentions)},
+            "args": {"content": content, "mentions": norm},
         })
         self.settled = True
-        return await self._inner.send_message(content, mentions, attachment_ids=attachment_ids)
+        return res
 
     async def no_reply(self, reason: str | None = None) -> dict[str, str]:
+        self._guard_no_reply()
+        res = await self._inner.no_reply(reason)
         self.calls.append({"name": "band_no_reply", "args": {"reason": reason}})
         self.settled = True
-        return await self._inner.no_reply(reason)
+        return res
 
     async def execute_tool_call(self, name: str, arguments: dict[str, Any], *args: Any, **kwargs: Any) -> Any:
         if any(frag in name for frag in DENIED_TOOL_FRAGMENTS):
             raise PermissionError(f"Tool {name} is denied by Dark Factory policy")
+        if name in ("band_send_message", "send_message") or name.endswith("_band_send_message"):
+            content = arguments.get("content") or arguments.get("message") or ""
+            self._guard_send_message(content, _normalize_mentions(arguments.get("mentions")))
+        elif name in ("band_no_reply", "no_reply") or name.endswith("_band_no_reply"):
+            self._guard_no_reply()
+        res = await self._inner.execute_tool_call(name, arguments, *args, **kwargs)
         self._record_if_settlement(name, arguments)
-        return await self._inner.execute_tool_call(name, arguments, *args, **kwargs)
+        return res
 
     async def execute_tool_call_structured(self, name: str, arguments: dict[str, Any], *args: Any, **kwargs: Any) -> Any:
         if any(frag in name for frag in DENIED_TOOL_FRAGMENTS):
             raise PermissionError(f"Tool {name} is denied by Dark Factory policy")
+        if name in ("band_send_message", "send_message") or name.endswith("_band_send_message"):
+            content = arguments.get("content") or arguments.get("message") or ""
+            self._guard_send_message(content, _normalize_mentions(arguments.get("mentions")))
+        elif name in ("band_no_reply", "no_reply") or name.endswith("_band_no_reply"):
+            self._guard_no_reply()
+        res = await self._inner.execute_tool_call_structured(name, arguments, *args, **kwargs)
         self._record_if_settlement(name, arguments)
-        return await self._inner.execute_tool_call_structured(name, arguments, *args, **kwargs)
+        return res
 
 
 class DarkFactoryAdapter(OpencodeAdapter):
@@ -229,6 +298,7 @@ class DarkFactoryAdapter(OpencodeAdapter):
         self._cached_participants: dict[str, list[dict[str, Any]]] = {}
         self._cached_agent_id: str | None = os.environ.get("BAND_AGENT_ID", "").strip() or None
         self._turn_lock = asyncio.Lock()
+        self._active_preturn_output: str | None = None
 
     async def _preflight_server(self) -> None:
         if self._skip_preflight:
@@ -246,6 +316,48 @@ class DarkFactoryAdapter(OpencodeAdapter):
             vis[f"{prefix}_band_{frag}"] = False
             vis[f"band_{frag}"] = False
         return vis
+
+    def _build_turn_system(self, room_id: str) -> str:
+        prefix = getattr(self, "_mcp_server_name", "band")
+        send_tool = f"{prefix}_band_send_message"
+        no_reply_tool = f"{prefix}_band_no_reply"
+        room_context = (
+            "## Room & MCP Tool Context\n"
+            f"Current {CHAT_ID_FIELD_NAME}: {room_id}\n"
+            f"Allowed BAND MCP tools in this session: `{send_tool}` and `{no_reply_tool}` "
+            f"(pass `{CHAT_ID_FIELD_NAME}=\"{room_id}\"`).\n"
+            "Protocol rules override generic chat roster style guidance:\n"
+            "- Never send free-form prose or status updates; send ONLY the verbatim MESSAGE printed by `bin/turn commit` "
+            "(with protocol headers) to its single `TO` recipient.\n"
+            "- Never ask the human for clarification or approval; decide and record `ASSUMPTION-<xx>` or commit `BLOCKED` per mandate.\n"
+            f"- After ONE successful `{send_tool}` or `{no_reply_tool}` call, immediately stop calling tools and end your turn with `Done.`.\n"
+            f"{SENDER_METADATA_INSTRUCTION}\n"
+        )
+        return f"{self._system_prompt}\n\n{room_context}".strip()
+
+    def _build_prompt_parts(
+        self,
+        messages: Sequence[band.PlatformMessage],
+        participants_msg: str | None,
+        contacts_msg: str | None,
+        *,
+        replay_messages: list[str] | None = None,
+    ) -> list[dict[str, Any]]:
+        parts = super()._build_prompt_parts(
+            messages,
+            participants_msg,
+            contacts_msg,
+            replay_messages=replay_messages,
+        )
+        pre_out = (self._active_preturn_output or "").strip()
+        if pre_out and parts and parts[0].get("type") == "text":
+            banner = (
+                "[DarkFactory Pre-Turn]: `bin/turn begin` has already been executed for this turn "
+                "(re-running `bin/run begin -- bin/turn begin` is idempotent and returns the same output):\n"
+                f"{pre_out}\n\n"
+            )
+            parts[0]["text"] = banner + str(parts[0].get("text") or "")
+        return parts
 
     def _hook_env(self) -> dict[str, str]:
         env = dict(os.environ)
@@ -420,6 +532,13 @@ class DarkFactoryAdapter(OpencodeAdapter):
 
     async def on_started(self, agent_name: str, agent_description: str) -> None:
         await super().on_started(agent_name, agent_description)
+        self._system_prompt = render_system_prompt(
+            agent_name=agent_name,
+            agent_description=agent_description,
+            custom_section=self.config.custom_section,
+            include_base_instructions=self.config.include_base_instructions,
+            features=self.features,
+        ).strip()
         self._rest = self.build_rest_client()
         await self.startup_sweep()
         if self._poller_task is None:
@@ -468,7 +587,8 @@ class DarkFactoryAdapter(OpencodeAdapter):
                     self._run_outbox_hook("--confirm", pre["commit"])
                 return
 
-            recorder = ToolCallRecorder(tools)
+            recorder = ToolCallRecorder(tools, seat=self._seat, turn_key=turn_key)
+            self._active_preturn_output = pre.get("raw_output") or ""
             try:
                 await super().on_turn(
                     messages,
@@ -483,6 +603,8 @@ class DarkFactoryAdapter(OpencodeAdapter):
                 raise
             except Exception:
                 pass
+            finally:
+                self._active_preturn_output = None
 
             dec = self._run_outbox_hook(
                 "--turn-key",

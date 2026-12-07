@@ -703,12 +703,23 @@ def _handle_auto_lead(repo: str, st: dict, events: list[dict], hdr: dict) -> tup
     return None
 
 
+DISPATCH_INLINE_MAX = 2200
+
+
 def _build_task_block(repo: str, case: str, stage: int, st: dict | None, wo: str, attempt: int, extra: dict) -> tuple[str, str]:
     if case == "DISPATCH":
-        disp_path = extra["dispatch_path"]
+        raw_body = (extra.get("dispatch_body") or "").strip()
+        if not raw_body and extra.get("dispatch_path") and os.path.isfile(extra["dispatch_path"]):
+            raw_body = open(extra["dispatch_path"], encoding="utf-8", errors="replace").read().strip()
+        if len(raw_body) > DISPATCH_INLINE_MAX:
+            inline_body = (
+                raw_body[:DISPATCH_INLINE_MAX].rstrip()
+                + "\n...[truncated; refer to the incoming BAND dispatch message for the complete text]..."
+            )
+        else:
+            inline_body = raw_body
         prev_ledger = f"plan/stage-{stage - 1}/ledger.md" if stage > 1 and _read_head_file(repo, f"plan/stage-{stage - 1}/ledger.md") else "none"
         task = (
-            f"Dispatch file: {disp_path}\n"
             f"Previous ledger: {prev_ledger}\n"
             f"Write plan/stage-{stage}/ledger.md and plan/stage-{stage}/wo.md.\n"
             "Ledger grammar:\n"
@@ -716,7 +727,9 @@ def _build_task_block(repo: str, case: str, stage: int, st: dict | None, wo: str
             "  HEALTH: <path>|tcp|<cli args>|unspecified\n"
             "  REQ-<xx> | NEW|CHANGED|BASELINE | <observable> | <black-box check> | \"<quote>\"\n"
             "WO grammar (<=3 REQs each, every NEW/CHANGED REQ in exactly one WO):\n"
-            "  WO-<xx> | REQ-<xx>[, REQ-<yy>] | <goal> | <done-when>"
+            "  WO-<xx> | REQ-<xx>[, REQ-<yy>] | <goal> | <done-when>\n"
+            "Dispatch:\n"
+            f"{inline_body}"
         )
         return task, "bin/run commit -- bin/turn commit"
 
@@ -1072,7 +1085,10 @@ def cmd_begin() -> tuple[str, int]:
                 stage_init_sha = gitops.stage_init(repo, n) if n > 1 else None
                 if prev_turn.get("key") != dkey:
                     _reset_seat_work(repo, seat, n)
-                task, next_cmd = _build_task_block(repo, "DISPATCH", n, None, "PLAN", 1, {"dispatch_path": disp_path})
+                task, next_cmd = _build_task_block(
+                    repo, "DISPATCH", n, None, "PLAN", 1,
+                    {"dispatch_path": disp_path, "dispatch_body": body},
+                )
                 outbox.set_slot(seat, dkey, "WORK_PENDING")
                 author = sender if sender.startswith("@") else f"@{sender}"
                 _record_turn(seat, {
