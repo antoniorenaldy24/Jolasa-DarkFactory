@@ -545,3 +545,77 @@ HTTPServer(('0.0.0.0', 8080), H).serve_forever()
     assert rc2["verdict"] == "REJECT", out2
     assert "REQ-01" in rc2["scope"] and "REQ-02" in rc2["scope"]
     assert any("test_v1" in fid for fid in rc2["metrics"]["failing_ids"]), rc2["metrics"]
+
+
+def test_t9_phase_b_external_request_guard(tmp_path):
+    app_py = """from http.server import BaseHTTPRequestHandler, HTTPServer
+HTML = '<!doctype html><html><body><div id="x">ok</div><script>fetch("htt"+"ps://"+"cdn.ex"+"ample.net/ping");</script></body></html>'
+class H(BaseHTTPRequestHandler):
+    def log_message(self, *a): return
+    def do_GET(self):
+        if self.path == '/health':
+            self.send_response(200); self.end_headers(); self.wfile.write(b'ok'); return
+        body = HTML.encode()
+        self.send_response(200)
+        self.send_header('Content-Type', 'text/html; charset=utf-8')
+        self.send_header('Content-Length', str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+HTTPServer(('0.0.0.0', 8080), H).serve_forever()
+"""
+    repo, state, cfg = _bootstrap_to_verify(
+        tmp_path,
+        ledger_text='INTERFACE: http\nHEALTH: /health\nREQ-01 | NEW | Page makes no external requests | Playwright loads / | "no-ext"\n',
+        wo_text="WO-01 | REQ-01 | Home | no external requests\n",
+        test_file_rel="verification/stage-1/test_ext.py",
+        test_code="""import pytest
+
+@pytest.mark.req('REQ-01')
+def test_no_ext(page, base_url):
+    resp = page.goto(base_url + '/')
+    assert resp.status == 200
+    page.wait_for_timeout(300)
+""",
+        service_files={
+            "stage-1/app.py": app_py,
+            "stage-1/Dockerfile": 'FROM python:3.12-alpine\nCOPY app.py /app.py\nCMD ["python3", "/app.py"]\n',
+        },
+    )
+    rc, out, receipt = _run_gate(repo, state, cfg)
+    assert rc == 0, out
+    assert receipt["exit_codes"]["static_scan"] == 0, out
+    assert receipt["verdict"] == "REJECT", out
+    assert receipt["exit_codes"]["isolated_suite"] == 1
+    assert "EXTERNAL_REQUEST" in out, out
+
+
+def test_t11_zero_traffic_returns_weak_tests(tmp_path):
+    app_py = """from http.server import BaseHTTPRequestHandler, HTTPServer
+class H(BaseHTTPRequestHandler):
+    def log_message(self, *a): return
+    def do_GET(self):
+        self.send_response(200); self.end_headers(); self.wfile.write(b'ok')
+HTTPServer(('0.0.0.0', 8080), H).serve_forever()
+"""
+    repo, state, cfg = _bootstrap_to_verify(
+        tmp_path,
+        ledger_text='INTERFACE: http\nHEALTH: /health\nREQ-01 | NEW | Endpoint returns ok | real traffic required | "zero"\n',
+        wo_text="WO-01 | REQ-01 | Endpoint | returns ok\n",
+        test_file_rel="verification/stage-1/test_zero.py",
+        test_code="""import pytest
+
+@pytest.mark.req('REQ-01')
+def test_never_calls_sut():
+    assert 1 + 1 == 2
+""",
+        service_files={
+            "stage-1/app.py": app_py,
+            "stage-1/Dockerfile": 'FROM python:3.12-alpine\nCOPY app.py /app.py\nCMD ["python3", "/app.py"]\n',
+        },
+    )
+    rc, out, receipt = _run_gate(repo, state, cfg)
+    assert rc == 0, out
+    assert receipt["verdict"] == "WEAK_TESTS", out
+    assert receipt["route"] == "ESCALATE", out
+    assert receipt["reason"] == "WEAK_TESTS", out
+    assert receipt["metrics"]["requests_seen"] == 0
