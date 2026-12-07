@@ -35,10 +35,13 @@ DENIED_TOOL_FRAGMENTS = (
     "list_room_files",
     "read_room_file",
     "send_room_file",
-    "send_event",
     "add_participant",
     "remove_participant",
     "lookup_peers",
+)
+
+MCP_DENIED_TOOL_FRAGMENTS = DENIED_TOOL_FRAGMENTS + (
+    "send_event",
     "get_participants",
 )
 
@@ -238,7 +241,7 @@ class ToolCallRecorder:
         return res
 
     async def execute_tool_call(self, name: str, arguments: dict[str, Any], *args: Any, **kwargs: Any) -> Any:
-        if any(frag in name for frag in DENIED_TOOL_FRAGMENTS):
+        if any(frag in name for frag in MCP_DENIED_TOOL_FRAGMENTS):
             raise PermissionError(f"Tool {name} is denied by Dark Factory policy")
         if name in ("band_send_message", "send_message") or name.endswith("_band_send_message"):
             content = arguments.get("content") or arguments.get("message") or ""
@@ -250,7 +253,7 @@ class ToolCallRecorder:
         return res
 
     async def execute_tool_call_structured(self, name: str, arguments: dict[str, Any], *args: Any, **kwargs: Any) -> Any:
-        if any(frag in name for frag in DENIED_TOOL_FRAGMENTS):
+        if any(frag in name for frag in MCP_DENIED_TOOL_FRAGMENTS):
             raise PermissionError(f"Tool {name} is denied by Dark Factory policy")
         if name in ("band_send_message", "send_message") or name.endswith("_band_send_message"):
             content = arguments.get("content") or arguments.get("message") or ""
@@ -308,10 +311,10 @@ class DarkFactoryAdapter(OpencodeAdapter):
     def _mcp_tool_visibility(self) -> dict[str, bool]:
         vis = dict(super()._mcp_tool_visibility())
         for key in list(vis.keys()):
-            if any(frag in key for frag in DENIED_TOOL_FRAGMENTS):
+            if any(frag in key for frag in MCP_DENIED_TOOL_FRAGMENTS):
                 vis[key] = False
         prefix = getattr(self, "_mcp_server_name", "band")
-        for frag in DENIED_TOOL_FRAGMENTS:
+        for frag in MCP_DENIED_TOOL_FRAGMENTS:
             vis[f"{prefix}_{frag}"] = False
             vis[f"{prefix}_band_{frag}"] = False
             vis[f"band_{frag}"] = False

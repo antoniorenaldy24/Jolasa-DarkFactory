@@ -407,3 +407,42 @@ def test_dispatch_begin_inlines_body_without_state_path_and_caps_length(tmp_path
     assert "NEXT: bin/run commit -- bin/turn commit" in raw2
     assert state2 not in raw2
     assert open(os.path.join(state2, "inbox/dispatch-stage-1.md"), encoding="utf-8").read() == long_body
+
+
+def test_build_task_includes_ledger_constraints_and_dispatch_grammar_lists_constraint(tmp_path):
+    repo, state, cfg = _setup_repo(tmp_path)
+    res = _preturn(repo, state, cfg, "lead-architect", "@human", "m-c1", "Build Python 3.12-alpine HTTP app")
+    assert res["outcome"] == "WORK"
+    assert "CONSTRAINT:" in res["raw_output"]
+
+    _write(repo, "plan/stage-1/ledger.md", (
+        "INTERFACE: http\n"
+        "HEALTH: /health\n"
+        "CONSTRAINT: Python 3 standard library only, Dockerfile using FROM python:3.12-alpine\n"
+        'REQ-01 | NEW | GET /health returns 200 | status 200 | "Build Python"\n'
+    ))
+    _write(repo, "plan/stage-1/wo.md", "WO-01 | REQ-01 | Implement health | 200 ok\n")
+    rc, out = _run_turn_commit(repo, state, cfg, "lead-architect")
+    assert rc == 0, out
+    msg_wt = _extract_message(out)
+    _outbox(repo, state, cfg, "lead-architect", "--confirm", parse_header(msg_wt)["commit_sha"])
+
+    _preturn(repo, state, cfg, "gate-verifier", "@lead-architect", "m-wt-c1", msg_wt)
+    _write(repo, "verification/stage-1/test_h.py", (
+        "import pytest\n\n"
+        "@pytest.mark.req('REQ-01')\n"
+        "def test_h(http, base_url):\n"
+        "    assert http.get(base_url + '/health').status_code == 200\n"
+    ))
+    rc, out = _run_turn_commit(repo, state, cfg, "gate-verifier")
+    assert rc == 0, out
+    msg_tr = _extract_message(out)
+    _outbox(repo, state, cfg, "gate-verifier", "--confirm", parse_header(msg_tr)["commit_sha"])
+
+    res_b = _preturn(repo, state, cfg, "lead-architect", "@gate-verifier", "m-tr-c1", msg_tr)
+    assert res_b["outcome"] == "SEND"
+    _outbox(repo, state, cfg, "lead-architect", "--confirm", res_b["commit"])
+
+    res_build = _preturn(repo, state, cfg, "core-builder", "@lead-architect", "m-bld-c1", res_b["message"])
+    assert res_build["outcome"] == "WORK"
+    assert "Python 3 standard library only, Dockerfile using FROM python:3.12-alpine" in res_build["raw_output"]

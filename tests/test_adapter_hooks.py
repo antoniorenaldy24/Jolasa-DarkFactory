@@ -34,6 +34,12 @@ class FakeTools:
     async def create_chatroom(self, task_id=None):
         return "should-never-run"
 
+    async def send_event(self, payload: str, event_type: str):
+        return {"event": event_type, "payload": payload}
+
+    async def get_participants_snapshot(self):
+        return [{"handle": "antoniorenaldy24"}]
+
 
 class FakeRestMessages:
     def __init__(self) -> None:
@@ -234,6 +240,16 @@ def test_adapter_internal_reinject_avoids_self_mention(tmp_path, monkeypatch):
     posted = adapter._rest.agent_api_messages.posted
     assert len(posted) == 1
     assert "ACTION_REQUIRED: STAGE_BLOCKED" in posted[0][1].content
+
+
+def test_recorder_allows_internal_sdk_events_and_participants_snapshot_but_blocks_mcp():
+    rec = ToolCallRecorder(FakeTools())
+    ev = asyncio.run(rec.send_event("{}", "tool_call"))
+    assert ev["event"] == "tool_call"
+    snap = asyncio.run(rec.get_participants_snapshot())
+    assert snap == [{"handle": "antoniorenaldy24"}]
+    with pytest.raises(PermissionError):
+        asyncio.run(rec.execute_tool_call("band_521585cf_band_send_event", {}))
     handles = [m.handle for m in posted[0][1].mentions]
     assert handles == ["renaldy"]
     assert "owner/lead-architect" not in handles
@@ -417,3 +433,13 @@ def test_guard_rejection_in_abandoned_turn_preserves_outbox_reinject_and_emergen
     posted = adapter._rest.agent_api_messages.posted
     assert len(posted) == 1
     assert "ACTION_REQUIRED: STAGE_BLOCKED" in posted[0][1].content
+
+
+def test_recorder_allows_internal_sdk_events_and_participants_snapshot_but_blocks_mcp():
+    rec = ToolCallRecorder(FakeTools())
+    ev = asyncio.run(rec.send_event("{}", "tool_call"))
+    assert ev["event"] == "tool_call"
+    snap = asyncio.run(rec.get_participants_snapshot())
+    assert snap == [{"handle": "antoniorenaldy24"}]
+    with pytest.raises(PermissionError):
+        asyncio.run(rec.execute_tool_call("band_521585cf_band_send_event", {}))

@@ -725,6 +725,8 @@ def _build_task_block(repo: str, case: str, stage: int, st: dict | None, wo: str
             "Ledger grammar:\n"
             "  INTERFACE: http|cli|unspecified\n"
             "  HEALTH: <path>|tcp|<cli args>|unspecified\n"
+            "  CONSTRAINT: <stack/runtime/port/Dockerfile constraint from dispatch> (one line per constraint)\n"
+            "  ORGANIZER_CHECK: <command> (only if stated)\n"
             "  REQ-<xx> | NEW|CHANGED|BASELINE | <observable> | <black-box check> | \"<quote>\"\n"
             "WO grammar (<=3 REQs each, every NEW/CHANGED REQ in exactly one WO):\n"
             "  WO-<xx> | REQ-<xx>[, REQ-<yy>] | <goal> | <done-when>\n"
@@ -760,9 +762,16 @@ def _build_task_block(repo: str, case: str, stage: int, st: dict | None, wo: str
         target_rows = [reqs_map[r]["raw"] for r in target_ids if r in reqs_map]
         base_img_file = "/opt/darkfactory/base-images.txt"
         base_imgs = open(base_img_file, encoding="utf-8").read().strip() if os.path.isfile(base_img_file) else "see /opt/darkfactory/base-images.txt"
+        constraints = (parsed_ledger or {}).get("constraints") or []
+        constraints_text = (
+            "\n".join(f"  - {c}" for c in constraints)
+            if constraints
+            else f"  (none in ledger; check plan/stage-{stage}/dispatch.md for stack/runtime constraints)"
+        )
         lines = [
             f"Work dir: stage-{stage}/",
             f"INTERFACE: {st.get('interface')}   HEALTH: {st.get('health')}",
+            f"Constraints:\n{constraints_text}",
             f"Keep green REQs: {', '.join(keep_ids) or 'none'}",
             f"Allowlisted base images:\n{base_imgs}",
             f"Target REQs:\n" + "\n".join(target_rows),
