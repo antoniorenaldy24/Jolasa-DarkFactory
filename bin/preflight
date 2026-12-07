@@ -1,0 +1,174 @@
+#!/usr/bin/env python3
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import uuid
+
+_here = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(_here, "lib"))
+
+from dfref import gitops, guards
+from dfref.atomic import read_json
+from dfref.paths import state_dir
+
+
+def _resolve_stage(repo: str) -> int:
+    env_s = os.environ.get("DF_STAGE", "").strip()
+    if env_s.isdigit():
+        return int(env_s)
+    turn = read_json(os.path.join(state_dir(), "turn", "core-builder.json"), {}) or {}
+    if isinstance(turn.get("stage"), int) and turn["stage"] >= 1:
+        return turn["stage"]
+    stages = []
+    if gitops.has_head(repo):
+        out = gitops.git(repo, "ls-tree", "-r", "--name-only", "HEAD", "plan/", check=False).stdout.split()
+        for p in out:
+            m = re.match(r"^plan/stage-(\d+)/state\.json$", p)
+            if m:
+                st = json.loads(gitops.git(repo, "show", f"HEAD:{p}").stdout)
+                if st.get("status") == "OPEN":
+                    stages.append(int(m.group(1)))
+    if stages:
+        return max(stages)
+    raise RuntimeError("cannot determine active stage (no OPEN stage or turn/core-builder.json)")
+
+
+def _parse_kv_file(path: str) -> dict[str, str]:
+    out: dict[str, str] = {}
+    if not os.path.isfile(path):
+        return out
+    for raw in open(path, encoding="utf-8"):
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        if "=" in line:
+            k, v = line.split("=", 1)
+            out[k.strip().upper()] = v.strip()
+        elif ":" in line:
+            k, v = line.split(":", 1)
+            out[k.strip().upper()] = v.strip()
+    return out
+
+
+def _resolve_interface_health(repo: str, stage: int, exported_dir: str) -> tuple[str, str]:
+    ge = _parse_kv_file(os.path.join(repo, f"plan/stage-{stage}/gate.env"))
+    iface = ge.get("INTERFACE", "unspecified")
+    health = ge.get("HEALTH", "unspecified")
+    if iface == "unspecified" or health == "unspecified":
+        run_md = os.path.join(exported_dir, "RUN.md")
+        if os.path.isfile(run_md):
+            lines = [l.strip() for l in open(run_md, encoding="utf-8") if l.strip()][:4]
+            for line in lines:
+                if ":" in line:
+                    k, v = line.split(":", 1)
+                    ku = k.strip().upper()
+                    if ku == "INTERFACE" and iface == "unspecified":
+                        iface = v.strip()
+                    elif ku == "HEALTH" and health == "unspecified":
+                        health = v.strip()
+    return iface, health
+
+
+def _collect_text_files(root: str) -> dict[str, str]:
+    files: dict[str, str] = {}
+    for cur, dirs, fns in os.walk(root):
+        dirs[:] = sorted(d for d in dirs if d not in (".git", "__pycache__"))
+        for fn in sorted(fns):
+            full = os.path.join(cur, fn)
+            rel = os.path.relpath(full, root).replace(os.sep, "/")
+            try:
+                raw = open(full, "rb").read()
+            except OSError:
+                continue
+            if b"\x00" in raw[:4096]:
+                continue
+            files[rel] = raw.decode("utf-8", errors="ignore")
+    return files
+
+
+def main() -> int:
+    repo = os.environ.get("DF_REPO", os.getcwd())
+    airgap = os.path.join(os.path.dirname(os.path.abspath(__file__)), "lib", "airgap.sh")
+    run_id = f"pre-{uuid.uuid4().hex[:10]}"
+
+    try:
+        stage = _resolve_stage(repo)
+    except RuntimeError as exc:
+        print(f"PREFLIGHT_FAIL: {exc}", file=sys.stderr)
+        return 2
+
+    tree = gitops.tree_of_worktree(repo, f"stage-{stage}")
+    if not tree:
+        print(f"PREFLIGHT_FAIL: stage-{stage}/ has no trackable files", file=sys.stderr)
+        return 1
+
+    tmp_dir = tempfile.mkdtemp(prefix=f"df-pre-s{stage}-")
+    tag = f"df-pre:{tree[:12]}"
+    test_tag = f"df-pre-test:{tree[:12]}"
+    try:
+        tar_data = subprocess.run(
+            ["git", "-C", repo, "archive", "--format=tar", tree],
+            capture_output=True,
+            check=True,
+        ).stdout
+        subprocess.run(["tar", "-x", "-C", tmp_dir], input=tar_data, check=True)
+
+        dockerfile = os.path.join(tmp_dir, "Dockerfile")
+        if not os.path.isfile(dockerfile):
+            print(f"PREFLIGHT_FAIL: stage-{stage}/Dockerfile missing", file=sys.stderr)
+            return 1
+
+        files = _collect_text_files(tmp_dir)
+        hits = guards.static_scan(files)
+        if hits:
+            print("PREFLIGHT_FAIL: static_scan detected external host(s):", file=sys.stderr)
+            for rel, host in hits[:20]:
+                print(f"  {rel}: {host}", file=sys.stderr)
+            return 1
+
+        r = subprocess.run([airgap, "allowlist", dockerfile])
+        if r.returncode != 0:
+            print("PREFLIGHT_FAIL: Dockerfile base image allowlist check failed", file=sys.stderr)
+            return 1
+
+        has_test = subprocess.run([airgap, "has-target", dockerfile, "test"]).returncode == 0
+        if has_test:
+            r_test = subprocess.run([airgap, "build", tmp_dir, test_tag, "test"])
+            if r_test.returncode != 0:
+                print("PREFLIGHT_FAIL: offline docker build --target test failed", file=sys.stderr)
+                return 1
+
+        r_build = subprocess.run([airgap, "build", tmp_dir, tag])
+        if r_build.returncode != 0:
+            print("PREFLIGHT_FAIL: offline docker build failed", file=sys.stderr)
+            return 1
+
+        iface, health = _resolve_interface_health(repo, stage, tmp_dir)
+        if iface not in ("http", "cli") or not health or health == "unspecified":
+            print(f"PREFLIGHT_FAIL: invalid INTERFACE={iface!r} or HEALTH={health!r} (set in gate.env or RUN.md)", file=sys.stderr)
+            return 1
+
+        r_pa = subprocess.run([airgap, "phase-a", tag, iface, health, run_id, "25"])
+        if r_pa.returncode != 0:
+            print("PREFLIGHT_FAIL: Phase A airgap boot probe failed", file=sys.stderr)
+            return 1
+
+        stamp_dir = os.path.join(state_dir(), "preflight")
+        os.makedirs(stamp_dir, exist_ok=True)
+        stamp_path = os.path.join(stamp_dir, f"{tree}.ok")
+        with open(stamp_path, "w", encoding="utf-8") as f:
+            f.write(f"stage={stage}\ntree={tree}\ninterface={iface}\nhealth={health}\n")
+        print(f"PREFLIGHT_OK: stage-{stage} tree={tree[:12]} stamp={stamp_path}")
+        return 0
+    finally:
+        subprocess.run([airgap, "sweep", run_id], check=False)
+        subprocess.run(["docker", "rmi", "-f", tag, test_tag], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,200 @@
+import json
+import os
+import re
+import urllib.parse
+
+import pytest
+import requests
+
+STAGE_DIR_RX = re.compile(r"(?:^|/)stage-(\d+)(?:/|$)")
+
+
+def pytest_addoption(parser):
+    grp = parser.getgroup("df_req")
+    grp.addoption("--df-req-scope", action="store", default="", help="Comma-separated REQ IDs in scope")
+    grp.addoption("--df-req-changed", action="store", default="", help="Comma-separated CHANGED REQ IDs")
+    grp.addoption("--df-req-report", action="store", default="", help="Path to write JSON collection report")
+
+
+def pytest_configure(config):
+    config.addinivalue_line("markers", "req(*ids): associate test with one or more REQ-xx IDs")
+
+
+def _stage_num(item) -> int:
+    path = str(getattr(item, "path", getattr(item, "fspath", ""))).replace("\\", "/")
+    m = STAGE_DIR_RX.search(path)
+    return int(m.group(1)) if m else 0
+
+
+def _item_reqs(item) -> list[str]:
+    reqs: list[str] = []
+    for mark in item.iter_markers(name="req"):
+        for arg in mark.args:
+            if isinstance(arg, str) and arg.strip():
+                reqs.append(arg.strip())
+    return list(dict.fromkeys(reqs))
+
+
+def pytest_collection_modifyitems(config, items):
+    unmarked = [item.nodeid for item in items if not _item_reqs(item)]
+    if unmarked:
+        raise pytest.UsageError(f"Unmarked tests lacking @pytest.mark.req: {', '.join(unmarked[:10])}")
+
+    scope_raw = (config.getoption("--df-req-scope") or "").strip()
+    changed_raw = (config.getoption("--df-req-changed") or "").strip()
+    scope = {r.strip() for r in scope_raw.split(",") if r.strip()} if scope_raw else set()
+    changed = {r.strip() for r in changed_raw.split(",") if r.strip()} if changed_raw else set()
+
+    newest_stage_for_changed: dict[str, int] = {}
+    if changed:
+        for item in items:
+            s = _stage_num(item)
+            for r in _item_reqs(item):
+                if r in changed:
+                    newest_stage_for_changed[r] = max(newest_stage_for_changed.get(r, 0), s)
+
+    kept = []
+    deselected = []
+    req_counts: dict[str, int] = {}
+    for item in items:
+        reqs = _item_reqs(item)
+        s = _stage_num(item)
+        if scope and not any(r in scope for r in reqs):
+            deselected.append(item)
+            continue
+        if changed:
+            effective = []
+            for r in reqs:
+                if r in changed:
+                    if s == newest_stage_for_changed.get(r, s):
+                        effective.append(r)
+                else:
+                    effective.append(r)
+            if scope and not any(r in scope for r in effective):
+                deselected.append(item)
+                continue
+        kept.append(item)
+        for r in reqs:
+            req_counts[r] = req_counts.get(r, 0) + 1
+
+    if deselected:
+        config.hook.pytest_deselected(items=deselected)
+        items[:] = kept
+
+    report_path = (config.getoption("--df-req-report") or "").strip()
+    if report_path:
+        payload = {
+            "req_counts": req_counts,
+            "selected": [i.nodeid for i in items],
+            "node_reqs": {i.nodeid: _item_reqs(i) for i in items},
+            "unmarked": [],
+        }
+        with open(report_path, "w", encoding="utf-8") as f:
+            json.dump(payload, f, indent=2)
+
+
+class _TimedSession(requests.Session):
+    def __init__(self, test_id: str, timeout: float = 10.0) -> None:
+        super().__init__()
+        self._df_timeout = timeout
+        self.headers["X-DF-Test-Id"] = test_id
+
+    def request(self, method, url, **kwargs):
+        kwargs.setdefault("timeout", self._df_timeout)
+        return super().request(method, url, **kwargs)
+
+
+@pytest.fixture
+def base_url() -> str:
+    return os.environ.get("DF_BASE_URL", "http://sut:8080").rstrip("/")
+
+
+@pytest.fixture
+def http(request):
+    sess = _TimedSession(request.node.nodeid, timeout=10.0)
+    try:
+        yield sess
+    finally:
+        sess.close()
+
+
+@pytest.fixture
+def run_cli(request, base_url):
+    test_id = request.node.nodeid
+
+    def _run(args, stdin=None, timeout=20):
+        arg_list = [str(a) for a in args]
+        resp = requests.post(
+            f"{base_url}/__df_exec",
+            json={"args": arg_list, "stdin": stdin or "", "timeout": int(timeout)},
+            headers={"X-DF-Test-Id": test_id},
+            timeout=max(25, int(timeout) + 5),
+        )
+        resp.raise_for_status()
+        data = resp.json()
+        return int(data["exit"]), str(data["stdout"]), str(data["stderr"])
+
+    return _run
+
+
+@pytest.fixture(scope="session")
+def _df_browser():
+    from playwright.sync_api import sync_playwright
+
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch(headless=True, args=["--no-sandbox", "--disable-dev-shm-usage"])
+        try:
+            yield browser
+        finally:
+            browser.close()
+
+
+@pytest.fixture
+def page(request, _df_browser, base_url):
+    allowed_host = urllib.parse.urlparse(base_url).hostname or "sut"
+    test_id = request.node.nodeid
+    external_hits: list[str] = []
+    console_errs: list[str] = []
+    page_errs: list[str] = []
+
+    context = _df_browser.new_context(extra_http_headers={"X-DF-Test-Id": test_id})
+    pg = context.new_page()
+
+    def _route_handler(route):
+        url = route.request.url
+        parsed = urllib.parse.urlparse(url)
+        scheme = (parsed.scheme or "").lower()
+        if scheme in ("data", "blob", "about"):
+            route.continue_()
+            return
+        if scheme in ("http", "https", "ws", "wss") and (parsed.hostname or "").lower() == allowed_host.lower():
+            route.continue_()
+            return
+        external_hits.append(url)
+        route.abort("blockedbyclient")
+
+    def _on_console(msg):
+        if msg.type == "error":
+            text = msg.text or ""
+            loc_url = (msg.location or {}).get("url", "")
+            if "/favicon.ico" in loc_url or ("favicon.ico" in text and "404" in text):
+                return
+            console_errs.append(text)
+
+    def _on_pageerror(err):
+        page_errs.append(str(err))
+
+    pg.route("**/*", _route_handler)
+    pg.on("console", _on_console)
+    pg.on("pageerror", _on_pageerror)
+
+    try:
+        yield pg
+    finally:
+        context.close()
+        if external_hits:
+            pytest.fail(f"EXTERNAL_REQUEST: {', '.join(external_hits[:5])}")
+        if page_errs:
+            pytest.fail(f"PAGE_ERROR: {', '.join(page_errs[:5])}")
+        if console_errs:
+            pytest.fail(f"CONSOLE_ERROR: {', '.join(console_errs[:5])}")

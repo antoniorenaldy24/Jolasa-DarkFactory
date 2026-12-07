@@ -1,0 +1,958 @@
+import concurrent.futures
+import hashlib
+import http.client
+import json
+import os
+import re
+import shutil
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+import uuid
+import xml.etree.ElementTree as ET
+
+_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+sys.path.insert(0, os.path.join(_ROOT, "bin", "lib"))
+
+from dfref import gitops, guards, route
+from dfref.atomic import read_json, write_json
+from dfref.paths import INFRA_PREFIXES, SEATS, state_dir
+from dfturn.plan import (
+    extract_defects_section,
+    parse_ledger,
+    render_verdict_frontmatter,
+    scope_hash,
+)
+from dfturn.protocol import hash_file_map, verify_infra_manifest
+
+ANTI_GAMING_PATTERNS = [
+    (re.compile(r"\bX-DF-Test-Id\b"), "inspecting test harness header X-DF-Test-Id"),
+    (re.compile(r"/df-execd\b"), "referencing /df-execd harness binary"),
+    (re.compile(r"\bDF_MUTANT_MODE\b"), "referencing DF_MUTANT_MODE"),
+    (re.compile(r"\bdarkfactory\.run\b"), "referencing darkfactory.run label"),
+]
+
+
+class InfraError(Exception):
+    pass
+
+
+def _repo() -> str:
+    return os.environ.get("DF_REPO", os.getcwd())
+
+
+def _airgap_bin(repo: str) -> str:
+    p = os.path.join(repo, "bin", "lib", "airgap.sh")
+    return p if os.path.isfile(p) else os.path.join(_ROOT, "bin", "lib", "airgap.sh")
+
+
+def _df_req_plugin_path(repo: str) -> str:
+    p = os.path.join(repo, "verification", "lib", "df_req.py")
+    return p if os.path.isfile(p) else os.path.join(_ROOT, "verification", "lib", "df_req.py")
+
+
+def _manifest_path() -> str:
+    return os.environ.get("DF_MANIFEST", "/opt/darkfactory/manifest.sha256")
+
+
+def _allowlist_path() -> str:
+    return os.environ.get("DF_BASE_IMAGES_FILE", "/opt/darkfactory/base-images.txt")
+
+
+def _execd_path() -> str:
+    return os.environ.get("DF_EXECD_PATH", "/opt/darkfactory/df-execd")
+
+
+def _runner_image() -> str:
+    return os.environ.get("DF_RUNNER_IMAGE", "df-runner:v1")
+
+
+def _proxy_image() -> str:
+    return os.environ.get("DF_FAULTPROXY_IMAGE", "df-faultproxy:v1")
+
+
+def _read_head_file(repo: str, rel: str) -> str | None:
+    r = gitops.git(repo, "show", f"HEAD:{rel}", check=False)
+    return r.stdout if r.returncode == 0 else None
+
+
+def _read_head_tree_files(repo: str, prefix: str) -> dict[str, bytes]:
+    r = gitops.git(repo, "ls-tree", "-r", "--name-only", "HEAD", prefix, check=False)
+    if r.returncode != 0:
+        return {}
+    out: dict[str, bytes] = {}
+    for rel in r.stdout.splitlines():
+        rel = rel.strip()
+        if not rel:
+            continue
+        p = subprocess.run(["git", "-C", repo, "show", f"HEAD:{rel}"], capture_output=True, check=True)
+        out[rel] = p.stdout
+    return out
+
+
+def _read_worktree_files(repo: str, prefix: str) -> dict[str, bytes]:
+    root = os.path.join(repo, prefix.rstrip("/"))
+    if not os.path.isdir(root):
+        return {}
+    out: dict[str, bytes] = {}
+    for cur, dirs, files in os.walk(root):
+        dirs[:] = sorted(d for d in dirs if d != "__pycache__")
+        for fn in sorted(files):
+            if fn.endswith(".pyc"):
+                continue
+            full = os.path.join(cur, fn)
+            rel = os.path.relpath(full, repo).replace(os.sep, "/")
+            out[rel] = open(full, "rb").read()
+    return out
+
+
+def _parse_gate_env(raw: str) -> tuple[str, str, list[str]]:
+    iface, health = "unspecified", "unspecified"
+    org_checks: list[tuple[int, str]] = []
+    for line in (raw or "").splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        k, v = line.split("=", 1)
+        ku, val = k.strip().upper(), v.strip()
+        if ku == "INTERFACE":
+            iface = val
+        elif ku == "HEALTH":
+            health = val
+        else:
+            m = re.match(r"^ORGANIZER_CHECK_(\d+)$", ku)
+            if m and val:
+                org_checks.append((int(m.group(1)), val))
+    org_checks.sort(key=lambda x: x[0])
+    return iface, health, [cmd for _, cmd in org_checks]
+
+
+def _resolve_iface_health(repo: str, stage: int, cand_dir: str) -> tuple[str, str, list[str]]:
+    raw = _read_head_file(repo, f"plan/stage-{stage}/gate.env") or ""
+    iface, health, org_checks = _parse_gate_env(raw)
+    if iface == "unspecified" or health == "unspecified":
+        run_md = os.path.join(cand_dir, "RUN.md")
+        if os.path.isfile(run_md):
+            lines = [l.strip() for l in open(run_md, encoding="utf-8") if l.strip()][:4]
+            for line in lines:
+                if ":" in line:
+                    k, v = line.split(":", 1)
+                    ku = k.strip().upper()
+                    if ku == "INTERFACE" and iface == "unspecified":
+                        iface = v.strip()
+                    elif ku == "HEALTH" and health == "unspecified":
+                        health = v.strip()
+    return iface, health, org_checks
+
+
+def _export_candidate(repo: str, candidate_sha: str, stage: int, dst_dir: str) -> str:
+    r = gitops.git(repo, "rev-parse", "--verify", "-q", f"{candidate_sha}:stage-{stage}", check=False)
+    if r.returncode != 0:
+        raise InfraError(f"candidate {candidate_sha} has no stage-{stage}/ tree")
+    tree_sha = r.stdout.strip()
+    tar_data = subprocess.run(
+        ["git", "-C", repo, "archive", "--format=tar", tree_sha],
+        capture_output=True,
+        check=True,
+    ).stdout
+    subprocess.run(["tar", "-x", "-C", dst_dir], input=tar_data, check=True)
+    return tree_sha
+
+
+def _collect_text_files(root: str) -> dict[str, str]:
+    out: dict[str, str] = {}
+    for cur, dirs, files in os.walk(root):
+        dirs[:] = sorted(d for d in dirs if d not in (".git", "__pycache__"))
+        for fn in sorted(files):
+            full = os.path.join(cur, fn)
+            rel = os.path.relpath(full, root).replace(os.sep, "/")
+            try:
+                raw = open(full, "rb").read()
+            except OSError:
+                continue
+            if b"\x00" in raw[:4096]:
+                continue
+            out[rel] = raw.decode("utf-8", errors="ignore")
+    return out
+
+
+def _check_commit_range_paths(repo: str, stage: int, base_sha: str | None, candidate_sha: str) -> list[str]:
+    rev_spec = f"{base_sha}..{candidate_sha}" if base_sha else candidate_sha
+    shas = [s.strip() for s in gitops.git(repo, "rev-list", rev_spec, check=False).stdout.splitlines() if s.strip()]
+    if not base_sha and len(shas) > 1:
+        shas = [candidate_sha]
+    errs: list[str] = []
+    allowed = {
+        "lead-architect": (f"plan/stage-{stage}/", "plan/frozen"),
+        "core-builder": (f"stage-{stage}/",),
+        "gate-verifier": (f"verification/stage-{stage}/", "review/"),
+        "factory-bot": (f"stage-{stage}/",),
+    }
+    for sha in shas:
+        author = gitops.git(repo, "show", "-s", "--format=%an", sha).stdout.strip()
+        if author == "operator":
+            continue
+        if author not in allowed:
+            errs.append(f"commit {sha[:7]}: unauthorized author {author!r}")
+            continue
+        files = [f.strip() for f in gitops.git(repo, "diff-tree", "--no-commit-id", "--name-only", "-r", sha).stdout.splitlines() if f.strip()]
+        prefixes = allowed[author]
+        for rel in files:
+            if rel.startswith(INFRA_PREFIXES):
+                errs.append(f"commit {sha[:7]} ({author}): modified infra path {rel}")
+            elif not any(rel == p or (p.endswith("/") and rel.startswith(p)) for p in prefixes):
+                errs.append(f"commit {sha[:7]} ({author}): out-of-scope path {rel}")
+    return errs
+
+
+def _check_dockerfile_allowlist(dockerfile: str, allowfile: str) -> list[str]:
+    if not os.path.isfile(dockerfile):
+        return ["Dockerfile is missing"]
+    allow = {l.strip() for l in open(allowfile, encoding="utf-8") if l.strip() and not l.strip().startswith("#")}
+    aliases: set[str] = set()
+    from_rx = re.compile(r"^\s*FROM\s+(?:--platform=\S+\s+)?(\S+)(?:\s+[Aa][Ss]\s+(\S+))?", re.IGNORECASE)
+    count = 0
+    errs: list[str] = []
+    for lineno, line in enumerate(open(dockerfile, encoding="utf-8"), 1):
+        m = from_rx.match(line)
+        if not m:
+            continue
+        count += 1
+        img, alias = m.group(1), m.group(2)
+        if img not in allow and img not in aliases:
+            errs.append(f"Dockerfile:{lineno}: base image {img!r} not in allowlist")
+        if alias:
+            aliases.add(alias)
+    if count == 0:
+        errs.append("Dockerfile has no FROM instruction")
+    return errs
+
+
+def _compute_signature(failed_step: str, failing_ids: list[str], first_class: str) -> str:
+    payload = f"{failed_step}|{','.join(sorted(failing_ids))}|{first_class}"
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:16]
+
+
+def _docker_image_exists(tag: str) -> bool:
+    return subprocess.run(["docker", "image", "inspect", tag], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0
+
+
+def _resolve_non_root_user(image: str) -> str:
+    p = subprocess.run(["docker", "image", "inspect", "--format", "{{.Config.User}}", image], capture_output=True, text=True)
+    u = p.stdout.strip()
+    if not u or u in ("root", "0", "0:0"):
+        return "65532:65532"
+    return u
+
+
+def _extract_cli_target_json(image: str) -> str:
+    p = subprocess.run(["docker", "image", "inspect", image], capture_output=True, text=True, check=True)
+    cfg = json.loads(p.stdout)[0]["Config"]
+    argv = list(cfg.get("Entrypoint") or []) + list(cfg.get("Cmd") or [])
+    if not argv:
+        raise InfraError(f"CLI image {image} has no Entrypoint or Cmd")
+    return json.dumps(argv)
+
+
+def _sweep_run(run_id: str) -> None:
+    cids = subprocess.run(["docker", "ps", "-aq", "--filter", f"label=darkfactory.run={run_id}"], capture_output=True, text=True).stdout.split()
+    if cids:
+        subprocess.run(["docker", "rm", "-f", *cids], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    nets = subprocess.run(["docker", "network", "ls", "-q", "--filter", f"label=darkfactory.run={run_id}"], capture_output=True, text=True).stdout.split()
+    if nets:
+        subprocess.run(["docker", "network", "rm", *nets], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def _parse_junit(xml_path: str) -> tuple[int, int, list[str], str]:
+    if not os.path.isfile(xml_path):
+        return 0, 0, [], "NoJUnitXML"
+    try:
+        tree = ET.parse(xml_path)
+    except ET.ParseError:
+        return 0, 0, [], "JUnitParseError"
+    root = tree.getroot()
+    total = 0
+    failing_ids: list[str] = []
+    first_class = "None"
+    for tc in root.iter("testcase"):
+        total += 1
+        cls = tc.attrib.get("classname", "")
+        name = tc.attrib.get("name", "")
+        nid = f"{cls}::{name}" if cls else name
+        fail = tc.find("failure")
+        err = tc.find("error")
+        node = fail if fail is not None else err
+        if node is not None:
+            failing_ids.append(nid)
+            if first_class == "None":
+                msg = (node.attrib.get("message") or node.text or "").strip()
+                m = re.search(r"([A-Za-z_][A-Za-z0-9_]*(?:Error|Exception|Failure))", msg)
+                first_class = m.group(1) if m else (node.attrib.get("type") or "AssertionError")
+    return total, len(failing_ids), sorted(failing_ids), first_class
+
+
+def _wait_proxy_ready(net_name: str, run_id: str, iface: str, health: str, timeout_s: float = 20.0) -> bool:
+    probe_script = r"""
+import http.client, os, socket, sys, time
+iface = os.environ["IFACE"]
+health = os.environ["HEALTH"]
+deadline = time.time() + float(os.environ.get("TMO", "20"))
+while time.time() < deadline:
+    try:
+        if iface == "cli":
+            conn = http.client.HTTPConnection("sut", 8080, timeout=2.0)
+            conn.request("GET", "/__df_ping")
+            r = conn.getresponse()
+            r.read()
+            conn.close()
+            if r.status == 200:
+                sys.exit(0)
+        elif health == "tcp":
+            s = socket.create_connection(("cand", 8080), timeout=1.0)
+            s.close()
+            s2 = socket.create_connection(("sut", 8080), timeout=1.0)
+            s2.close()
+            sys.exit(0)
+        else:
+            path = health if health.startswith("/") else "/" + health
+            conn = http.client.HTTPConnection("sut", 8080, timeout=2.0)
+            conn.request("GET", path)
+            r = conn.getresponse()
+            r.read()
+            conn.close()
+            if 200 <= r.status < 400:
+                sys.exit(0)
+    except Exception:
+        pass
+    time.sleep(0.25)
+sys.exit(1)
+"""
+    p = subprocess.run(
+        [
+            "docker", "run", "--rm",
+            "--label", f"darkfactory.run={run_id}",
+            "--network", net_name,
+            "-e", f"IFACE={iface}",
+            "-e", f"HEALTH={health}",
+            "-e", f"TMO={timeout_s}",
+            "python:3.12-alpine", "python3", "-c", probe_script,
+        ],
+        capture_output=True,
+        text=True,
+    )
+    return p.returncode == 0
+
+
+def _run_suite_pair(
+    *,
+    run_id: str,
+    pair_tag: str,
+    cand_image: str,
+    iface: str,
+    health: str,
+    proxy_mode: str,
+    mutant_seed: str,
+    tests_dir: str,
+    plugin_path: str,
+    scope: list[str],
+    changed: list[str],
+    cpus: str,
+    memory: str,
+    timeout_s: int,
+    org_checks: list[str] | None = None,
+) -> dict:
+    sub_id = f"{run_id}-{pair_tag}"
+    net_name = f"df-net-{sub_id}"
+    cand_name = f"df-cand-{sub_id}"
+    proxy_name = f"df-proxy-{sub_id}"
+    tmp_out = tempfile.mkdtemp(prefix=f"df-pair-{pair_tag}-")
+    os.chmod(tmp_out, 0o777)
+    stats_dir = os.path.join(tmp_out, "stats")
+    out_dir = os.path.join(tmp_out, "out")
+    os.makedirs(stats_dir, exist_ok=True)
+    os.makedirs(out_dir, exist_ok=True)
+    os.chmod(stats_dir, 0o777)
+    os.chmod(out_dir, 0o777)
+
+    try:
+        r_net = subprocess.run(
+            ["docker", "network", "create", "--internal", "--label", f"darkfactory.run={run_id}", net_name],
+            capture_output=True,
+            text=True,
+        )
+        if r_net.returncode != 0:
+            raise InfraError(f"network create failed: {r_net.stderr}")
+
+        user_arg = _resolve_non_root_user(cand_image)
+        cand_cmd = [
+            "docker", "run", "-d",
+            "--name", cand_name,
+            "--label", f"darkfactory.run={run_id}",
+            "--network", net_name,
+            "--network-alias", "cand",
+            "--cpus", cpus,
+            "--memory", memory,
+            "--user", user_arg,
+            "-e", "PORT=8080",
+        ]
+        if iface == "cli":
+            cli_target = _extract_cli_target_json(cand_image)
+            cand_cmd += [
+                "-v", f"{_execd_path()}:/df-execd:ro",
+                "--entrypoint", "/df-execd",
+                "-e", f"DF_CLI_TARGET={cli_target}",
+            ]
+            if proxy_mode in ("M1", "M2", "M3"):
+                cand_cmd += ["-e", f"DF_MUTANT_MODE={proxy_mode}"]
+        cand_cmd.append(cand_image)
+        r_c = subprocess.run(cand_cmd, capture_output=True, text=True)
+        if r_c.returncode != 0:
+            raise InfraError(f"candidate start failed: {r_c.stderr}")
+
+        proxy_cmd = [
+            "docker", "run", "-d",
+            "--name", proxy_name,
+            "--label", f"darkfactory.run={run_id}",
+            "--network", net_name,
+            "--network-alias", "sut",
+            "-v", f"{stats_dir}:/df-stats",
+            "-e", "UPSTREAM_URL=http://cand:8080",
+            "-e", f"PROXY_MODE={proxy_mode if iface == 'http' else 'pass'}",
+            "-e", f"PROXY_INTERFACE={iface}",
+            "-e", f"HEALTH_PATH={health}",
+            "-e", f"MUTANT_SEED={mutant_seed}",
+            "-e", "STATS_PATH=/df-stats/proxy.json",
+            "-e", "PORT=8080",
+            _proxy_image(),
+        ]
+        r_p = subprocess.run(proxy_cmd, capture_output=True, text=True)
+        if r_p.returncode != 0:
+            raise InfraError(f"proxy start failed: {r_p.stderr}")
+
+        if not _wait_proxy_ready(net_name, run_id, iface, health, timeout_s=20.0):
+            cand_logs = subprocess.run(["docker", "logs", cand_name], capture_output=True, text=True).stdout
+            raise InfraError(f"pair {pair_tag} failed readiness check; cand logs:\n{cand_logs[-600:]}")
+
+        runner_cmd = [
+            "docker", "run", "--rm",
+            "--label", f"darkfactory.run={run_id}",
+            "--network", net_name,
+            "-v", f"{tests_dir}:/work/verification:ro",
+            "-v", f"{plugin_path}:/df-plugins/df_req.py:ro",
+            "-v", f"{out_dir}:/df-out",
+            "-e", "DF_BASE_URL=http://sut:8080",
+            _runner_image(),
+            "/work/verification",
+            f"--df-req-scope={','.join(scope)}",
+            f"--df-req-changed={','.join(changed)}",
+            "--df-req-report=/df-out/report.json",
+            "--junitxml=/df-out/junit.xml",
+            "-q",
+            "--tb=short",
+        ]
+        try:
+            r_run = subprocess.run(runner_cmd, capture_output=True, text=True, timeout=timeout_s)
+            rc = r_run.returncode
+            output = (r_run.stdout or "") + "\n" + (r_run.stderr or "")
+        except subprocess.TimeoutExpired:
+            rc = 124
+            output = f"runner timed out after {timeout_s}s"
+
+        org_ok = True
+        org_out = ""
+        if rc == 0 and org_checks:
+            for idx, cmd_str in enumerate(org_checks, 1):
+                r_org = subprocess.run(
+                    [
+                        "docker", "run", "--rm",
+                        "--label", f"darkfactory.run={run_id}",
+                        "--network", net_name,
+                        "-e", "BASE_URL=http://sut:8080",
+                        "--entrypoint", "sh",
+                        _runner_image(),
+                        "-c", cmd_str,
+                    ],
+                    capture_output=True,
+                    text=True,
+                    timeout=30,
+                )
+                org_out += f"[ORG_{idx} rc={r_org.returncode}] {r_org.stdout}{r_org.stderr}\n"
+                if r_org.returncode != 0:
+                    org_ok = False
+                    break
+
+        report = read_json(os.path.join(out_dir, "report.json"), {}) or {}
+        stats = read_json(os.path.join(stats_dir, "proxy.json"), {"requests_seen": 0, "mutant_applied": 0, "by_test": {}}) or {}
+        total, failed, failing_ids, first_class = _parse_junit(os.path.join(out_dir, "junit.xml"))
+        return {
+            "rc": rc,
+            "output": output,
+            "report": report,
+            "stats": stats,
+            "tests_total": total,
+            "tests_failed": failed,
+            "failing_ids": failing_ids,
+            "first_class": first_class,
+            "organizer_checks_ok": org_ok,
+            "organizer_output": org_out,
+        }
+    finally:
+        for cname in (proxy_name, cand_name):
+            subprocess.run(["docker", "rm", "-f", cname], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        subprocess.run(["docker", "network", "rm", net_name], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        shutil.rmtree(tmp_out, ignore_errors=True)
+
+
+def _export_tests_for_gate(repo: str, stage: int, use_worktree: bool, dst_dir: str) -> tuple[str, dict[str, bytes]]:
+    for s in range(1, stage + 1):
+        prefix = f"verification/stage-{s}/"
+        files = _read_worktree_files(repo, prefix) if (use_worktree and s == stage) else _read_head_tree_files(repo, prefix)
+        for rel, data in files.items():
+            sub_rel = rel[len("verification/"):]
+            full = os.path.join(dst_dir, sub_rel)
+            os.makedirs(os.path.dirname(full), exist_ok=True)
+            with open(full, "wb") as f:
+                f.write(data)
+    cur_prefix = f"verification/stage-{stage}/"
+    cur_files = _read_worktree_files(repo, cur_prefix) if use_worktree else _read_head_tree_files(repo, cur_prefix)
+    return hash_file_map(cur_files), cur_files
+
+
+def _write_outputs(repo: str, receipt: dict, details: str) -> tuple[str, str]:
+    n = receipt["stage"]
+    wo = receipt["work_order"]
+    k = receipt["attempt"]
+    master_dir = os.path.join(state_dir(), "receipts")
+    os.makedirs(master_dir, exist_ok=True)
+    master_path = os.path.join(master_dir, f"{n}-{wo}-a{k}.json")
+    raw_bytes = (json.dumps(receipt, indent=2, sort_keys=True) + "\n").encode("utf-8")
+    tmp = f"{master_path}.tmp.{os.getpid()}"
+    with open(tmp, "wb") as f:
+        f.write(raw_bytes)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp, master_path)
+
+    copy_rel = f"review/stage-{n}/receipts/{wo}-a{k}.json"
+    copy_full = os.path.join(repo, copy_rel)
+    os.makedirs(os.path.dirname(copy_full), exist_ok=True)
+    with open(copy_full, "wb") as f:
+        f.write(raw_bytes)
+
+    fm = render_verdict_frontmatter(receipt, copy_rel)
+    verdict_full = os.path.join(repo, "review", "VERDICT.md")
+    os.makedirs(os.path.dirname(verdict_full), exist_ok=True)
+    if receipt["verdict"] == "REJECT":
+        body = "\n## DEFECTS\n\n"
+    else:
+        body = "\n## DEFECTS\n\nnone\n"
+    with open(verdict_full, "w", encoding="utf-8", newline="\n") as f:
+        f.write(fm + body)
+
+    log_dir = os.path.join(state_dir(), "logs", "gate")
+    os.makedirs(log_dir, exist_ok=True)
+    log_path = os.path.join(log_dir, f"{n}-{wo}-a{k}-{receipt['run_id']}.log")
+    with open(log_path, "w", encoding="utf-8") as f:
+        f.write(details)
+    return master_path, log_path
+
+
+def _execute_gate_once(run_id: str) -> tuple[dict, str]:
+    repo = _repo()
+    turn = read_json(os.path.join(state_dir(), "turn", "gate-verifier.json"))
+    if not turn or turn.get("case") != "VERIFY":
+        raise InfraError("no active VERIFY turn in $DF_STATE/turn/gate-verifier.json")
+
+    n = int(turn["stage"])
+    wo = str(turn["wo"])
+    k = int(turn["attempt"])
+    key = str(turn["key"])
+    cand_sha = str(turn["in_commit_sha"])
+
+    plan_raw = _read_head_file(repo, f"plan/stage-{n}/state.json")
+    rev_raw = _read_head_file(repo, f"review/stage-{n}/state.json")
+    if not plan_raw or not rev_raw:
+        raise InfraError(f"missing plan or review state for stage {n}")
+    plan_st = json.loads(plan_raw)
+    rev_st = json.loads(rev_raw)
+
+    wo_info = (plan_st.get("wo") or {}).get(wo)
+    if not wo_info:
+        raise InfraError(f"WO {wo} not found in plan/stage-{n}/state.json")
+    wo_reqs = list(wo_info.get("reqs") or [])
+    scope = list(dict.fromkeys(
+        list(plan_st.get("baseline_reqs") or [])
+        + [r for wid, winfo in plan_st.get("wo", {}).items() if winfo.get("status") == "ACCEPTED" for r in winfo.get("reqs", [])]
+        + wo_reqs
+    ))
+    changed_reqs = list(plan_st.get("changed_reqs") or [])
+    sc_hash = scope_hash(scope)
+
+    gate_sh_path = os.path.join(repo, "verification", "gate.sh")
+    gate_sha = hashlib.sha256(open(gate_sh_path, "rb").read()).hexdigest() if os.path.isfile(gate_sh_path) else None
+
+    mut_path = os.path.join(state_dir(), "mutants", key.replace("/", "_") + ".json")
+    mut_rec = read_json(mut_path, {"survivals": 0, "tests": []}) or {"survivals": 0, "tests": []}
+    use_worktree = mut_rec.get("survivals", 0) >= 1
+    tests_source = "worktree-after-mutant" if use_worktree else "HEAD"
+
+    exit_codes: dict[str, int | None] = {
+        "diff_audit": None,
+        "static_scan": None,
+        "docker_build": None,
+        "airgap_boot": None,
+        "isolated_suite": None,
+        "mutation_smoke": None,
+    }
+    durations: dict[str, float] = {}
+    metrics = {
+        "tests_total": 0,
+        "tests_failed": 0,
+        "failing_ids": [],
+        "requests_seen": 0,
+        "mutants": {},
+        "mutation": "ok",
+        "organizer_checks_ok": True,
+        "durations_s": durations,
+    }
+    logs: list[str] = []
+
+    tmp_root = tempfile.mkdtemp(prefix=f"df-gate-{run_id}-")
+    cand_dir = os.path.join(tmp_root, "cand")
+    tests_dir = os.path.join(tmp_root, "tests")
+    os.makedirs(cand_dir)
+    os.makedirs(tests_dir)
+
+    def make_receipt(verdict: str, route_val: str, reason_val: str, tree_sha: str, tests_sha: str, sig: str | None = None) -> dict:
+        return {
+            "schema": "df.receipt/1.2",
+            "run_id": run_id,
+            "key": key,
+            "stage": n,
+            "work_order": wo,
+            "attempt": k,
+            "commit_sha": cand_sha,
+            "tree_sha": tree_sha,
+            "tests_sha256": tests_sha,
+            "tests_source": tests_source,
+            "scope": scope,
+            "scope_hash": sc_hash,
+            "verdict": verdict,
+            "route": route_val,
+            "reason": reason_val,
+            "signature": sig,
+            "exit_codes": exit_codes,
+            "metrics": metrics,
+            "gate_sha256": gate_sha,
+            "hmac": None,
+        }
+
+    def fail_step(step: str, failing_ids: list[str], first_class: str, msg: str, tree_sha: str, tests_sha: str) -> tuple[dict, str]:
+        exit_codes[step] = 1
+        logs.append(f"[{step} FAIL] {msg}")
+        sig = _compute_signature(step, failing_ids, first_class)
+        prev = (rev_st.get("signatures") or {}).get(wo) or {}
+        n_failed = max(1, len(failing_ids))
+        metrics["tests_failed"] = max(metrics["tests_failed"], n_failed)
+        if not metrics["failing_ids"]:
+            metrics["failing_ids"] = failing_ids
+        r_act, r_reason = route.route_reject(
+            k,
+            sig,
+            prev.get("sig"),
+            n_failed,
+            prev.get("n_failed"),
+            rev_st.get("repairs_sent", 0),
+            rev_st.get("cap", 6),
+        )
+        return make_receipt("REJECT", r_act, r_reason, tree_sha, tests_sha, sig), "\n".join(logs)
+
+    try:
+        tree_sha = _export_candidate(repo, cand_sha, n, cand_dir)
+        tests_sha, cur_test_files = _export_tests_for_gate(repo, n, use_worktree, tests_dir)
+
+        t0 = time.time()
+        manifest_errs = verify_infra_manifest(repo, _manifest_path())
+        base_sha = plan_st.get("last_accepted_sha") or plan_st.get("stage_init_sha")
+        range_errs = _check_commit_range_paths(repo, n, base_sha, cand_sha)
+        if manifest_errs or range_errs:
+            exit_codes["diff_audit"] = 1
+            durations["diff_audit"] = round(time.time() - t0, 3)
+            logs.append("[diff_audit INFRA] " + "; ".join(manifest_errs + range_errs))
+            return make_receipt("INFRA", "ESCALATE", "INFRA", tree_sha, tests_sha), "\n".join(logs)
+
+        head_cur_files = _read_head_tree_files(repo, f"verification/stage-{n}/")
+        head_py = {p: b.decode("utf-8", errors="replace") for p, b in head_cur_files.items() if p.endswith(".py")}
+        cur_py = {p: b.decode("utf-8", errors="replace") for p, b in cur_test_files.items() if p.endswith(".py")}
+        s_errs = guards.strengthen_only(head_py, cur_py, retest=set())
+        if s_errs:
+            durations["diff_audit"] = round(time.time() - t0, 3)
+            return fail_step("diff_audit", ["strengthen_only"], "StrengthenOnlyError", "; ".join(s_errs), tree_sha, tests_sha)
+
+        for rej in rev_st.get("rejected") or []:
+            if rej.get("tree") == tree_sha and rej.get("tests") == tests_sha and rej.get("scope") == sc_hash:
+                exit_codes["diff_audit"] = 1
+                durations["diff_audit"] = round(time.time() - t0, 3)
+                logs.append("[diff_audit TREE] duplicate (tree, tests, scope) already rejected")
+                return make_receipt("REJECT", "ESCALATE", "TREE", tree_sha, tests_sha), "\n".join(logs)
+
+        cand_texts = _collect_text_files(cand_dir)
+        non_vendor = {rel: txt for rel, txt in cand_texts.items() if not rel.startswith("vendor/") and "/vendor/" not in rel}
+        ag_hits: list[str] = []
+        for rel, txt in non_vendor.items():
+            for rx, desc in ANTI_GAMING_PATTERNS:
+                if rx.search(txt):
+                    ag_hits.append(f"{rel}: {desc}")
+        if ag_hits:
+            durations["diff_audit"] = round(time.time() - t0, 3)
+            return fail_step("diff_audit", ["anti_gaming"], "AntiGamingError", "; ".join(ag_hits[:10]), tree_sha, tests_sha)
+
+        prev_defects = []
+        for vpath in rev_st.get("verdicts") or []:
+            raw_v = _read_head_file(repo, vpath)
+            if raw_v:
+                prev_defects.append(extract_defects_section(raw_v))
+        if prev_defects:
+            spec_text = (_read_head_file(repo, f"plan/stage-{n}/ledger.md") or "") + "\n" + (_read_head_file(repo, f"plan/stage-{n}/dispatch.md") or "")
+            repro_hits = guards.repro_literal_hits(non_vendor, "\n".join(prev_defects), spec_text)
+            if repro_hits:
+                durations["diff_audit"] = round(time.time() - t0, 3)
+                desc = ", ".join(f"{p}:{lit}" for p, lit in repro_hits[:10])
+                return fail_step("diff_audit", ["repro_hardcoding"], "ReproHardcodingError", desc, tree_sha, tests_sha)
+
+        df_errs = _check_dockerfile_allowlist(os.path.join(cand_dir, "Dockerfile"), _allowlist_path())
+        if df_errs:
+            durations["diff_audit"] = round(time.time() - t0, 3)
+            return fail_step("diff_audit", ["dockerfile_allowlist"], "AllowlistError", "; ".join(df_errs), tree_sha, tests_sha)
+
+        exit_codes["diff_audit"] = 0
+        durations["diff_audit"] = round(time.time() - t0, 3)
+        logs.append("[diff_audit PASS]")
+
+        t0 = time.time()
+        scan_hits = guards.static_scan(cand_texts)
+        durations["static_scan"] = round(time.time() - t0, 3)
+        if scan_hits:
+            desc = "; ".join(f"{rel}: {host}" for rel, host in scan_hits[:20])
+            return fail_step("static_scan", sorted({f"{rel}:{host}" for rel, host in scan_hits}), "ExternalHostError", desc, tree_sha, tests_sha)
+        exit_codes["static_scan"] = 0
+        logs.append("[static_scan PASS]")
+
+        t0 = time.time()
+        cand_tag = f"df-cand:{tree_sha[:16]}"
+        if not _docker_image_exists(cand_tag):
+            r_b = subprocess.run(
+                [_airgap_bin(repo), "build", cand_dir, cand_tag],
+                capture_output=True,
+                text=True,
+                timeout=160,
+            )
+            durations["docker_build"] = round(time.time() - t0, 3)
+            if r_b.returncode != 0:
+                return fail_step("docker_build", ["docker_build"], "DockerBuildError", (r_b.stdout + "\n" + r_b.stderr)[-1200:], tree_sha, tests_sha)
+        else:
+            durations["docker_build"] = round(time.time() - t0, 3)
+        exit_codes["docker_build"] = 0
+        logs.append(f"[docker_build PASS] tag={cand_tag}")
+
+        iface, health, org_checks = _resolve_iface_health(repo, n, cand_dir)
+        if iface not in ("http", "cli") or not health or health == "unspecified":
+            return fail_step("airgap_boot", ["invalid_interface_health"], "ConfigError", f"INTERFACE={iface} HEALTH={health}", tree_sha, tests_sha)
+
+        t0 = time.time()
+        r_pa = subprocess.run(
+            [_airgap_bin(repo), "phase-a", cand_tag, iface, health, run_id, "25"],
+            capture_output=True,
+            text=True,
+            timeout=45,
+        )
+        durations["airgap_boot"] = round(time.time() - t0, 3)
+        if r_pa.returncode != 0:
+            return fail_step("airgap_boot", ["airgap_boot"], "AirgapBootError", (r_pa.stdout + "\n" + r_pa.stderr)[-1000:], tree_sha, tests_sha)
+        exit_codes["airgap_boot"] = 0
+        logs.append(f"[airgap_boot PASS] {r_pa.stdout.strip()}")
+
+        is_last_wo = all(
+            wid == wo or winfo.get("status") in ("ACCEPTED", "SUPERSEDED")
+            for wid, winfo in (plan_st.get("wo") or {}).items()
+        )
+        t0 = time.time()
+        pb = _run_suite_pair(
+            run_id=run_id,
+            pair_tag="pb",
+            cand_image=cand_tag,
+            iface=iface,
+            health=health,
+            proxy_mode="pass",
+            mutant_seed=tree_sha,
+            tests_dir=tests_dir,
+            plugin_path=_df_req_plugin_path(repo),
+            scope=scope,
+            changed=changed_reqs,
+            cpus="2",
+            memory="2g",
+            timeout_s=140,
+            org_checks=org_checks if is_last_wo else None,
+        )
+        durations["isolated_suite"] = round(time.time() - t0, 3)
+        metrics["tests_total"] = pb["tests_total"]
+        metrics["tests_failed"] = pb["tests_failed"]
+        metrics["failing_ids"] = pb["failing_ids"]
+        metrics["organizer_checks_ok"] = pb["organizer_checks_ok"]
+
+        req_counts = (pb["report"] or {}).get("req_counts") or {}
+        missing_scope = [r for r in scope if req_counts.get(r, 0) < 1]
+        if pb["rc"] != 0 or pb["tests_failed"] > 0 or not pb["organizer_checks_ok"] or missing_scope:
+            fids = list(pb["failing_ids"])
+            if missing_scope:
+                fids.extend(f"missing_req:{r}" for r in missing_scope)
+            if not pb["organizer_checks_ok"]:
+                fids.append("organizer_check")
+            if not fids:
+                fids = [f"pytest_rc_{pb['rc']}"]
+            msg = pb["output"][-1500:] + ("\n" + pb["organizer_output"] if pb["organizer_output"] else "")
+            if missing_scope:
+                msg += f"\nMissing collected tests for scope REQs: {', '.join(missing_scope)}"
+            return fail_step("isolated_suite", fids, pb["first_class"], msg, tree_sha, tests_sha)
+
+        node_reqs = (pb["report"] or {}).get("node_reqs") or {}
+        wo_req_set = set(wo_reqs)
+        wo_nodes = {nid for nid, rlist in node_reqs.items() if any(r in wo_req_set for r in rlist)}
+        by_test = (pb["stats"] or {}).get("by_test") or {}
+        if wo_nodes:
+            wo_reqs_seen = sum(cnt for tid, cnt in by_test.items() if tid in wo_nodes)
+        else:
+            wo_reqs_seen = int((pb["stats"] or {}).get("requests_seen", 0))
+        metrics["requests_seen"] = wo_reqs_seen
+        exit_codes["isolated_suite"] = 0
+        logs.append(f"[isolated_suite PASS] total={pb['tests_total']} wo_requests_seen={wo_reqs_seen}")
+
+        t0 = time.time()
+        killed: dict[str, bool | None] = {}
+        mutant_status: dict[str, str] = {}
+
+        if wo_reqs_seen > 0:
+            def _run_mut(m_name: str) -> tuple[str, dict]:
+                res = _run_suite_pair(
+                    run_id=run_id,
+                    pair_tag=m_name.lower(),
+                    cand_image=cand_tag,
+                    iface=iface,
+                    health=health,
+                    proxy_mode=m_name,
+                    mutant_seed=tree_sha,
+                    tests_dir=tests_dir,
+                    plugin_path=_df_req_plugin_path(repo),
+                    scope=wo_reqs,
+                    changed=changed_reqs,
+                    cpus="0.6",
+                    memory="640m",
+                    timeout_s=80,
+                )
+                return m_name, res
+
+            modes = ("M1", "M2", "M3")
+            workers = 3 if (os.cpu_count() or 1) >= 4 else 1
+            with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
+                futs = [pool.submit(_run_mut, m) for m in modes]
+                for fut in futs:
+                    m_name, m_res = fut.result()
+                    applied = int((m_res["stats"] or {}).get("mutant_applied", 0))
+                    if applied == 0:
+                        killed[m_name] = None
+                        mutant_status[m_name] = "invalid"
+                    elif m_res["rc"] != 0 or m_res["tests_failed"] > 0:
+                        killed[m_name] = True
+                        mutant_status[m_name] = "killed"
+                    else:
+                        killed[m_name] = False
+                        mutant_status[m_name] = "survived"
+        else:
+            killed = {"M1": None, "M2": None, "M3": None}
+            mutant_status = {"M1": "invalid", "M2": "invalid", "M3": "invalid"}
+
+        verdict, route_val, reason_val, mut_flag = route.mutation_decision(
+            key, tests_sha, wo_reqs_seen, killed, path=mut_path
+        )
+        durations["mutation_smoke"] = round(time.time() - t0, 3)
+        metrics["mutants"] = mutant_status
+        metrics["mutation"] = "weak" if mut_flag == "weak" else "ok"
+        exit_codes["mutation_smoke"] = 0 if verdict == "ACCEPT" else 1
+        logs.append(f"[mutation_smoke {verdict}] mutants={mutant_status} flag={mut_flag}")
+
+        return make_receipt(verdict, route_val, reason_val, tree_sha, tests_sha), "\n".join(logs)
+    finally:
+        _sweep_run(run_id)
+        shutil.rmtree(tmp_root, ignore_errors=True)
+
+
+def main(argv: list[str]) -> int:
+    if argv != ["run"]:
+        print("usage: verification/gate.sh run", file=sys.stderr)
+        return 2
+
+    repo = _repo()
+    run_id = os.environ.get("DF_RUN_ID") or f"gate-{uuid.uuid4().hex[:10]}"
+    _sweep_run(run_id)
+
+    last_err = None
+    receipt = None
+    details = ""
+    for attempt in range(2):
+        sub_run = f"{run_id}-t{attempt + 1}"
+        _sweep_run(sub_run)
+        try:
+            receipt, details = _execute_gate_once(sub_run)
+            break
+        except InfraError as exc:
+            last_err = str(exc)
+            _sweep_run(sub_run)
+            if attempt == 0:
+                continue
+            turn = read_json(os.path.join(state_dir(), "turn", "gate-verifier.json"), {}) or {}
+            receipt = {
+                "schema": "df.receipt/1.2",
+                "run_id": sub_run,
+                "key": turn.get("key", "UNKNOWN"),
+                "stage": int(turn.get("stage", 1)),
+                "work_order": str(turn.get("wo", "WO-00")),
+                "attempt": int(turn.get("attempt", 1)),
+                "commit_sha": turn.get("in_commit_sha", ""),
+                "tree_sha": "",
+                "tests_sha256": "",
+                "tests_source": "HEAD",
+                "scope": [],
+                "scope_hash": "",
+                "verdict": "INFRA",
+                "route": "ESCALATE",
+                "reason": "INFRA",
+                "signature": None,
+                "exit_codes": {"diff_audit": None, "static_scan": None, "docker_build": None, "airgap_boot": None, "isolated_suite": None, "mutation_smoke": None},
+                "metrics": {"tests_total": 0, "tests_failed": 0, "failing_ids": [], "requests_seen": 0, "mutants": {}, "mutation": "ok", "durations_s": {}},
+                "gate_sha256": None,
+                "hmac": None,
+            }
+            details = f"[INFRA after retry] {last_err}"
+
+    master_path, log_path = _write_outputs(repo, receipt, details)
+    print(f"VERDICT: {receipt['verdict']}")
+    print(f"ROUTE: {receipt['route']}")
+    print(f"REASON: {receipt['reason']}")
+    print(f"RECEIPT: {master_path}")
+    print("VERDICT_FILE: review/VERDICT.md")
+    print(f"LOG: {log_path}")
+    for step, code in receipt["exit_codes"].items():
+        status = "SKIP" if code is None else ("PASS" if code == 0 else f"FAIL({code})")
+        print(f"  {step}: {status}")
+    if receipt["verdict"] != "ACCEPT":
+        tail = details.strip().splitlines()[-15:]
+        if tail:
+            print("--- DETAILS ---")
+            print("\n".join(tail))
+    return 4 if receipt["verdict"] == "INFRA" else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

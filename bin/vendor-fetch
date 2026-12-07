@@ -1,0 +1,135 @@
+#!/usr/bin/env python3
+import json
+import os
+import re
+import subprocess
+import sys
+
+_here = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(_here, "lib"))
+
+from dfref import gitops
+from dfref.atomic import read_json
+from dfref.paths import state_dir
+
+
+def _resolve_stage(repo: str) -> int:
+    env_s = os.environ.get("DF_STAGE", "").strip()
+    if env_s.isdigit():
+        return int(env_s)
+    turn = read_json(os.path.join(state_dir(), "turn", "core-builder.json"), {}) or {}
+    if isinstance(turn.get("stage"), int) and turn["stage"] >= 1:
+        return turn["stage"]
+    stages = []
+    if gitops.has_head(repo):
+        out = gitops.git(repo, "ls-tree", "-r", "--name-only", "HEAD", "plan/", check=False).stdout.split()
+        for p in out:
+            m = re.match(r"^plan/stage-(\d+)/state\.json$", p)
+            if m:
+                st = json.loads(gitops.git(repo, "show", f"HEAD:{p}").stdout)
+                if st.get("status") == "OPEN":
+                    stages.append(int(m.group(1)))
+    if stages:
+        return max(stages)
+    raise RuntimeError("cannot determine active stage")
+
+
+def _dockerfile_images(dockerfile: str, allow_path: str) -> list[str]:
+    allow = {l.strip() for l in open(allow_path, encoding="utf-8") if l.strip() and not l.strip().startswith("#")}
+    rx = re.compile(r"^\s*FROM\s+(?:--platform=\S+\s+)?(\S+)", re.IGNORECASE)
+    found: list[str] = []
+    for line in open(dockerfile, encoding="utf-8"):
+        m = rx.match(line)
+        if m and m.group(1) in allow and m.group(1) != "scratch":
+            found.append(m.group(1))
+    return found
+
+
+def _pick_image(images: list[str], prefix: str) -> str | None:
+    for img in images:
+        if img.startswith(prefix) or f"/{prefix}" in img:
+            return img
+    return None
+
+
+def _run_in_image(image: str, stage_dir: str, shell_cmd: str) -> int:
+    uid, gid = os.getuid(), os.getgid()
+    wrapped = f"set -euo pipefail; {shell_cmd}; chown -R {uid}:{gid} /work/vendor"
+    p = subprocess.run(
+        ["docker", "run", "--rm", "-v", f"{stage_dir}:/work", "-w", "/work", "--entrypoint", "sh", image, "-c", wrapped]
+    )
+    return p.returncode
+
+
+def main() -> int:
+    repo = os.environ.get("DF_REPO", os.getcwd())
+    allow_path = os.environ.get("DF_BASE_IMAGES_FILE", "/opt/darkfactory/base-images.txt")
+
+    try:
+        stage = _resolve_stage(repo)
+    except RuntimeError as exc:
+        print(f"VENDOR_FETCH_FAIL: {exc}", file=sys.stderr)
+        return 2
+
+    stage_dir = os.path.join(repo, f"stage-{stage}")
+    dockerfile = os.path.join(stage_dir, "Dockerfile")
+    if not os.path.isfile(dockerfile):
+        print(f"VENDOR_FETCH_FAIL: {dockerfile} missing", file=sys.stderr)
+        return 1
+
+    images = _dockerfile_images(dockerfile, allow_path)
+    if not images:
+        print("VENDOR_FETCH_FAIL: no allowlisted non-scratch FROM image in Dockerfile", file=sys.stderr)
+        return 1
+
+    os.makedirs(os.path.join(stage_dir, "vendor"), exist_ok=True)
+    did_any = False
+
+    if os.path.isfile(os.path.join(stage_dir, "go.mod")):
+        img = _pick_image(images, "golang:")
+        if not img:
+            print("VENDOR_FETCH_FAIL: go.mod present but no allowlisted golang image in Dockerfile", file=sys.stderr)
+            return 1
+        rc = _run_in_image(img, stage_dir, "go mod vendor")
+        if rc != 0:
+            return rc
+        did_any = True
+
+    if os.path.isfile(os.path.join(stage_dir, "requirements.txt")):
+        img = _pick_image(images, "python:")
+        if not img:
+            print("VENDOR_FETCH_FAIL: requirements.txt present but no allowlisted python image in Dockerfile", file=sys.stderr)
+            return 1
+        rc = _run_in_image(img, stage_dir, "mkdir -p /work/vendor/wheels && pip download --only-binary=:all: -d /work/vendor/wheels -r /work/requirements.txt")
+        if rc != 0:
+            return rc
+        did_any = True
+
+    if os.path.isfile(os.path.join(stage_dir, "package-lock.json")):
+        img = _pick_image(images, "node:")
+        if not img:
+            print("VENDOR_FETCH_FAIL: package-lock.json present but no allowlisted node image in Dockerfile", file=sys.stderr)
+            return 1
+        rc = _run_in_image(img, stage_dir, "mkdir -p /work/vendor/npm-cache && npm ci --offline=false --cache /work/vendor/npm-cache --ignore-scripts && rm -rf /work/node_modules")
+        if rc != 0:
+            return rc
+        did_any = True
+    elif os.path.isfile(os.path.join(stage_dir, "package.json")):
+        img = _pick_image(images, "node:")
+        if not img:
+            print("VENDOR_FETCH_FAIL: package.json present but no allowlisted node image in Dockerfile", file=sys.stderr)
+            return 1
+        rc = _run_in_image(img, stage_dir, "mkdir -p /work/vendor/npm-cache && npm install --cache /work/vendor/npm-cache --ignore-scripts && rm -rf /work/node_modules")
+        if rc != 0:
+            return rc
+        did_any = True
+
+    if not did_any:
+        print("VENDOR_FETCH_OK: no lockfile detected; nothing to fetch")
+    else:
+        print(f"VENDOR_FETCH_OK: vendored dependencies into stage-{stage}/vendor/")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
