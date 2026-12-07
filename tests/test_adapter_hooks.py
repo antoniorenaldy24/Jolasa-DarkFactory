@@ -495,3 +495,62 @@ def test_fresh_session_per_work_turn_and_step_guard_circuit_breakers(tmp_path, m
             asyncio.run(rec.no_reply("loop"))
     assert len(aborted_reasons) == 1
     assert "max_guard_rejections" in aborted_reasons[0]
+
+
+def test_reinject_reuses_session_for_same_key_but_rotates_on_new_key_or_guard_abort(tmp_path, monkeypatch):
+    repo, state, cfg = _make_repo(tmp_path)
+    monkeypatch.setenv("DF_STATE", state)
+    monkeypatch.setenv("DF_CONFIG", cfg)
+
+    class FakeOpencodeClient:
+        def __init__(self):
+            self.created = 0
+            self.aborted: list[str] = []
+
+        async def create_session(self, *, title: str):
+            self.created += 1
+            return {"id": f"ses_{self.created}"}
+
+        async def abort_session(self, session_id: str):
+            self.aborted.append(session_id)
+
+    async def noop(msgs, tools):
+        return
+
+    adapter = HarnessAdapter(seat="core-builder", repo=repo, model_behavior=noop)
+    fake_client = FakeOpencodeClient()
+    adapter._client = fake_client
+
+    async def _run():
+        rs = await adapter._get_or_create_room_state("room-reinject")
+        # 1. First turn on WO-01 creates ses_1
+        adapter._active_turn_key = "S1/WO-01/A1/BUILD"
+        s1 = await adapter._ensure_session(rs, None)
+        assert s1 == "ses_1"
+
+        # 2. Step-cap abort on same key does NOT poison session -> reinject reuses ses_1
+        turn1 = adapter._begin_turn(rs, session_id=s1, client=fake_client, tools=FakeTools(), sender_ids=["u1"])
+        await adapter._abort_room_turn("room-reinject", "max_steps_exceeded (22)")
+        assert turn1.turn_future.done()
+        s1_reinject = await adapter._ensure_session(rs, None)
+        assert s1_reinject == "ses_1"
+
+        # 3. Guard-rejection abort forces a fresh session even for the same key -> ses_2
+        adapter._begin_turn(rs, session_id=s1_reinject, client=fake_client, tools=FakeTools(), sender_ids=["u1"])
+        await adapter._abort_room_turn("room-reinject", "max_guard_rejections (4)")
+        s2 = await adapter._ensure_session(rs, None)
+        assert s2 == "ses_2"
+
+        # 4. New turn_key rotates to a fresh session -> ses_3
+        adapter._active_turn_key = "S1/WO-02/A1/BUILD"
+        s3 = await adapter._ensure_session(rs, None)
+        assert s3 == "ses_3"
+
+    asyncio.run(_run())
+
+    # Continuation nudge replaces verbose preturn banner on same-key reinject
+    adapter._active_preturn_output = "OUTCOME: WORK\nCASE: BUILD"
+    adapter._active_reinject_nudge = "[DarkFactory Continuation on S1/WO-01/A1/BUILD]: finish now"
+    parts = adapter._build_prompt_parts([_msg("m1", "Agent", "lead-architect", "WO-01")], None, None)
+    assert parts[0]["text"].startswith("[DarkFactory Continuation on S1/WO-01/A1/BUILD]")
+    assert "[DarkFactory Pre-Turn]" not in parts[0]["text"]

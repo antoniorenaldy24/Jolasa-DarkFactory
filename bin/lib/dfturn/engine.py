@@ -1,3 +1,4 @@
+import ast
 import hashlib
 import json
 import os
@@ -1157,6 +1158,41 @@ def _check_verifier_req_coverage(repo: str, stage: int, listed_reqs: list[str], 
     return []
 
 
+PLAYWRIGHT_VOID_METHODS = frozenset({
+    "wait_for_load_state",
+    "wait_for_url",
+    "click",
+    "dblclick",
+    "fill",
+    "press",
+    "check",
+    "uncheck",
+    "hover",
+    "focus",
+    "set_content",
+    "set_viewport_size",
+})
+
+
+def _check_verifier_test_ast(wt_py: dict[str, str]) -> list[str]:
+    errs: list[str] = []
+    for rel in sorted(wt_py):
+        src = wt_py[rel]
+        try:
+            tree = ast.parse(src, filename=rel)
+        except SyntaxError as exc:
+            errs.append(f"{rel}:{exc.lineno or 0}: syntax error: {exc.msg}")
+            continue
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Assert) and isinstance(node.test, ast.Call):
+                func = node.test.func
+                if isinstance(func, ast.Attribute) and func.attr in PLAYWRIGHT_VOID_METHODS:
+                    errs.append(
+                        f"{rel}:{node.lineno}: do not wrap {func.attr}() in assert (returns None and always fails)"
+                    )
+    return errs
+
+
 def _parse_commit_args(argv: list[str]) -> dict:
     out = {"action": None, "reason": None, "note": None, "retest": None}
     i = 0
@@ -1298,6 +1334,10 @@ def cmd_commit(argv: list[str]) -> tuple[str, int]:
             listed = list(dict.fromkeys((st.get("changed_reqs") or []) + (st.get("retest_reqs") or []))) if wo.startswith("TESTS.r") else []
             if not listed:
                 listed = [rid for rid in parsed_ledger["req_order"] if parsed_ledger["reqs"][rid]["status"] in ("NEW", "CHANGED")]
+            ast_errs = _check_verifier_test_ast(wt_py)
+            if ast_errs:
+                raise RefusedError("; ".join(ast_errs))
+
             cov_errs = _check_verifier_req_coverage(repo, n, listed, wt_py)
             if cov_errs:
                 raise RefusedError("; ".join(cov_errs))

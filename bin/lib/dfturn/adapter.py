@@ -313,6 +313,10 @@ class DarkFactoryAdapter(OpencodeAdapter):
         self._cached_agent_id: str | None = os.environ.get("BAND_AGENT_ID", "").strip() or None
         self._turn_lock = asyncio.Lock()
         self._active_preturn_output: str | None = None
+        self._active_turn_key: str | None = None
+        self._active_reinject_nudge: str | None = None
+        self._session_turn_keys: dict[str, str] = {}
+        self._force_fresh_session: set[str] = set()
         self._max_steps_per_turn: int = int(os.environ.get("DF_MAX_STEPS_PER_TURN", "22"))
         self._max_guard_rejections: int = int(os.environ.get("DF_MAX_GUARD_REJECTIONS", "4"))
 
@@ -322,19 +326,31 @@ class DarkFactoryAdapter(OpencodeAdapter):
         await super()._preflight_server()
 
     async def _ensure_session(self, room_state: Any, history: Any) -> str:
-        """Start a fresh OpenCode session on every WORK turn to prevent context bloat and error pollution."""
+        """Start a fresh OpenCode session per distinct WORK turn_key, while reusing the
+        session across step-cap reinjects of the same turn_key to avoid reinject amnesia."""
         client = self._client
         if client is None:
             raise RuntimeError("OpenCode client is not initialized")
+        room_id = room_state.room_id
+        active_key = (self._active_turn_key or "").strip()
+        if (
+            room_state.session_id
+            and active_key
+            and self._session_turn_keys.get(room_id) == active_key
+            and room_id not in self._force_fresh_session
+        ):
+            return room_state.session_id
         session = await client.create_session(
-            title=self._build_session_title(room_state.room_id),
+            title=self._build_session_title(room_id),
         )
         session_id = str(session["id"])
         async with self._state_lock:
             self._forget_session(room_state)
             room_state.session_id = session_id
             room_state.seed.confirm()
-            self._room_by_session[session_id] = room_state.room_id
+            self._room_by_session[session_id] = room_id
+            self._session_turn_keys[room_id] = active_key
+            self._force_fresh_session.discard(room_id)
         return session_id
 
     async def _seed_replay(
@@ -357,6 +373,8 @@ class DarkFactoryAdapter(OpencodeAdapter):
             return
         turn._df_aborted = True
         turn.last_error_message = reason
+        if "max_guard_rejections" in reason:
+            self._force_fresh_session.add(room_id)
         await self._abort_turn(turn, reason)
         self._finish_turn(room_state)
 
@@ -418,8 +436,11 @@ class DarkFactoryAdapter(OpencodeAdapter):
             contacts_msg,
             replay_messages=replay_messages,
         )
+        nudge = (self._active_reinject_nudge or "").strip()
         pre_out = (self._active_preturn_output or "").strip()
-        if pre_out and parts and parts[0].get("type") == "text":
+        if nudge and parts and parts[0].get("type") == "text":
+            parts[0]["text"] = nudge
+        elif pre_out and parts and parts[0].get("type") == "text":
             banner = (
                 "[DarkFactory Pre-Turn]: `bin/turn begin` has already been executed for this turn "
                 "(re-running `bin/run begin -- bin/turn begin` is idempotent and returns the same output):\n"
@@ -663,7 +684,21 @@ class DarkFactoryAdapter(OpencodeAdapter):
                 max_guard_rejections=self._max_guard_rejections,
                 on_abort=lambda reason: self._spawn_bg(self._abort_room_turn(room_id, reason)),
             )
+            self._active_turn_key = turn_key
             self._active_preturn_output = pre.get("raw_output") or ""
+            is_same_key_continuation = bool(
+                turn_key
+                and self._session_turn_keys.get(room_id) == turn_key
+                and room_id not in self._force_fresh_session
+            )
+            if is_same_key_continuation:
+                self._active_reinject_nudge = (
+                    f"[DarkFactory Continuation on {turn_key}]: Your prior edits and tool results are already in this session. "
+                    "Do NOT re-read unchanged files or repeat passing checks — finish the remaining action, run `bin/run commit -- bin/turn commit ...`, "
+                    "and send the printed MESSAGE verbatim via BAND now."
+                )
+            else:
+                self._active_reinject_nudge = None
             try:
                 await super().on_turn(
                     messages,
@@ -680,6 +715,8 @@ class DarkFactoryAdapter(OpencodeAdapter):
                 pass
             finally:
                 self._active_preturn_output = None
+                self._active_turn_key = None
+                self._active_reinject_nudge = None
 
             dec = self._run_outbox_hook(
                 "--turn-key",

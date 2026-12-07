@@ -48,7 +48,9 @@ DENY_ALL = [(r"--no-verify", "hooks are mandatory"), (GIT_WRITE_TEXT, "git write
             (r"(agent_config\.yaml|(^|[\s/'\"=])\.env\b|\.pem\b|(^|[\s/])id_[a-z0-9]+\b|\.key\b)", "credentials"),
             (r"\b(curl|wget|nc|ncat|telnet)\b(?![^|;&\n]*\b(localhost|127\.0\.0\.1)\b)", "no network except localhost"),
             (re.escape(STATE), "$DF_STATE is bin/turn's; use bin/* tools"),
-            (r"\bbin/turn\s+(emergency|sweep)\b", "hook-only subcommand")]
+            (r"\bbin/turn\s+(emergency|sweep)\b", "hook-only subcommand"),
+            (r"\b(pkill|killall)\b", "pkill/killall forbidden on shared host (bin/run manages timeouts and process groups)"),
+            (r"\bkill\s+(?:-[A-Za-z0-9]+\s+)*-1\b", "broadcast kill forbidden")]
 DENY_SEAT = {
     "core-builder": [(r"\bverification\b", "outside the builder's view"), (r"/opt/darkfactory", "operator files"),
                      (r"\bdocker\s+(run|create)\b(?![^|;&\n]*--network[ =]none)", "docker run needs --network none")],

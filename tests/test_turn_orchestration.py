@@ -514,3 +514,65 @@ def test_faultproxy_exempts_untagged_health_probe_but_counts_tagged_health_test(
         px.server_close()
         up.shutdown()
         up.server_close()
+
+
+def test_write_tests_commit_rejects_playwright_void_assert_and_syntax_errors(tmp_path):
+    repo, state, cfg = _setup_repo(tmp_path)
+    _preturn(repo, state, cfg, "lead-architect", "@human", "m-ast-1", "Build web page")
+    _write(repo, "plan/stage-1/ledger.md", (
+        "INTERFACE: http\n"
+        "HEALTH: /health\n"
+        'REQ-01 | NEW | GET / shows heading | heading visible | "Build web page"\n'
+    ))
+    _write(repo, "plan/stage-1/wo.md", "WO-01 | REQ-01 | Render page | heading visible\n")
+    rc, out = _run_turn_commit(repo, state, cfg, "lead-architect")
+    assert rc == 0, out
+    msg_wt = _extract_message(out)
+    _outbox(repo, state, cfg, "lead-architect", "--confirm", parse_header(msg_wt)["commit_sha"])
+
+    _preturn(repo, state, cfg, "gate-verifier", "@lead-architect", "m-wt-ast", msg_wt)
+    # 1. Broken Playwright void assert must be refused deterministically before freeze
+    _write(repo, "verification/stage-1/test_ui.py", (
+        "import pytest\n\n"
+        "@pytest.mark.req('REQ-01')\n"
+        "def test_ui(base_url, page):\n"
+        "    page.goto(base_url)\n"
+        "    assert page.wait_for_load_state('networkidle')\n"
+        "    assert page.locator('h1').count() > 0\n"
+    ))
+    rc_bad, out_bad = _run_turn_commit(repo, state, cfg, "gate-verifier")
+    assert rc_bad == 3
+    assert "wait_for_load_state" in out_bad
+
+    # 2. Syntax error must also be refused before freeze
+    _write(repo, "verification/stage-1/test_ui.py", "def broken(:\n    pass\n")
+    rc_syn, out_syn = _run_turn_commit(repo, state, cfg, "gate-verifier")
+    assert rc_syn == 3
+    assert "syntax error" in out_syn
+
+    # 3. Clean Playwright call without wrapping void method in assert passes
+    _write(repo, "verification/stage-1/test_ui.py", (
+        "import pytest\n\n"
+        "@pytest.mark.req('REQ-01')\n"
+        "def test_ui(base_url, page):\n"
+        "    page.goto(base_url)\n"
+        "    page.wait_for_load_state('networkidle')\n"
+        "    assert page.locator('h1').count() > 0\n"
+    ))
+    rc_ok, out_ok = _run_turn_commit(repo, state, cfg, "gate-verifier")
+    assert rc_ok == 0, out_ok
+
+
+def test_bin_run_denies_pkill_killall_and_broadcast_kill(tmp_path):
+    repo, state, cfg = _setup_repo(tmp_path)
+    env = {**os.environ, "DF_STATE": state, "DF_REPO": repo, "DF_SEAT": "core-builder", "DF_CONFIG": cfg}
+    run_bin = os.path.join(repo, "bin", "run")
+    for args in (
+        ["k1", "--", "pkill", "-f", "python.*app.py"],
+        ["k2", "-c", "pkill -f python"],
+        ["k3", "--", "killall", "python3"],
+        ["k4", "--", "kill", "-9", "-1"],
+    ):
+        r = subprocess.run([run_bin, *args], capture_output=True, text=True, cwd=repo, env=env)
+        assert r.returncode == 126, f"expected 126 for {args}, got {r.returncode}: {r.stdout} {r.stderr}"
+        assert "DENIED:" in r.stdout
