@@ -135,12 +135,23 @@ class ToolCallRecorder:
         *,
         seat: str | None = None,
         turn_key: str | None = None,
+        max_guard_rejections: int = 4,
+        on_abort: Any = None,
     ) -> None:
         self._inner = inner
         self._seat = seat
         self._turn_key = turn_key
+        self._max_guard_rejections = max_guard_rejections
+        self._on_abort = on_abort
         self.calls: list[dict[str, Any]] = []
         self.settled: bool = False
+        self.guard_rejections: int = 0
+
+    def _reject_guard(self, message: str) -> None:
+        self.guard_rejections += 1
+        if self._max_guard_rejections > 0 and self.guard_rejections >= self._max_guard_rejections and self._on_abort:
+            self._on_abort(f"max_guard_rejections ({self._max_guard_rejections})")
+        raise BandToolError(message)
 
     def __getattr__(self, name: str) -> Any:
         if any(frag in name for frag in DENIED_TOOL_FRAGMENTS):
@@ -153,25 +164,25 @@ class ToolCallRecorder:
         if not self._seat or not self._turn_key:
             return
         if self.settled:
-            raise BandToolError(
+            self._reject_guard(
                 "Turn is already settled for this cycle. Do not send another message; "
                 "stop calling tools and end this turn with a brief plain-text confirmation (e.g. 'Done.')."
             )
         slot = outbox.get_slot(self._seat)
         if not slot or slot.get("key") != self._turn_key or slot.get("mode") != "SEND":
-            raise BandToolError(
+            self._reject_guard(
                 "Cannot send a message yet: no committed SEND slot exists for this turn (slot is WORK_PENDING). "
                 "Finish your task and run `bin/run commit -- bin/turn commit ...` first, then send its exact MESSAGE verbatim."
             )
         if len(norm_mentions) > 1:
             want = resolve_band_handle(slot.get("to") or "", load_handle_map())
-            raise BandToolError(
+            self._reject_guard(
                 f"Protocol requires exactly one mention (@{want}). Remove extra mentions and resend the exact MESSAGE verbatim."
             )
         hmap = load_handle_map()
         if not matches_slot(slot, content, norm_mentions, hmap):
             want = resolve_band_handle(slot.get("to") or "", hmap)
-            raise BandToolError(
+            self._reject_guard(
                 f"Message does not match the committed outbox slot for {self._turn_key}. "
                 f"Mention ONLY @{want} and pass the exact MESSAGE printed by `bin/turn commit` verbatim."
             )
@@ -180,7 +191,7 @@ class ToolCallRecorder:
         if not self._seat or not self._turn_key:
             return
         if self.settled:
-            raise BandToolError(
+            self._reject_guard(
                 "Turn is already settled. Stop calling tools and finish this turn with a brief plain-text confirmation."
             )
         defer_path = os.path.join(state_dir(), "defer", f"{self._seat}.json")
@@ -191,13 +202,13 @@ class ToolCallRecorder:
             return
         mode = slot.get("mode")
         if mode == "WORK_PENDING":
-            raise BandToolError(
+            self._reject_guard(
                 "Cannot call no_reply while turn is WORK_PENDING (and no job is deferred). "
                 "Complete your task and run `bin/run commit -- bin/turn commit ...` first."
             )
         if mode == "SEND":
             want = resolve_band_handle(slot.get("to") or "", load_handle_map())
-            raise BandToolError(
+            self._reject_guard(
                 f"Cannot call no_reply: a committed SEND slot is ready. "
                 f"Call band_send_message mentioning ONLY @{want} with the exact MESSAGE from `bin/turn commit`."
             )
@@ -302,11 +313,66 @@ class DarkFactoryAdapter(OpencodeAdapter):
         self._cached_agent_id: str | None = os.environ.get("BAND_AGENT_ID", "").strip() or None
         self._turn_lock = asyncio.Lock()
         self._active_preturn_output: str | None = None
+        self._max_steps_per_turn: int = int(os.environ.get("DF_MAX_STEPS_PER_TURN", "18"))
+        self._max_guard_rejections: int = int(os.environ.get("DF_MAX_GUARD_REJECTIONS", "4"))
 
     async def _preflight_server(self) -> None:
         if self._skip_preflight:
             return
         await super()._preflight_server()
+
+    async def _ensure_session(self, room_state: Any, history: Any) -> str:
+        """Start a fresh OpenCode session on every WORK turn to prevent context bloat and error pollution."""
+        client = self._client
+        if client is None:
+            raise RuntimeError("OpenCode client is not initialized")
+        session = await client.create_session(
+            title=self._build_session_title(room_state.room_id),
+        )
+        session_id = str(session["id"])
+        async with self._state_lock:
+            self._forget_session(room_state)
+            room_state.session_id = session_id
+            room_state.seed.confirm()
+            self._room_by_session[session_id] = room_state.room_id
+        return session_id
+
+    async def _seed_replay(
+        self,
+        room_state: Any,
+        tools: Any,
+        history: Any,
+        *,
+        messages: Sequence[band.PlatformMessage],
+        is_session_bootstrap: bool,
+    ) -> list[str] | None:
+        return None
+
+    async def _abort_room_turn(self, room_id: str, reason: str) -> None:
+        room_state = self._rooms.get(room_id)
+        if room_state is None or room_state.turn is None:
+            return
+        turn = room_state.turn
+        if getattr(turn, "_df_aborted", False):
+            return
+        turn._df_aborted = True
+        turn.last_error_message = reason
+        await self._abort_turn(turn, reason)
+        self._finish_turn(room_state)
+
+    async def _handle_message_update(self, room_state: Any, info: Any) -> None:
+        await super()._handle_message_update(room_state, info)
+        turn = room_state.turn
+        if (
+            turn is not None
+            and self._max_steps_per_turn > 0
+            and len(turn.assistant_message_ids) > self._max_steps_per_turn
+            and not getattr(turn, "_df_aborted", False)
+        ):
+            await self._abort_room_turn(
+                room_state.room_id,
+                f"max_steps_exceeded ({self._max_steps_per_turn})",
+            )
 
     def _mcp_tool_visibility(self) -> dict[str, bool]:
         vis = dict(super()._mcp_tool_visibility())
@@ -590,7 +656,13 @@ class DarkFactoryAdapter(OpencodeAdapter):
                     self._run_outbox_hook("--confirm", pre["commit"])
                 return
 
-            recorder = ToolCallRecorder(tools, seat=self._seat, turn_key=turn_key)
+            recorder = ToolCallRecorder(
+                tools,
+                seat=self._seat,
+                turn_key=turn_key,
+                max_guard_rejections=self._max_guard_rejections,
+                on_abort=lambda reason: self._spawn_bg(self._abort_room_turn(room_id, reason)),
+            )
             self._active_preturn_output = pre.get("raw_output") or ""
             try:
                 await super().on_turn(

@@ -240,16 +240,6 @@ def test_adapter_internal_reinject_avoids_self_mention(tmp_path, monkeypatch):
     posted = adapter._rest.agent_api_messages.posted
     assert len(posted) == 1
     assert "ACTION_REQUIRED: STAGE_BLOCKED" in posted[0][1].content
-
-
-def test_recorder_allows_internal_sdk_events_and_participants_snapshot_but_blocks_mcp():
-    rec = ToolCallRecorder(FakeTools())
-    ev = asyncio.run(rec.send_event("{}", "tool_call"))
-    assert ev["event"] == "tool_call"
-    snap = asyncio.run(rec.get_participants_snapshot())
-    assert snap == [{"handle": "antoniorenaldy24"}]
-    with pytest.raises(PermissionError):
-        asyncio.run(rec.execute_tool_call("band_521585cf_band_send_event", {}))
     handles = [m.handle for m in posted[0][1].mentions]
     assert handles == ["renaldy"]
     assert "owner/lead-architect" not in handles
@@ -443,3 +433,65 @@ def test_recorder_allows_internal_sdk_events_and_participants_snapshot_but_block
     assert snap == [{"handle": "antoniorenaldy24"}]
     with pytest.raises(PermissionError):
         asyncio.run(rec.execute_tool_call("band_521585cf_band_send_event", {}))
+
+
+def test_fresh_session_per_work_turn_and_step_guard_circuit_breakers(tmp_path, monkeypatch):
+    repo, state, cfg = _make_repo(tmp_path)
+    monkeypatch.setenv("DF_STATE", state)
+    monkeypatch.setenv("DF_CONFIG", cfg)
+    monkeypatch.setenv("DF_MAX_STEPS_PER_TURN", "2")
+
+    class FakeOpencodeClient:
+        def __init__(self):
+            self.created = 0
+            self.aborted: list[str] = []
+
+        async def create_session(self, *, title: str):
+            self.created += 1
+            return {"id": f"ses_{self.created}"}
+
+        async def abort_session(self, session_id: str):
+            self.aborted.append(session_id)
+
+    async def noop(msgs, tools):
+        return
+
+    adapter = HarnessAdapter(seat="gate-verifier", repo=repo, model_behavior=noop)
+    fake_client = FakeOpencodeClient()
+    adapter._client = fake_client
+
+    async def _run():
+        rs = await adapter._get_or_create_room_state("room-cb")
+        s1 = await adapter._ensure_session(rs, None)
+        s2 = await adapter._ensure_session(rs, None)
+        assert s1 == "ses_1" and s2 == "ses_2"
+        assert await adapter._seed_replay(rs, FakeTools(), None, messages=[], is_session_bootstrap=True) is None
+
+        turn = adapter._begin_turn(rs, session_id=s2, client=fake_client, tools=FakeTools(), sender_ids=["u1"])
+        from types import SimpleNamespace
+        for idx in range(1, 4):
+            info = SimpleNamespace(
+                id=f"m{idx}", role="assistant", parent_id=turn.prompt_id,
+                summary=False, agent="build", tokens=None, error=None,
+            )
+            await adapter._handle_message_update(rs, info)
+        assert fake_client.aborted == ["ses_2"]
+        assert turn.turn_future.done()
+        assert "max_steps_exceeded" in (turn.last_error_message or "")
+
+    asyncio.run(_run())
+
+    outbox.set_slot("gate-verifier", "S1/WO-02/A1/VERIFY", "WORK_PENDING")
+    aborted_reasons: list[str] = []
+    rec = ToolCallRecorder(
+        FakeTools(),
+        seat="gate-verifier",
+        turn_key="S1/WO-02/A1/VERIFY",
+        max_guard_rejections=3,
+        on_abort=aborted_reasons.append,
+    )
+    for _ in range(3):
+        with pytest.raises(BandToolError):
+            asyncio.run(rec.no_reply("loop"))
+    assert len(aborted_reasons) == 1
+    assert "max_guard_rejections" in aborted_reasons[0]

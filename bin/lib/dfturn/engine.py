@@ -792,7 +792,10 @@ def _build_task_block(repo: str, case: str, stage: int, st: dict | None, wo: str
             f"Candidate SHA: {extra['commit_sha']}\n"
             f"WO: {wo}   Attempt: {attempt}/3\n"
             f"Scope REQs: {', '.join(scope)}\n"
-            f"Run: bin/run gate -- verification/gate.sh run"
+            "Run: bin/run gate -- verification/gate.sh run\n"
+            "After gate.sh finishes: if ACCEPT, run `bin/run commit -- bin/turn commit` immediately; "
+            "if REJECT, fill ONLY the `## DEFECTS` section of `review/VERDICT.md` (do NOT edit verification/ tests), "
+            "then run `bin/run commit -- bin/turn commit` (with no --action)."
         )
         return task, "bin/run commit -- bin/turn commit"
 
