@@ -747,6 +747,8 @@ def _build_task_block(repo: str, case: str, stage: int, st: dict | None, wo: str
         task = (
             f"Test dir: verification/stage-{stage}/ (files test_*.py, each test needs @pytest.mark.req('REQ-xx'))\n"
             f"Fixtures: base_url, http, page, run_cli\n"
+            "Shared container note: all pytest tests run against one live container per gate run — do NOT assert empty global state (e.g., len(items) == 0) if other tests create state; assert per-request / unique created resources.\n"
+            "Playwright note: page.wait_for_load_state(...) returns None — never wrap it in assert.\n"
             f"Exempt REQs (rewrite allowed): {', '.join(sorted(set((st.get('changed_reqs') or []) + (st.get('retest_reqs') or [])))) or 'none'}\n"
             f"Target REQs ({len(rows)}):\n" + "\n".join(rows)
         )
@@ -773,6 +775,7 @@ def _build_task_block(repo: str, case: str, stage: int, st: dict | None, wo: str
             f"INTERFACE: {st.get('interface')}   HEALTH: {st.get('health')}",
             f"Constraints:\n{constraints_text}",
             "Dockerfile note: if using a multi-stage Dockerfile with an `AS test` stage, place `AS test` BEFORE the final runtime stage (the final stage must run the service via CMD/ENTRYPOINT).",
+            "Shell note: every bash command MUST start with `bin/run <label> -- <cmd>` (or `bin/run <label> -c '<shell>'` for cd/pipes). Never start background servers (`&`) or run `pkill -f`; verify via `bin/run pre -- bin/preflight`.",
             f"Keep green REQs: {', '.join(keep_ids) or 'none'}",
             f"Allowlisted base images:\n{base_imgs}",
             f"Target REQs:\n" + "\n".join(target_rows),

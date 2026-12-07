@@ -427,7 +427,10 @@ def test_build_task_includes_ledger_constraints_and_dispatch_grammar_lists_const
     msg_wt = _extract_message(out)
     _outbox(repo, state, cfg, "lead-architect", "--confirm", parse_header(msg_wt)["commit_sha"])
 
-    _preturn(repo, state, cfg, "gate-verifier", "@lead-architect", "m-wt-c1", msg_wt)
+    res_wt = _preturn(repo, state, cfg, "gate-verifier", "@lead-architect", "m-wt-c1", msg_wt)
+    assert res_wt["outcome"] == "WORK"
+    assert "Shared container note:" in res_wt["raw_output"]
+    assert "wait_for_load_state" in res_wt["raw_output"]
     _write(repo, "verification/stage-1/test_h.py", (
         "import pytest\n\n"
         "@pytest.mark.req('REQ-01')\n"
@@ -447,6 +450,7 @@ def test_build_task_includes_ledger_constraints_and_dispatch_grammar_lists_const
     assert res_build["outcome"] == "WORK"
     assert "Python 3 standard library only, Dockerfile using FROM python:3.12-alpine" in res_build["raw_output"]
     assert "AS test` BEFORE the final runtime stage" in res_build["raw_output"]
+    assert "Never start background servers" in res_build["raw_output"]
 
 
 def test_faultproxy_exempts_untagged_health_probe_but_counts_tagged_health_test(tmp_path, monkeypatch):

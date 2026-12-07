@@ -812,7 +812,7 @@ def _execute_gate_once(run_id: str) -> tuple[dict, str]:
                 fids.append("organizer_check")
             if not fids:
                 fids = [f"pytest_rc_{pb['rc']}"]
-            msg = pb["output"][-1500:] + ("\n" + pb["organizer_output"] if pb["organizer_output"] else "")
+            msg = pb["output"][-3500:] + ("\n" + pb["organizer_output"] if pb["organizer_output"] else "")
             if missing_scope:
                 msg += f"\nMissing collected tests for scope REQs: {', '.join(missing_scope)}"
             return fail_step("isolated_suite", fids, pb["first_class"], msg, tree_sha, tests_sha)
@@ -947,7 +947,7 @@ def main(argv: list[str]) -> int:
         status = "SKIP" if code is None else ("PASS" if code == 0 else f"FAIL({code})")
         print(f"  {step}: {status}")
     if receipt["verdict"] != "ACCEPT":
-        tail = details.strip().splitlines()[-15:]
+        tail = details.strip().splitlines()[-55:]
         if tail:
             print("--- DETAILS ---")
             print("\n".join(tail))

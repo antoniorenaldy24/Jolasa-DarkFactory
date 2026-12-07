@@ -313,7 +313,7 @@ class DarkFactoryAdapter(OpencodeAdapter):
         self._cached_agent_id: str | None = os.environ.get("BAND_AGENT_ID", "").strip() or None
         self._turn_lock = asyncio.Lock()
         self._active_preturn_output: str | None = None
-        self._max_steps_per_turn: int = int(os.environ.get("DF_MAX_STEPS_PER_TURN", "18"))
+        self._max_steps_per_turn: int = int(os.environ.get("DF_MAX_STEPS_PER_TURN", "22"))
         self._max_guard_rejections: int = int(os.environ.get("DF_MAX_GUARD_REJECTIONS", "4"))
 
     async def _preflight_server(self) -> None:
