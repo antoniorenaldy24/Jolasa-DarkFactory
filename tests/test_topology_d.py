@@ -216,6 +216,8 @@ def _bootstrap_to_craft_review(tmp_path):
     _preturn(repo, state, cfg, "gate-verifier", "@core-builder", "m-v1", msg_v)
     _write_accept_receipt(repo, state, 1, "WO-01", 1, b_sha, ["REQ-01"])
     _write(repo, "review/stage-1/ui-audit.json", json.dumps({"is_html": True, "interactive_controls": 0}))
+    with open(os.path.join(repo, "review/stage-1/ui-preview.png"), "wb") as pf:
+        pf.write(b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x02\x00\x00\x00\x90wS\xde")
     rc, out = _commit(repo, state, cfg, "gate-verifier")
     assert rc == 0, out
     msg_acc = _extract_msg(out)
@@ -333,6 +335,7 @@ def test_topology_d_direct_craft_approved_and_emergency_safety(tmp_path):
     res_done = _preturn(repo, state, cfg, "lead-architect", "@craft-reviewer", "m-ok", msg_ok)
     assert res_done["outcome"] == "SEND"
     assert parse_header(res_done["message"])["action"] == "STAGE_DONE"
+    assert "UI preview: review/stage-1/ui-preview.png" in res_done["message"]
     assert json.load(open(os.path.join(repo, "plan/stage-1/state.json")))["craft_review"] == "APPROVED"
 
     # Path B: abandoned craft-reviewer turn -> DF_HOOK=1 emergency emits CRAFT_APPROVED(NO_PROGRESS) -> STAGE_DONE

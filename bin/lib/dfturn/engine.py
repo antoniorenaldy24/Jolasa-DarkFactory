@@ -165,6 +165,12 @@ def _read_head_file(repo: str, rel: str) -> str | None:
     return r.stdout if r.returncode == 0 else None
 
 
+def _head_file_exists(repo: str, rel: str) -> bool:
+    if not gitops.has_head(repo):
+        return False
+    return gitops.git(repo, "cat-file", "-e", f"HEAD:{rel}", check=False).returncode == 0
+
+
 def _read_head_tree_files(repo: str, prefix: str) -> dict[str, bytes]:
     if not gitops.has_head(repo):
         return {}
@@ -690,7 +696,7 @@ def _close_stage_done(
     craft_md = _read_head_file(repo, f"review/stage-{n}/craft-review.md")
     ui_preview_rel = (
         f"review/stage-{n}/ui-preview.png"
-        if _read_head_file(repo, f"review/stage-{n}/ui-preview.png") is not None
+        if _head_file_exists(repo, f"review/stage-{n}/ui-preview.png")
         or os.path.isfile(os.path.join(repo, f"review/stage-{n}/ui-preview.png"))
         else None
     )
