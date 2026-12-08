@@ -465,6 +465,7 @@ def _run_suite_pair(
             "-e", "DF_BASE_URL=http://sut:8080",
             _runner_image(),
             "/work/verification",
+            "--import-mode=importlib",
             f"--df-req-scope={','.join(scope)}",
             f"--df-req-changed={','.join(changed)}",
             "--df-req-report=/df-out/report.json",

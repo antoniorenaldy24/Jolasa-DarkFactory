@@ -668,3 +668,30 @@ def test_phase_b_candidate_readiness_failure_returns_reject_result_not_infra(tmp
             proxy_mode="pass", mutant_seed="seed", tests_dir=str(tmp_path), plugin_path=str(tmp_path / "p.py"),
             scope=["REQ-01"], changed=[], cpus="2", memory="2g", timeout_s=10,
         )
+
+
+def test_gate_runner_uses_importlib_mode_for_multistage_suites(tmp_path, monkeypatch):
+    import importlib.util
+    from types import SimpleNamespace
+
+    spec = importlib.util.spec_from_file_location("df_gate_core_test_imp", os.path.join(ROOT, "verification/lib/gate_core.py"))
+    gc = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(gc)
+
+    seen_cmds = []
+
+    def fake_run(cmd, **kwargs):
+        seen_cmds.append(list(cmd))
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr(gc.subprocess, "run", fake_run)
+    monkeypatch.setattr(gc, "_wait_proxy_ready", lambda *a, **kw: True)
+
+    gc._run_suite_pair(
+        run_id="r3", pair_tag="pb", cand_image="df-cand:abc", iface="http", health="/health",
+        proxy_mode="pass", mutant_seed="seed", tests_dir=str(tmp_path), plugin_path=str(tmp_path / "p.py"),
+        scope=["REQ-01", "REQ-06"], changed=[], cpus="2", memory="2g", timeout_s=10,
+    )
+    runner_cmds = [c for c in seen_cmds if "/work/verification" in c]
+    assert len(runner_cmds) == 1
+    assert "--import-mode=importlib" in runner_cmds[0]
