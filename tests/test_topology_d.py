@@ -4,6 +4,7 @@ import os
 import shutil
 import subprocess
 import sys
+import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "bin", "lib"))
@@ -507,3 +508,142 @@ HTTPServer(("0.0.0.0", 8080), H).serve_forever()
     ls_rev = gitops.git(repo, "ls-tree", "-r", "--name-only", "HEAD", "review/stage-1/").stdout
     assert "review/stage-1/ui-audit.json" in ls_rev
     assert "review/stage-1/ui-preview.png" in ls_rev
+
+
+def test_df_req_playwright_sync_fetch_with_time_sleep_and_external_block(tmp_path):
+    """Regression: external-only pg.route regex avoids sync-greenlet deadlock during time.sleep() polling
+    while still blocking and failing on external network requests."""
+    if shutil.which("docker") is None:
+        pytest.skip("docker not installed")
+    if subprocess.run(["docker", "image", "inspect", "df-runner:v1"], capture_output=True).returncode != 0:
+        pytest.skip("df-runner:v1 not built")
+
+    app_dir = tmp_path / "app"
+    tests_dir = tmp_path / "tests"
+    app_dir.mkdir()
+    tests_dir.mkdir()
+    (app_dir / "app.py").write_text(
+        '''import json
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+COUNT = {"n": 0}
+HTML = """<!doctype html><html><body>
+<h1>Sync Fetch Demo</h1>
+<button id="ping" type="button">Ping</button>
+<button id="ext" type="button">Ext</button>
+<script>
+document.getElementById("ping").addEventListener("click", () => {
+  fetch("/api/ping", { method: "POST", headers: {"Content-Type": "application/json"}, body: "{}" });
+});
+document.getElementById("ext").addEventListener("click", () => {
+  fetch("https://cdn.example.invalid/leak.js").catch(() => {});
+});
+</script></body></html>"""
+
+class H(BaseHTTPRequestHandler):
+    def log_message(self, *a): return
+    def do_GET(self):
+        if self.path == "/api/count":
+            b = json.dumps(COUNT).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(b)))
+            self.end_headers()
+            self.wfile.write(b)
+            return
+        b = HTML.encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(b)))
+        self.end_headers()
+        self.wfile.write(b)
+    def do_POST(self):
+        ln = int(self.headers.get("Content-Length", "0") or "0")
+        if ln:
+            self.rfile.read(ln)
+        COUNT["n"] += 1
+        b = json.dumps(COUNT).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(b)))
+        self.end_headers()
+        self.wfile.write(b)
+
+ThreadingHTTPServer(("0.0.0.0", 8080), H).serve_forever()
+''',
+        encoding="utf-8",
+    )
+    (tests_dir / "test_sync_route.py").write_text(
+        '''import time
+import pytest
+
+@pytest.mark.req("REQ-01")
+def test_same_origin_post_with_time_sleep(page, http, base_url):
+    page.goto(base_url + "/")
+    page.wait_for_load_state("networkidle")
+    page.evaluate("() => document.getElementById('ping').click()")
+    deadline = time.time() + 5.0
+    ok = False
+    while time.time() < deadline:
+        r = http.get(base_url + "/api/count")
+        if r.status_code == 200 and r.json().get("n", 0) >= 1:
+            ok = True
+            break
+        time.sleep(0.15)
+    assert ok, "same-origin POST stalled behind Playwright route interceptor during time.sleep()"
+
+@pytest.mark.req("REQ-01")
+def test_external_request_still_blocked(page, base_url):
+    page.goto(base_url + "/")
+    page.wait_for_load_state("networkidle")
+    page.evaluate("() => document.getElementById('ext').click()")
+    page.wait_for_timeout(300)
+''',
+        encoding="utf-8",
+    )
+
+    net = f"df-sync-route-{os.getpid()}"
+    cand = f"df-sync-cand-{os.getpid()}"
+    plugin = os.path.join(ROOT, "verification", "lib", "df_req.py")
+    subprocess.run(["docker", "network", "create", "--internal", net], check=True)
+    try:
+        subprocess.run(
+            [
+                "docker", "run", "-d", "--rm", "--name", cand,
+                "--network", net, "--network-alias", "sut",
+                "-v", f"{app_dir}:/app:ro",
+                "python:3.12-alpine", "python3", "/app/app.py",
+            ],
+            check=True,
+        )
+        time.sleep(1.5)
+        r_ok = subprocess.run(
+            [
+                "docker", "run", "--rm", "--network", net,
+                "-e", "DF_BASE_URL=http://sut:8080",
+                "-v", f"{plugin}:/df-plugins/df_req.py:ro",
+                "-v", f"{tests_dir}:/work/stage-1:ro",
+                "df-runner:v1", "-v", "/work/stage-1/test_sync_route.py",
+                "-k", "test_same_origin_post_with_time_sleep",
+            ],
+            capture_output=True, text=True, timeout=60,
+        )
+        assert r_ok.returncode == 0, r_ok.stdout + r_ok.stderr
+
+        r_ext = subprocess.run(
+            [
+                "docker", "run", "--rm", "--network", net,
+                "-e", "DF_BASE_URL=http://sut:8080",
+                "-v", f"{plugin}:/df-plugins/df_req.py:ro",
+                "-v", f"{tests_dir}:/work/stage-1:ro",
+                "df-runner:v1", "-v", "/work/stage-1/test_sync_route.py",
+                "-k", "test_external_request_still_blocked",
+            ],
+            capture_output=True, text=True, timeout=60,
+        )
+        assert r_ext.returncode != 0, "external request should have failed the test"
+        assert "EXTERNAL_REQUEST:" in (r_ext.stdout + r_ext.stderr)
+    finally:
+        subprocess.run(["docker", "rm", "-f", cand], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        subprocess.run(["docker", "network", "rm", net], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+

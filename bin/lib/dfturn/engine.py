@@ -934,6 +934,8 @@ def _build_task_block(repo: str, case: str, stage: int, st: dict | None, wo: str
             "  REQ-<xx> | NEW|CHANGED|BASELINE | <observable> | <black-box check> | \"<quote>\"\n"
             "WO grammar (<=3 REQs each, every NEW/CHANGED REQ in exactly one WO):\n"
             "  WO-<xx> | REQ-<xx>[, REQ-<yy>] | <goal> | <done-when>\n"
+            "Slicing note: prefer cohesive feature-level REQs (typically 6-12 REQs grouped into 2-4 WOs, <=3 REQs per WO) "
+            "so closely coupled storage/API/UI behaviors are verified together instead of over-fragmenting into 15+ micro-REQs.\n"
             "Dispatch:\n"
             f"{inline_body}"
         )
@@ -964,9 +966,11 @@ def _build_task_block(repo: str, case: str, stage: int, st: dict | None, wo: str
             "NEVER assert exact global collection counts (e.g., len(tasks) == 0, len(tasks) == 2, len(done_tasks) == N). "
             "Always assert membership/exclusion of the specific unique IDs/titles created inside that test "
             "(e.g., assert all(t['done'] is True for t in tasks) and {id1, id2}.issubset(ids) and id3 not in ids).\n"
-            "Playwright note: page.wait_for_load_state(...) returns None — never wrap it in assert.\n"
+            "Playwright note: page.wait_for_load_state(...) returns None — never wrap it in assert. "
+            "In Python Playwright 1.50, pass arg= as keyword and a JS arrow function '(a) => ...' to page.wait_for_function (never a string expression, which strict CSP blocks with EvalError); "
+            "prefer page.locator(...).wait_for() or page.wait_for_timeout(...) over time.sleep().\n"
             "Quality coverage note: include boundary/malformed inputs (e.g., whitespace-only strings, invalid IDs/params), "
-            "XSS escaping checks when HTML renders user strings, and Playwright UI verification when UI routes exist.\n"
+            "XSS escaping checks when HTML renders user strings, and Playwright UI verification asserting visible <body> text/headings & interactive flows when UI routes exist.\n"
             f"Exempt REQs (rewrite allowed): {', '.join(sorted(set((st.get('changed_reqs') or []) + (st.get('retest_reqs') or [])))) or 'none'}\n"
             f"{verdict_hint}"
             f"Target REQs ({len(rows)}):\n" + "\n".join(rows)
@@ -995,6 +999,7 @@ def _build_task_block(repo: str, case: str, stage: int, st: dict | None, wo: str
             f"Constraints:\n{constraints_text}",
             "Dockerfile note: if using a multi-stage Dockerfile with an `AS test` stage, place `AS test` BEFORE the final runtime stage (the final stage must run the service via CMD/ENTRYPOINT).",
             "Shell note: every bash command MUST start with `bin/run <label> -- <cmd>` (or `bin/run <label> -c '<shell>'` for cd/pipes). Never start background servers (`&`) or run `pkill -f`; verify via `bin/run pre -- bin/preflight`.",
+            "Offline & static-scan note: vendor third-party deps via `bin/run vf -- bin/vendor-fetch stage-<n>` before offline `--network none` builds; never embed external CDN/network URLs in HTML/CSS/JS/code (RFC 2606 example domains only if needed; localhost/127.0.0.1/0.0.0.0 allowed).",
             "Craft & UX standards: (1) If serving HTML UI, deliver a polished, responsive, INTERACTIVE self-contained UI (working create/update/delete/filter controls wired to the API via inline JS, clean CSS hierarchy, empty/error states, accessible labels, zero external CDNs) while keeping SSR content intact. (2) Defensive HTTP: reject whitespace-only required strings (400), cap request body size (<=2MB -> 413), return JSON 400/404/405 with charset=utf-8, send X-Content-Type-Options: nosniff + CSP, escape HTML, set socket timeouts + SIGTERM shutdown, and keep modules clean (>250 LOC split cleanly).",
             f"Keep green REQs: {', '.join(keep_ids) or 'none'}",
             f"Allowlisted base images:\n{base_imgs}",

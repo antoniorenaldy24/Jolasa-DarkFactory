@@ -160,18 +160,31 @@ def page(request, _df_browser, base_url):
     context = _df_browser.new_context(extra_http_headers={"X-DF-Test-Id": test_id})
     pg = context.new_page()
 
+    # Intercept ONLY non-allowed URLs in the Playwright server process so same-origin
+    # http(s)/ws(s) requests to allowed_host never stall waiting on Python's sync
+    # greenlet when a test polls the backend with time.sleep().
+    external_rx = re.compile(
+        r"^(?!(?:data|blob|about):|(?:https?|wss?)://"
+        + re.escape(allowed_host)
+        + r"(?:[:/?#]|$))",
+        re.IGNORECASE,
+    )
+
     def _route_handler(route):
         url = route.request.url
+        external_hits.append(url)
+        route.abort("blockedbyclient")
+
+    def _on_request(req):
+        url = req.url
         parsed = urllib.parse.urlparse(url)
         scheme = (parsed.scheme or "").lower()
         if scheme in ("data", "blob", "about"):
-            route.continue_()
             return
         if scheme in ("http", "https", "ws", "wss") and (parsed.hostname or "").lower() == allowed_host.lower():
-            route.continue_()
             return
-        external_hits.append(url)
-        route.abort("blockedbyclient")
+        if url not in external_hits:
+            external_hits.append(url)
 
     def _on_console(msg):
         if msg.type == "error":
@@ -184,7 +197,8 @@ def page(request, _df_browser, base_url):
     def _on_pageerror(err):
         page_errs.append(str(err))
 
-    pg.route("**/*", _route_handler)
+    pg.route(external_rx, _route_handler)
+    pg.on("request", _on_request)
     pg.on("console", _on_console)
     pg.on("pageerror", _on_pageerror)
 
