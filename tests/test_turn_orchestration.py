@@ -695,3 +695,36 @@ def test_gate_runner_uses_importlib_mode_for_multistage_suites(tmp_path, monkeyp
     runner_cmds = [c for c in seen_cmds if "/work/verification" in c]
     assert len(runner_cmds) == 1
     assert "--import-mode=importlib" in runner_cmds[0]
+
+
+def test_ast_check_rejects_empty_http_collection_assertion():
+    from dfturn import engine
+
+    bad = {"verification/stage-2/test_api.py": 'def test_x(http):\n    data = http.get("/tasks").json()\n    assert len(data["tasks"]) == 0\n'}
+    errs = engine._check_verifier_test_ast(bad, interface="http")
+    assert any("empty global HTTP collection" in e for e in errs)
+    # CLI interface or filtered local variable is allowed
+    assert engine._check_verifier_test_ast(bad, interface="cli") == []
+    good = {"verification/stage-2/test_api.py": 'def test_x(http):\n    mine = [t for t in [] if t]\n    assert len(mine) == 0\n'}
+    assert engine._check_verifier_test_ast(good, interface="http") == []
+
+
+def test_write_tests_retest_includes_verdict_context(monkeypatch):
+    from dfturn import engine
+
+    monkeypatch.setattr(
+        engine,
+        "_read_head_file",
+        lambda repo, rel: (
+            'INTERFACE: http\nHEALTH: /health\nREQ-07 | NEW | filter | curl | "filter"\n'
+            if rel.endswith("ledger.md")
+            else "## DEFECTS\n1. REQ-07: AssertionError: assert 3 == 2\n"
+            if rel == "review/VERDICT.md"
+            else None
+        ),
+    )
+    st = {"interface": "http", "health": "/health", "changed_reqs": [], "retest_reqs": ["REQ-07"]}
+    task, _ = engine._build_task_block("/tmp/fake", "WRITE_TESTS", 2, st, "TESTS.r1", 1, {})
+    assert "Retest context" in task
+    assert "AssertionError: assert 3 == 2" in task
+    assert "NEVER assert exact global collection counts" in task

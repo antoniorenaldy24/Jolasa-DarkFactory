@@ -745,12 +745,25 @@ def _build_task_block(repo: str, case: str, stage: int, st: dict | None, wo: str
         if not listed:
             listed = [rid for rid in (parsed_ledger["req_order"] if parsed_ledger else []) if reqs_map[rid]["status"] in ("NEW", "CHANGED")]
         rows = [reqs_map[r]["raw"] for r in listed if r in reqs_map]
+        verdict_hint = ""
+        if wo.startswith("TESTS.r"):
+            v_raw = (_read_head_file(repo, "review/VERDICT.md") or "").strip()
+            if v_raw:
+                verdict_hint = (
+                    "Retest context (latest review/VERDICT.md — fix the failing/flaky test assertions for Exempt REQs; "
+                    "do NOT leave broken exact-count shared-container assertions intact):\n"
+                    f"{v_raw[:1500]}\n"
+                )
         task = (
             f"Test dir: verification/stage-{stage}/ (files test_*.py, each test needs @pytest.mark.req('REQ-xx'))\n"
             f"Fixtures: base_url, http, page, run_cli\n"
-            "Shared container note: all pytest tests run against one live container per gate run — do NOT assert empty global state (e.g., len(items) == 0) if other tests create state; assert per-request / unique created resources.\n"
+            "Shared container note: ALL pytest tests (including prior stage BASELINE tests) share ONE live container with persistent state. "
+            "NEVER assert exact global collection counts (e.g., len(tasks) == 0, len(tasks) == 2, len(done_tasks) == N). "
+            "Always assert membership/exclusion of the specific unique IDs/titles created inside that test "
+            "(e.g., assert all(t['done'] is True for t in tasks) and {id1, id2}.issubset(ids) and id3 not in ids).\n"
             "Playwright note: page.wait_for_load_state(...) returns None — never wrap it in assert.\n"
             f"Exempt REQs (rewrite allowed): {', '.join(sorted(set((st.get('changed_reqs') or []) + (st.get('retest_reqs') or [])))) or 'none'}\n"
+            f"{verdict_hint}"
             f"Target REQs ({len(rows)}):\n" + "\n".join(rows)
         )
         return task, "bin/run commit -- bin/turn commit"
@@ -1174,7 +1187,17 @@ PLAYWRIGHT_VOID_METHODS = frozenset({
 })
 
 
-def _check_verifier_test_ast(wt_py: dict[str, str]) -> list[str]:
+def _is_len_subscript(expr: ast.AST) -> bool:
+    return (
+        isinstance(expr, ast.Call)
+        and isinstance(expr.func, ast.Name)
+        and expr.func.id == "len"
+        and len(expr.args) == 1
+        and isinstance(expr.args[0], ast.Subscript)
+    )
+
+
+def _check_verifier_test_ast(wt_py: dict[str, str], interface: str = "") -> list[str]:
     errs: list[str] = []
     for rel in sorted(wt_py):
         src = wt_py[rel]
@@ -1189,6 +1212,22 @@ def _check_verifier_test_ast(wt_py: dict[str, str]) -> list[str]:
                 if isinstance(func, ast.Attribute) and func.attr in PLAYWRIGHT_VOID_METHODS:
                     errs.append(
                         f"{rel}:{node.lineno}: do not wrap {func.attr}() in assert (returns None and always fails)"
+                    )
+            if (
+                interface == "http"
+                and isinstance(node, ast.Assert)
+                and isinstance(node.test, ast.Compare)
+                and len(node.test.ops) == 1
+                and isinstance(node.test.ops[0], ast.Eq)
+                and len(node.test.comparators) == 1
+            ):
+                left, right = node.test.left, node.test.comparators[0]
+                if (
+                    (_is_len_subscript(left) and isinstance(right, ast.Constant) and right.value == 0)
+                    or (_is_len_subscript(right) and isinstance(left, ast.Constant) and left.value == 0)
+                ):
+                    errs.append(
+                        f"{rel}:{node.lineno}: do not assert empty global HTTP collection (len(...[...]) == 0) on a shared container; assert membership/exclusion of test-created IDs"
                     )
     return errs
 
@@ -1334,7 +1373,7 @@ def cmd_commit(argv: list[str]) -> tuple[str, int]:
             listed = list(dict.fromkeys((st.get("changed_reqs") or []) + (st.get("retest_reqs") or []))) if wo.startswith("TESTS.r") else []
             if not listed:
                 listed = [rid for rid in parsed_ledger["req_order"] if parsed_ledger["reqs"][rid]["status"] in ("NEW", "CHANGED")]
-            ast_errs = _check_verifier_test_ast(wt_py)
+            ast_errs = _check_verifier_test_ast(wt_py, interface=str(st.get("interface") or ""))
             if ast_errs:
                 raise RefusedError("; ".join(ast_errs))
 
