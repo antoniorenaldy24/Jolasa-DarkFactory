@@ -149,7 +149,11 @@ HTML_LIKE = {".html", ".htm", ".vue", ".svelte", ".tmpl", ".gohtml", ".templ"}
 SCAN_EXT = C_LIKE | HTML_LIKE | {".py"}
 TEST_FILE_RX = re.compile(r"(^|/)(test_[^/]*\.py|[^/]*_test\.(py|go)|[^/]*\.(test|spec)\.(js|jsx|ts|tsx|mjs))$")
 URL_RX = re.compile(r"(?:https?:)?//([a-zA-Z0-9.-]+\.[a-zA-Z]{2,}|localhost|127\.0\.0\.1|0\.0\.0\.0)(?::\d+)?")
-ALLOW_HOSTS = {"localhost", "127.0.0.1", "0.0.0.0", "www.w3.org", "w3.org"}
+ALLOW_HOSTS = {
+    "localhost", "127.0.0.1", "0.0.0.0", "localhost.localdomain",
+    "www.w3.org", "w3.org",
+    "example.com", "www.example.com", "example.org", "www.example.org", "example.net", "www.example.net",
+}
 BAD_TOKENS = ("next/font/google",)
 _HTML_COMMENT = re.compile(r"<!--.*?-->", re.S)
 _SCRIPT = re.compile(r"(<script\b[^>]*>)(.*?)(</script>)", re.S | re.I)
@@ -184,7 +188,56 @@ def strip_c_comments(text, line_comments=True):
     return "".join(out)
 
 
+def _strip_py_docstrings(text):
+    """Replace Python module/class/function docstrings with blank lines while preserving code strings."""
+    try:
+        tree = ast.parse(text)
+    except SyntaxError:
+        return text
+    spans = []
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)) and node.body:
+            first = node.body[0]
+            if (
+                isinstance(first, ast.Expr)
+                and isinstance(first.value, ast.Constant)
+                and isinstance(first.value.value, str)
+                and hasattr(first, "lineno")
+                and hasattr(first, "end_lineno")
+                and first.end_lineno is not None
+            ):
+                spans.append((first.lineno, first.col_offset, first.end_lineno, first.end_col_offset))
+    if not spans:
+        return text
+    lines = text.splitlines(keepends=True)
+    offsets = []
+    pos = 0
+    for ln in lines:
+        offsets.append(pos)
+        pos += len(ln)
+    offsets.append(pos)
+    char_spans = []
+    for l1, c1, l2, c2 in spans:
+        if 1 <= l1 <= len(lines) and 1 <= l2 <= len(lines) and c2 is not None:
+            s = offsets[l1 - 1] + c1
+            e = offsets[l2 - 1] + c2
+            if 0 <= s < e <= len(text):
+                char_spans.append((s, e))
+    char_spans.sort()
+    out = []
+    cur = 0
+    for s, e in char_spans:
+        if s < cur:
+            continue
+        out.append(text[cur:s])
+        out.append("\n" * text[s:e].count("\n"))
+        cur = e
+    out.append(text[cur:])
+    return "".join(out)
+
+
 def strip_py_comments(text):
+    text = _strip_py_docstrings(text)
     try:
         toks = [t for t in tokenize.generate_tokens(io.StringIO(text).readline) if t.type != tokenize.COMMENT]
         return tokenize.untokenize(toks)

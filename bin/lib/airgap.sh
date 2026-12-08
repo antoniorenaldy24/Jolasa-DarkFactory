@@ -67,6 +67,17 @@ df_offline_build() {
   docker build --no-cache --network none --pull=false "${extra[@]}" -t "$tag" "$ctx"
 }
 
+df_offline_build_cached() {
+  local ctx="$1"
+  local tag="$2"
+  local target="${3:-}"
+  local extra=()
+  if [ -n "$target" ]; then
+    extra+=(--target "$target")
+  fi
+  docker build --network none --pull=false "${extra[@]}" -t "$tag" "$ctx"
+}
+
 df_resolve_user_args() {
   local image="$1"
   local u
@@ -202,8 +213,9 @@ if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
     allowlist) df_check_dockerfile_allowlist "$@" ;;
     has-target) df_dockerfile_has_target "$@" ;;
     build) df_offline_build "$@" ;;
+    build-cached) df_offline_build_cached "$@" ;;
     phase-a) df_phase_a_probe "$@" ;;
     sweep) df_sweep_run "$@" ;;
-    *) echo "usage: airgap.sh <allowlist|has-target|build|phase-a|sweep> ..." >&2; exit 2 ;;
+    *) echo "usage: airgap.sh <allowlist|has-target|build|build-cached|phase-a|sweep> ..." >&2; exit 2 ;;
   esac
 fi

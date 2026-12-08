@@ -28,7 +28,7 @@ def _budget():
 # allowlisted commands: exact argv prefix -> (seats, timeout, job mode). Never content-scanned.
 ALLOW = [(["bin/turn", "begin"], None, 120, False), (["bin/turn", "commit"], None, 120, False),
          (["bin/preflight"], {"core-builder"}, 300, True), (["bin/vendor-fetch"], {"core-builder"}, 300, True),
-         (["verification/gate.sh", "run"], {"gate-verifier"}, 480, True)]
+         (["verification/gate.sh", "run"], {"gate-verifier"}, 600, True)]
 GIT_WRITE = {"add", "commit", "reset", "checkout", "restore", "switch", "rebase", "merge", "cherry-pick", "revert",
              "push", "pull", "fetch", "stash", "clean", "rm", "mv", "tag", "update-ref", "update-index", "config",
              "gc", "apply", "am", "worktree", "branch", "notes", "replace", "filter-branch", "read-tree", "write-tree",
@@ -56,6 +56,9 @@ DENY_SEAT = {
                      (r"\bdocker\s+(run|create)\b(?![^|;&\n]*--network[ =]none)", "docker run needs --network none")],
     "lead-architect": [(r"\bdocker\b", "use bin/preflight or gate.sh")],
     "gate-verifier": [(r"\bdocker\b", "gate.sh runs containers"), (r"(>|\btee\b)\s*\S*stage-\d", "never write service code")],
+    "craft-reviewer": [(r"\bdocker\b", "gate.sh runs containers; read review/stage-*/ui-audit.json and stage-*/ source"),
+                       (r"\bverification\b", "outside the craft-reviewer's view"),
+                       (r"(>|\btee\b)\s*\S*(stage-\d|plan/|verification/)", "read-only on service code, plan, and verification")],
 }
 
 

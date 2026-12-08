@@ -179,7 +179,11 @@ def main() -> int:
         if not img:
             print("VENDOR_FETCH_FAIL: requirements.txt present but no allowlisted python image in Dockerfile", file=sys.stderr)
             return 1
-        rc = _run_in_image(img, stage_dir, "mkdir -p /work/vendor/wheels && pip download --only-binary=:all: -d /work/vendor/wheels -r /work/requirements.txt")
+        rc = _run_in_image(
+            img,
+            stage_dir,
+            "mkdir -p /work/vendor/wheels && (pip download --only-binary=:all: -d /work/vendor/wheels -r /work/requirements.txt || pip download -d /work/vendor/wheels -r /work/requirements.txt)",
+        )
         if rc != 0:
             return rc
         did_any = True
@@ -201,7 +205,7 @@ def main() -> int:
                 rc = _run_in_image(
                     img,
                     stage_dir,
-                    "mkdir -p /work/vendor/wheels && pip download --only-binary=:all: -d /work/vendor/wheels -r /work/vendor/.df-pyproject-reqs.txt",
+                    "mkdir -p /work/vendor/wheels && (pip download --only-binary=:all: -d /work/vendor/wheels -r /work/vendor/.df-pyproject-reqs.txt || pip download -d /work/vendor/wheels -r /work/vendor/.df-pyproject-reqs.txt)",
                 )
             finally:
                 try:

@@ -136,6 +136,7 @@ def check_pre_commit():
             f"plan/stage-{n}/report.md", "plan/frozen"] if turn else []),
         "core-builder": [f"stage-{n}/"],
         "gate-verifier": [f"verification/stage-{n}/", "review/VERDICT.md"] + ([f"review/stage-{n}/"] if turn else []),
+        "craft-reviewer": [f"review/stage-{n}/craft-review.md"],
     }[author]
     for st, p in changes:
         if any(p.startswith(f) for f in frozen):
@@ -166,6 +167,10 @@ def check_pre_commit():
         old, new = _git("show", "HEAD:plan/frozen"), _git("show", ":plan/frozen")
         if not new.startswith(old):
             errs.append("plan/frozen is append-only")
+    if author == "craft-reviewer":
+        for st, p in changes:
+            if st == "D" and p.startswith("review/"):
+                errs.append(f"{p}: review history is never deleted")
     if author == "gate-verifier":
         for st, p in changes:
             if st == "D" and p.startswith("review/"):

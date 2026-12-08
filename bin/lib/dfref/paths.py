@@ -1,7 +1,7 @@
 """Shared constants of the V1.2 contract (§1, §8)."""
 import os, re
 
-SEATS = ("lead-architect", "core-builder", "gate-verifier")
+SEATS = ("lead-architect", "core-builder", "gate-verifier", "craft-reviewer")
 BOTS = ("factory-bot", "operator")
 INFRA_PREFIXES = ("bin/", ".githooks/", "mandates/", "verification/gate.sh", "verification/lib/", "FACTORY.md")
 CRED_RX = re.compile(r"(^|/)(agent_config\.yaml|\.env[^/]*|[^/]*\.key|[^/]*\.pem|id_[^/]*)$")

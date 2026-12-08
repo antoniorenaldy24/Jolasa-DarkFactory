@@ -71,6 +71,76 @@ def _config() -> dict:
     return read_json(path, {}) or {}
 
 
+def _craft_review_enabled() -> bool:
+    env_v = os.environ.get("DF_CRAFT_REVIEW", "").strip().lower()
+    if env_v in ("1", "true", "yes", "on"):
+        return True
+    if env_v in ("0", "false", "no", "off"):
+        return False
+    return bool(_config().get("craft_review_enabled", False))
+
+
+def _format_receipt_evidence(rc: dict | None) -> list[str]:
+    if not rc:
+        return []
+    m = rc.get("metrics") or {}
+    total = int(m.get("tests_total") or 0)
+    failed = int(m.get("tests_failed") or 0)
+    passed = max(0, total - failed)
+    mut = m.get("mutants") or {}
+    mut_s = ", ".join(f"{k}={v}" for k, v in sorted(mut.items())) if mut else "n/a"
+    durs = m.get("durations_s") or {}
+    build_s = durs.get("docker_build")
+    boot_s = durs.get("airgap_boot")
+    suite_s = durs.get("isolated_suite")
+    timing_parts = []
+    if build_s is not None:
+        timing_parts.append(f"build={build_s:.1f}s")
+    if boot_s is not None:
+        timing_parts.append(f"airgap={boot_s:.1f}s")
+    if suite_s is not None:
+        timing_parts.append(f"suite={suite_s:.1f}s")
+    timing_s = " ".join(timing_parts) or "n/a"
+    lines = [
+        f"Gate metrics: {passed}/{total} tests passed | reqs_seen={m.get('requests_seen', 0)} | mutants: {mut_s} | {timing_s}",
+    ]
+    ui = m.get("ui_audit")
+    if isinstance(ui, dict) and ui.get("is_html"):
+        lines.append(
+            f"UI audit: controls={ui.get('interactive_controls', 0)} mobile_overflow={ui.get('mobile_overflow_px', 0)}px "
+            f"console_err={ui.get('console_errors', 0)} ext_req={ui.get('external_requests', 0)} "
+            f"csp={'ok' if ui.get('has_csp') else 'missing'} nosniff={'ok' if ui.get('has_nosniff') else 'missing'}"
+        )
+    return lines
+
+
+def _extract_markdown_highlights(text: str, max_items: int = 4, max_len: int = 160) -> list[str]:
+    out: list[str] = []
+    for raw in (text or "").replace("\r\n", "\n").splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#") or line.startswith("---"):
+            continue
+        if re.match(r"^(?:VERDICT:|[-*]|\d+[.)])\s*", line):
+            out.append(line[:max_len])
+        if len(out) >= max_items:
+            break
+    return out
+
+
+def _worktree_stage_summary(repo: str, stage: int) -> str:
+    prefix = f"stage-{stage}/"
+    r = gitops.git(repo, "status", "--porcelain", "-uall", "--", prefix, check=False)
+    changed = [l[3:].strip().strip('"') for l in r.stdout.splitlines() if l.strip()]
+    if not changed:
+        return f"stage-{stage}/ unchanged"
+    short = [p[len(prefix):] if p.startswith(prefix) else p for p in changed if "/vendor/" not in f"/{p}"]
+    if not short:
+        return f"stage-{stage}/ ({len(changed)} vendored files)"
+    preview = ", ".join(short[:6])
+    more = f" (+{len(short) - 6} more)" if len(short) > 6 else ""
+    return f"Files changed ({len(short)}): {preview}{more}"
+
+
 def _manifest_path() -> str:
     return os.environ.get("DF_MANIFEST", "/opt/darkfactory/manifest.sha256")
 
@@ -202,8 +272,8 @@ def _format_send(to: str, msg: str) -> str:
 
 
 def _format_work(case: str, stage: int, wo: str, attempt: int, task: str, next_cmd: str) -> str:
-    if len(task) > 3000:
-        task = task[:2960] + "\n...[truncated; inspect file path]"
+    if len(task) > 3500:
+        task = task[:3460] + "\n...[truncated; inspect file path]"
     text = (
         f"OUTCOME: WORK\n"
         f"CASE: {case}\n"
@@ -262,6 +332,8 @@ def _reset_seat_work(repo: str, seat: str, stage: int) -> None:
             gitops.restore_dir(repo, f"verification/stage-{stage}", "HEAD")
         else:
             gitops.restore_dir(repo, f"verification/stage-{stage}", None)
+    elif seat == "craft-reviewer":
+        _stash_and_reset_file(repo, f"review/stage-{stage}/craft-review.md")
 
 
 def _find_last_verify_builder_commit(events: list[dict], st: dict, stage: int, wo: str) -> str | None:
@@ -425,6 +497,15 @@ def _auto_protocol_reissue(
         )
     st["interventions"] = st.get("interventions", 0) + 1
     state_rel = f"plan/stage-{n}/state.json"
+    if cur == "CRAFT":
+        st["craft_review"] = "SKIPPED"
+        return _close_stage_done(
+            repo,
+            st,
+            in_key,
+            in_tag,
+            extra_summary=[f"{summary_prefix}: auto-closed after CRAFT protocol recovery"],
+        )
     if cur.startswith("TESTS"):
         t_rev = next_tests_revision(cur, events)
         new_wo = f"TESTS.r{t_rev}"
@@ -587,6 +668,66 @@ def _verify_accepted_receipt(repo: str, st: dict, events: list[dict], hdr: dict)
     return True, "ok", builder_sha, rc
 
 
+def _close_stage_done(
+    repo: str,
+    st_new: dict,
+    in_key: str,
+    in_tag: str,
+    extra_summary: list[str] | None = None,
+) -> tuple[str, str, str]:
+    n = st_new["stage"]
+    builder_sha = st_new.get("last_accepted_sha") or ""
+    st_new["status"] = "DONE"
+    st_new["current"] = "DONE"
+    frozen_old = _read_head_file(repo, "plan/frozen") or ""
+    if frozen_old and not frozen_old.endswith("\n"):
+        frozen_old += "\n"
+    entry = f"stage-{n}/\n"
+    frozen_new = frozen_old if entry in frozen_old.splitlines(True) else (frozen_old + entry)
+    state_rel = f"plan/stage-{n}/state.json"
+    report_rel = f"plan/stage-{n}/report.md"
+    receipts = _stage_receipts_from_head(repo, n)
+    craft_md = _read_head_file(repo, f"review/stage-{n}/craft-review.md")
+    ui_preview_rel = (
+        f"review/stage-{n}/ui-preview.png"
+        if _read_head_file(repo, f"review/stage-{n}/ui-preview.png") is not None
+        or os.path.isfile(os.path.join(repo, f"review/stage-{n}/ui-preview.png"))
+        else None
+    )
+    _write_repo_file(repo, state_rel, json.dumps(st_new, indent=2) + "\n")
+    _write_repo_file(
+        repo,
+        report_rel,
+        render_stage_report(st_new, receipts, craft_summary=craft_md, ui_preview_rel=ui_preview_rel),
+    )
+    _write_repo_file(repo, "plan/frozen", frozen_new)
+    to = route_for("STAGE_DONE", st_new.get("dispatch_author"))
+    summary = [
+        f"Stage {n} complete; frozen stage-{n}/; last accepted {builder_sha[:7]}; craft_review={st_new.get('craft_review', 'SKIPPED')}",
+        f"Interventions: {st_new.get('interventions', 0)}/{st_new.get('icap', 5)} | WOs accepted: {sum(1 for w in st_new['wo'].values() if w.get('status') == 'ACCEPTED')}/{len(st_new['wo_order'])}",
+    ]
+    if receipts:
+        summary.extend(_format_receipt_evidence(receipts[-1]))
+    if ui_preview_rel:
+        summary.append(f"UI preview: {ui_preview_rel}")
+    if extra_summary:
+        summary.extend(extra_summary)
+    return _commit_event(
+        repo=repo,
+        seat="lead-architect",
+        in_key=in_key,
+        in_tag=in_tag,
+        out_stage=n,
+        out_wo="DONE",
+        out_attempt=1,
+        out_action="STAGE_DONE",
+        out_reason="NONE",
+        to=to,
+        paths=[state_rel, report_rel, "plan/frozen"],
+        summary_lines=summary,
+    )
+
+
 def _handle_auto_lead(repo: str, st: dict, events: list[dict], hdr: dict) -> tuple[str, str, str] | None:
     n = st["stage"]
     action = hdr["action"]
@@ -615,7 +756,10 @@ def _handle_auto_lead(repo: str, st: dict, events: list[dict], hdr: dict) -> tup
             out_reason="NONE",
             to=route_for("BUILD"),
             paths=[state_rel],
-            summary_lines=[f"Tests ready; starting {next_wo} ({', '.join(st_new['wo'][next_wo]['reqs'])})"],
+            summary_lines=[
+                f"Tests ready; dispatching {next_wo} ({', '.join(st_new['wo'][next_wo]['reqs'])})",
+                f"Stage {n} queue: {' -> '.join(st_new['wo_order'])}",
+            ],
         )
 
     if action == "ACCEPTED":
@@ -645,7 +789,10 @@ def _handle_auto_lead(repo: str, st: dict, events: list[dict], hdr: dict) -> tup
                 out_reason="NONE",
                 to=route_for("BUILD"),
                 paths=[state_rel],
-                summary_lines=[f"{cur} accepted ({builder_sha[:7]}); starting {next_wo}"],
+                summary_lines=[
+                    f"{cur} accepted ({builder_sha[:7]}); dispatching {next_wo} ({', '.join(st_new['wo'][next_wo]['reqs'])})",
+                    *_format_receipt_evidence(rc),
+                ],
             )
         if any(info["status"] not in ("ACCEPTED", "SUPERSEDED") for info in st_new["wo"].values()):
             return _auto_block_stage(repo, st_new, in_key, in_tag, "INFRA", ["Stage close invariant failed: unfinished WO"])
@@ -662,32 +809,87 @@ def _handle_auto_lead(repo: str, st: dict, events: list[dict], hdr: dict) -> tup
                 if not org_ok:
                     return _auto_block_stage(repo, st_new, in_key, in_tag, "INFRA", ["Final receipt failed ORGANIZER_CHECK"])
 
-        st_new["status"] = "DONE"
-        st_new["current"] = "DONE"
-        frozen_old = _read_head_file(repo, "plan/frozen") or ""
-        if frozen_old and not frozen_old.endswith("\n"):
-            frozen_old += "\n"
-        entry = f"stage-{n}/\n"
-        frozen_new = frozen_old if entry in frozen_old.splitlines(True) else (frozen_old + entry)
-        report_rel = f"plan/stage-{n}/report.md"
-        receipts = _stage_receipts_from_head(repo, n)
+        if _craft_review_enabled() and st_new.get("craft_review", "PENDING") == "PENDING":
+            st_new["craft_review"] = "IN_REVIEW"
+            st_new["current"] = "CRAFT"
+            _write_repo_file(repo, state_rel, json.dumps(st_new, indent=2) + "\n")
+            return _commit_event(
+                repo=repo,
+                seat="lead-architect",
+                in_key=in_key,
+                in_tag=in_tag,
+                out_stage=n,
+                out_wo="CRAFT",
+                out_attempt=1,
+                out_action="CRAFT_REVIEW",
+                out_reason="NONE",
+                to=route_for("CRAFT_REVIEW"),
+                paths=[state_rel],
+                summary_lines=[
+                    f"All functional WOs accepted ({builder_sha[:7]}); requesting independent craft & UX review",
+                    *_format_receipt_evidence(rc),
+                    f"Inspect stage-{n}/, plan/stage-{n}/ledger.md, and review/stage-{n}/ui-audit.json",
+                ],
+            )
+
+        if st_new.get("craft_review") == "POLISH_IN_PROGRESS":
+            st_new["craft_review"] = "APPROVED"
+        elif st_new.get("craft_review", "PENDING") == "PENDING":
+            st_new["craft_review"] = "SKIPPED"
+        return _close_stage_done(repo, st_new, in_key, in_tag)
+
+    if action == "CRAFT_APPROVED":
+        st_new = json.loads(json.dumps(st))
+        st_new["craft_review"] = "SKIPPED" if reason == "NO_PROGRESS" else "APPROVED"
+        craft_md = _read_head_file(repo, f"review/stage-{n}/craft-review.md") or ""
+        highlights = _extract_markdown_highlights(craft_md, max_items=2)
+        return _close_stage_done(repo, st_new, in_key, in_tag, extra_summary=highlights)
+
+    if action == "CRAFT_POLISH":
+        st_new = json.loads(json.dumps(st))
+        if "WO-POLISH" in st_new.get("wo", {}) or st_new.get("craft_review") != "IN_REVIEW":
+            st_new["craft_review"] = "APPROVED"
+            return _close_stage_done(repo, st_new, in_key, in_tag, extra_summary=["Polish cap (1 cycle) already used; closing stage"])
+        ledger_raw = _read_head_file(repo, f"plan/stage-{n}/ledger.md") or ""
+        parsed_ledger, _ = parse_ledger(ledger_raw)
+        polish_reqs = []
+        if parsed_ledger:
+            polish_reqs = [
+                rid for rid in parsed_ledger["req_order"]
+                if parsed_ledger["reqs"][rid]["status"] in ("NEW", "CHANGED")
+            ] or list(parsed_ledger["req_order"])
+        if not polish_reqs:
+            polish_reqs = list(st_new.get("baseline_reqs") or [])
+        st_new["wo"]["WO-POLISH"] = {
+            "reqs": polish_reqs,
+            "status": "IN_PROGRESS",
+            "restore": "keep",
+            "accepted_sha": None,
+            "parent": None,
+        }
+        st_new["wo_order"].append("WO-POLISH")
+        st_new["current"] = "WO-POLISH"
+        st_new["craft_review"] = "POLISH_IN_PROGRESS"
+        state_rel = f"plan/stage-{n}/state.json"
         _write_repo_file(repo, state_rel, json.dumps(st_new, indent=2) + "\n")
-        _write_repo_file(repo, report_rel, render_stage_report(st_new, receipts))
-        _write_repo_file(repo, "plan/frozen", frozen_new)
-        to = route_for("STAGE_DONE", st_new.get("dispatch_author"))
+        craft_md = _read_head_file(repo, f"review/stage-{n}/craft-review.md") or ""
+        highlights = _extract_markdown_highlights(craft_md, max_items=4)
         return _commit_event(
             repo=repo,
             seat="lead-architect",
             in_key=in_key,
             in_tag=in_tag,
             out_stage=n,
-            out_wo="DONE",
+            out_wo="WO-POLISH",
             out_attempt=1,
-            out_action="STAGE_DONE",
+            out_action="BUILD",
             out_reason="NONE",
-            to=to,
-            paths=[state_rel, report_rel, "plan/frozen"],
-            summary_lines=[f"Stage {n} complete; frozen stage-{n}/; last accepted {builder_sha[:7]}"],
+            to=route_for("BUILD"),
+            paths=[state_rel],
+            summary_lines=[
+                f"Craft review requested bounded 1-cycle polish (WO-POLISH); see review/stage-{n}/craft-review.md",
+                *highlights,
+            ],
         )
 
     if action in ("ESCALATE", "BLOCKED"):
@@ -715,7 +917,7 @@ def _build_task_block(repo: str, case: str, stage: int, st: dict | None, wo: str
         if len(raw_body) > DISPATCH_INLINE_MAX:
             inline_body = (
                 raw_body[:DISPATCH_INLINE_MAX].rstrip()
-                + "\n...[truncated; refer to the incoming BAND dispatch message for the complete text]..."
+                + "\n...[truncated; read the full incoming BAND dispatch message above so no requirement is dropped]..."
             )
         else:
             inline_body = raw_body
@@ -728,6 +930,7 @@ def _build_task_block(repo: str, case: str, stage: int, st: dict | None, wo: str
             "  HEALTH: <path>|tcp|<cli args>|unspecified\n"
             "  CONSTRAINT: <stack/runtime/port/Dockerfile constraint from dispatch> (one line per constraint)\n"
             "  ORGANIZER_CHECK: <command> (OMIT unless the exact command appears verbatim in Dispatch)\n"
+            "  ASSUMPTION-<xx>: <pin ambiguous API error keys, filter/pagination params, persistence, or semantic UI controls>\n"
             "  REQ-<xx> | NEW|CHANGED|BASELINE | <observable> | <black-box check> | \"<quote>\"\n"
             "WO grammar (<=3 REQs each, every NEW/CHANGED REQ in exactly one WO):\n"
             "  WO-<xx> | REQ-<xx>[, REQ-<yy>] | <goal> | <done-when>\n"
@@ -762,6 +965,8 @@ def _build_task_block(repo: str, case: str, stage: int, st: dict | None, wo: str
             "Always assert membership/exclusion of the specific unique IDs/titles created inside that test "
             "(e.g., assert all(t['done'] is True for t in tasks) and {id1, id2}.issubset(ids) and id3 not in ids).\n"
             "Playwright note: page.wait_for_load_state(...) returns None — never wrap it in assert.\n"
+            "Quality coverage note: include boundary/malformed inputs (e.g., whitespace-only strings, invalid IDs/params), "
+            "XSS escaping checks when HTML renders user strings, and Playwright UI verification when UI routes exist.\n"
             f"Exempt REQs (rewrite allowed): {', '.join(sorted(set((st.get('changed_reqs') or []) + (st.get('retest_reqs') or [])))) or 'none'}\n"
             f"{verdict_hint}"
             f"Target REQs ({len(rows)}):\n" + "\n".join(rows)
@@ -790,10 +995,18 @@ def _build_task_block(repo: str, case: str, stage: int, st: dict | None, wo: str
             f"Constraints:\n{constraints_text}",
             "Dockerfile note: if using a multi-stage Dockerfile with an `AS test` stage, place `AS test` BEFORE the final runtime stage (the final stage must run the service via CMD/ENTRYPOINT).",
             "Shell note: every bash command MUST start with `bin/run <label> -- <cmd>` (or `bin/run <label> -c '<shell>'` for cd/pipes). Never start background servers (`&`) or run `pkill -f`; verify via `bin/run pre -- bin/preflight`.",
+            "Craft & UX standards: (1) If serving HTML UI, deliver a polished, responsive, INTERACTIVE self-contained UI (working create/update/delete/filter controls wired to the API via inline JS, clean CSS hierarchy, empty/error states, accessible labels, zero external CDNs) while keeping SSR content intact. (2) Defensive HTTP: reject whitespace-only required strings (400), cap request body size (<=2MB -> 413), return JSON 400/404/405 with charset=utf-8, send X-Content-Type-Options: nosniff + CSP, escape HTML, set socket timeouts + SIGTERM shutdown, and keep modules clean (>250 LOC split cleanly).",
             f"Keep green REQs: {', '.join(keep_ids) or 'none'}",
             f"Allowlisted base images:\n{base_imgs}",
             f"Target REQs:\n" + "\n".join(target_rows),
         ]
+        if wo == "WO-POLISH":
+            craft_md = (_read_head_file(repo, f"review/stage-{stage}/craft-review.md") or "").strip()
+            lines.append(
+                f"POLISH MODE (bounded 1-cycle quality pass): apply the concrete UX/security/modularity improvements in "
+                f"review/stage-{stage}/craft-review.md while keeping ALL stage & BASELINE REQs 100% green:\n"
+                f"{craft_md[:1400]}"
+            )
         if case == "REPAIR":
             prev_verdict = f"review/stage-{stage}/{wo}-a{attempt - 1}.md"
             lines.append(f"Latest verdict: review/VERDICT.md (archive: {prev_verdict})")
@@ -816,6 +1029,28 @@ def _build_task_block(repo: str, case: str, stage: int, st: dict | None, wo: str
             "then run `bin/run commit -- bin/turn commit` (with no --action)."
         )
         return task, "bin/run commit -- bin/turn commit"
+
+    if case == "CRAFT_REVIEW":
+        audit_raw = _read_head_file(repo, f"review/stage-{stage}/ui-audit.json")
+        if not audit_raw:
+            ap = os.path.join(repo, f"review/stage-{stage}/ui-audit.json")
+            if os.path.isfile(ap):
+                audit_raw = open(ap, encoding="utf-8", errors="replace").read()
+        stage_files = sorted(
+            p for p in _read_head_tree_files(repo, f"stage-{stage}/").keys()
+            if "/vendor/" not in f"/{p}"
+        )
+        task = (
+            f"Audit stage-{stage}/ (functional gate PASSED; last accepted {st.get('last_accepted_sha', '')[:12]})\n"
+            f"Ledger: plan/stage-{stage}/ledger.md\n"
+            f"Stage source files ({len(stage_files)}): {', '.join(stage_files[:20])}\n"
+            f"UI preview screenshot: review/stage-{stage}/ui-preview.png\n"
+            f"UI audit JSON (review/stage-{stage}/ui-audit.json):\n{(audit_raw or 'none (CLI or non-HTML)')[:1200]}\n"
+            f"Write review/stage-{stage}/craft-review.md (VERDICT: APPROVED or POLISH + 1-5 concrete file:line items).\n"
+            "Approve if interactive UX, defensive HTTP/security, lifecycle hygiene, and modularity are already strong; "
+            "otherwise request CRAFT_POLISH (max 1 cycle, strictly compatible with ledger REQs & CONSTRAINTs)."
+        )
+        return task, "bin/run commit -- bin/turn commit --action CRAFT_APPROVED (or --action CRAFT_POLISH)"
 
     if case in ("ESCALATE", "BLOCKED"):
         rev_raw = _read_head_file(repo, f"review/stage-{stage}/state.json")
@@ -1337,16 +1572,24 @@ def cmd_commit(argv: list[str]) -> tuple[str, int]:
                 "last_accepted_sha": None,
                 "stage_init_sha": turn.get("stage_init_sha"),
                 "dispatch_message_id": turn.get("dispatch_message_id", ""),
+                "craft_review": "PENDING",
                 "wo_order": [w["id"] for w in wos],
                 "wo": wo_dict,
             }
             state_rel = f"plan/stage-{n}/state.json"
             _write_repo_file(repo, state_rel, json.dumps(new_state, indent=2) + "\n")
             paths = [ledger_rel, wo_rel, disp_rel, gate_env_rel, state_rel]
+            wo_plan_lines = [f"  - {w['id']}: {', '.join(w['reqs'])} ({w['goal'][:80]})" for w in wos[:4]]
+            assump_lines = [f"  - {ak}: {av[:100]}" for ak, av in list((ledger.get("assumptions") or {}).items())[:3]]
+            disp_summary = [
+                f"Stage {n} opened ({ledger['interface']}, health={ledger['health']}): {w_count} WOs, {len(ledger['reqs'])} REQs",
+                *wo_plan_lines,
+                *assump_lines,
+            ]
             _, target, text = _commit_event(
                 repo, seat, key, in_tag, n, "TESTS", 1, "WRITE_TESTS", "NONE",
                 route_for("WRITE_TESTS"), paths,
-                [f"Stage {n} opened with {w_count} WOs ({len(ledger['reqs'])} REQs)"],
+                disp_summary,
             )
             return _format_send(target, text), 0
 
@@ -1407,10 +1650,15 @@ def cmd_commit(argv: list[str]) -> tuple[str, int]:
                     "verdicts": [],
                 }
             _write_repo_file(repo, rev_rel, json.dumps(rev_st, indent=2) + "\n")
+            inv_map, _ = guards.test_inventory(wt_py)
+            test_files_short = [os.path.basename(p) for p in sorted(wt_py)]
             _, target, text = _commit_event(
                 repo, seat, key, in_tag, n, wo, 1, "TESTS_READY", "NONE",
                 route_for("TESTS_READY"), [v_prefix, rev_rel],
-                [f"Tests ready v{rev_st['tests_version']} covering {len(listed)} REQs (sha {tests_sha[:12]})"],
+                [
+                    f"Tests ready v{rev_st['tests_version']}: {len(inv_map)} black-box tests across {', '.join(test_files_short[:5])}",
+                    f"Covering {len(listed)} REQs ({', '.join(listed[:8])}) | sha={tests_sha[:12]}",
+                ],
             )
             return _format_send(target, text), 0
 
@@ -1438,10 +1686,14 @@ def cmd_commit(argv: list[str]) -> tuple[str, int]:
             stamp = os.path.join(state_dir(), "preflight", f"{tree}.ok")
             if not os.path.isfile(stamp):
                 raise RefusedError(f"missing preflight stamp for tree {tree[:12]} — run bin/run pre -- bin/preflight")
+            wt_summary = _worktree_stage_summary(repo, n)
             _, target, text = _commit_event(
                 repo, seat, key, in_tag, n, wo, k, "VERIFY", "NONE",
                 route_for("VERIFY"), [stage_dir],
-                [f"Candidate ready for {wo} attempt {k}/3 (tree {tree[:12]})"],
+                [
+                    f"Candidate ready for {wo} attempt {k}/3 (tree={tree[:12]}, preflight=PASS)",
+                    wt_summary,
+                ],
             )
             return _format_send(target, text), 0
 
@@ -1527,15 +1779,61 @@ def cmd_commit(argv: list[str]) -> tuple[str, int]:
             _write_repo_file(repo, rev_rel, json.dumps(rev_st, indent=2) + "\n")
 
             paths = ["review/VERDICT.md", archive_rel, receipt_copy_rel, rev_rel]
+            if rc["verdict"] == "ACCEPT":
+                for aux_rel in (f"review/stage-{n}/ui-audit.json", f"review/stage-{n}/ui-preview.png"):
+                    if os.path.isfile(os.path.join(repo, aux_rel)):
+                        paths.append(aux_rel)
             if tests_changed:
                 paths.append(v_prefix)
             out_action = rc["route"]
             out_reason = rc.get("reason", "NONE")
             out_attempt = (k + 1) if out_action == "REPAIR" else k
+            ver_summary = [
+                f"Gate {rc['verdict']} -> {out_action} ({out_reason}); archive {archive_rel}",
+                *_format_receipt_evidence(rc),
+            ]
+            if rc["verdict"] == "REJECT" and defects_body:
+                ver_summary.extend(_extract_markdown_highlights(defects_body, max_items=4, max_len=150))
             _, target, text = _commit_event(
                 repo, seat, key, in_tag, n, wo, out_attempt, out_action, out_reason,
                 route_for(out_action), paths,
-                [f"Gate {rc['verdict']} -> {out_action} ({out_reason}); archive {archive_rel}"],
+                ver_summary,
+            )
+            return _format_send(target, text), 0
+
+        if seat == "craft-reviewer" and case == "CRAFT_REVIEW":
+            act = opts["action"]
+            if act not in ("CRAFT_APPROVED", "CRAFT_POLISH"):
+                raise RefusedError("craft-reviewer commit requires --action CRAFT_APPROVED or --action CRAFT_POLISH")
+            reason = opts["reason"] or "NONE"
+            review_rel = f"review/stage-{n}/craft-review.md"
+            review_full = os.path.join(repo, review_rel)
+            if not os.path.isfile(review_full):
+                if act == "CRAFT_APPROVED" and reason == "NO_PROGRESS":
+                    _write_repo_file(repo, review_rel, "VERDICT: APPROVED\n\nSkipped due to NO_PROGRESS.\n")
+                else:
+                    raise RefusedError(f"missing {review_rel} — write craft review report before commit")
+            review_text = open(review_full, encoding="utf-8").read().strip()
+            if not review_text:
+                raise RefusedError(f"{review_rel} cannot be empty")
+            if len(review_text) > 6000:
+                raise RefusedError(f"{review_rel} exceeds 6000 chars ({len(review_text)})")
+            if re.search(r"\bverification/", review_text):
+                raise RefusedError(f"{review_rel} must not reference verification/ paths")
+            if act == "CRAFT_POLISH":
+                items = [l for l in review_text.splitlines() if re.match(r"^\s*(?:[-*]|\d+[.)])\s+\S", l)]
+                if not items:
+                    raise RefusedError("CRAFT_POLISH requires 1-5 numbered or bulleted concrete improvements in craft-review.md")
+                if len(items) > 5:
+                    raise RefusedError(f"CRAFT_POLISH has {len(items)} items (max 5)")
+            highlights = _extract_markdown_highlights(review_text, max_items=5, max_len=150)
+            _, target, text = _commit_event(
+                repo, seat, key, in_tag, n, "CRAFT", 1, act, reason,
+                route_for(act), [review_rel],
+                [
+                    f"Craft review finished -> {act} ({reason}); report {review_rel}",
+                    *highlights,
+                ],
             )
             return _format_send(target, text), 0
 
@@ -1720,6 +2018,14 @@ def cmd_emergency() -> tuple[str, int]:
             _, target, text = _commit_event(
                 repo, seat, key, "E", n, wo, k, "ESCALATE", "NO_PROGRESS",
                 route_for("ESCALATE"), [], [f"Emergency close after re-inject cap on {wo}"],
+                empty=True, extra_env={"DF_HOOK": "1"},
+            )
+            return _format_send(target, text), 0
+
+        if seat == "craft-reviewer":
+            _, target, text = _commit_event(
+                repo, seat, key, "E", n, "CRAFT", 1, "CRAFT_APPROVED", "NO_PROGRESS",
+                route_for("CRAFT_APPROVED"), [], ["Emergency craft-review auto-approval after re-inject cap (functional gate already passed)"],
                 empty=True, extra_env={"DF_HOOK": "1"},
             )
             return _format_send(target, text), 0

@@ -9,6 +9,9 @@ ROUTE = {
     "VERIFY": "@gate-verifier",
     "BUILD": "@core-builder",
     "REPAIR": "@core-builder",
+    "CRAFT_REVIEW": "@craft-reviewer",
+    "CRAFT_APPROVED": "@lead-architect",
+    "CRAFT_POLISH": "@lead-architect",
     "TESTS_READY": "@lead-architect",
     "ACCEPTED": "@lead-architect",
     "ESCALATE": "@lead-architect",
@@ -165,7 +168,7 @@ def sanitize_summary(lines: list[str]) -> list[str]:
         clean = re.sub(r"@([A-Za-z0-9_.\-/]+)", r"\1", line.strip())
         if clean:
             out.append(clean)
-        if len(out) == 6:
+        if len(out) == 12:
             break
     return out
 

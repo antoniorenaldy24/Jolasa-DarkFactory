@@ -317,7 +317,7 @@ class DarkFactoryAdapter(OpencodeAdapter):
         self._active_reinject_nudge: str | None = None
         self._session_turn_keys: dict[str, str] = {}
         self._force_fresh_session: set[str] = set()
-        self._max_steps_per_turn: int = int(os.environ.get("DF_MAX_STEPS_PER_TURN", "22"))
+        self._max_steps_per_turn: int = int(os.environ.get("DF_MAX_STEPS_PER_TURN", "40"))
         self._max_guard_rejections: int = int(os.environ.get("DF_MAX_GUARD_REJECTIONS", "4"))
 
     async def _preflight_server(self) -> None:

@@ -4,7 +4,12 @@ import hashlib, os, signal, subprocess
 from .atomic import write_json, read_json
 from .paths import state_dir
 
-OWNED = {"core-builder": ["stage-*"], "gate-verifier": ["verification", "review/VERDICT.md"], "lead-architect": ["plan"]}
+OWNED = {
+    "core-builder": ["stage-*"],
+    "gate-verifier": ["verification", "review/VERDICT.md"],
+    "lead-architect": ["plan"],
+    "craft-reviewer": ["review/stage-*"],
+}
 
 
 def _f(seat, name):

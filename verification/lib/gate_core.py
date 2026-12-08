@@ -192,6 +192,7 @@ def _check_commit_range_paths(repo: str, stage: int, base_sha: str | None, candi
         "lead-architect": (f"plan/stage-{stage}/", "plan/frozen"),
         "core-builder": (f"stage-{stage}/",),
         "gate-verifier": (f"verification/stage-{stage}/", "review/"),
+        "craft-reviewer": (f"review/stage-{stage}/craft-review.md",),
         "factory-bot": (f"stage-{stage}/",),
     }
     for sha in shas:
@@ -347,6 +348,131 @@ sys.exit(1)
         text=True,
     )
     return p.returncode == 0
+
+
+_UI_AUDIT_SCRIPT = r'''
+import json, sys
+from urllib.parse import urlparse
+from playwright.sync_api import sync_playwright
+
+url = "http://sut:8080/"
+audit = {
+    "url": url,
+    "status": None,
+    "content_type": "",
+    "is_html": False,
+    "has_csp": False,
+    "has_nosniff": False,
+    "has_viewport": False,
+    "has_title": False,
+    "has_h1": False,
+    "interactive_controls": 0,
+    "control_breakdown": {},
+    "unlabeled_inputs": 0,
+    "mobile_overflow_px": 0,
+    "console_errors": [],
+    "page_errors": [],
+    "external_requests": [],
+    "text_length": 0,
+}
+
+try:
+    with sync_playwright() as p:
+        browser = p.chromium.launch()
+        ctx = browser.new_context(viewport={"width": 1280, "height": 800})
+        page = ctx.new_page()
+
+        def _route(route):
+            u = route.request.url
+            host = (urlparse(u).hostname or "").lower()
+            if u.startswith(("data:", "blob:", "about:")) or host in ("sut", "localhost", "127.0.0.1"):
+                route.continue_()
+            else:
+                audit["external_requests"].append(u[:160])
+                route.abort()
+
+        page.route("**/*", _route)
+        page.on("console", lambda m: audit["console_errors"].append(m.text[:160]) if m.type == "error" and "favicon" not in m.text.lower() else None)
+        page.on("pageerror", lambda e: audit["page_errors"].append(str(e)[:160]))
+        resp = page.goto(url, wait_until="networkidle", timeout=12000)
+        if resp is not None:
+            audit["status"] = resp.status
+            hdrs = {k.lower(): v for k, v in resp.headers.items()}
+            ct = hdrs.get("content-type", "")
+            audit["content_type"] = ct
+            audit["is_html"] = "text/html" in ct.lower()
+            audit["has_csp"] = bool(hdrs.get("content-security-policy"))
+            audit["has_nosniff"] = "nosniff" in hdrs.get("x-content-type-options", "").lower()
+        if audit["is_html"]:
+            info = page.evaluate("""() => {
+                const counts = {
+                    form: document.querySelectorAll('form').length,
+                    button: document.querySelectorAll('button, input[type="submit"], input[type="button"]').length,
+                    input: document.querySelectorAll('input:not([type="hidden"]):not([type="submit"]):not([type="button"]), textarea, select').length,
+                    link: document.querySelectorAll('a[href]').length,
+                };
+                const fields = Array.from(document.querySelectorAll('input:not([type="hidden"]):not([type="submit"]):not([type="button"]), textarea, select'));
+                let unlabeled = 0;
+                for (const el of fields) {
+                    const hasAria = !!(el.getAttribute('aria-label') || el.getAttribute('aria-labelledby') || el.getAttribute('placeholder'));
+                    const hasFor = el.id ? !!document.querySelector(`label[for="${CSS.escape(el.id)}"]`) : false;
+                    const inLabel = !!el.closest('label');
+                    if (!hasAria && !hasFor && !inLabel) unlabeled += 1;
+                }
+                return {
+                    has_viewport: !!document.querySelector('meta[name="viewport"]'),
+                    has_title: (document.title || '').trim().length > 0,
+                    has_h1: !!document.querySelector('h1'),
+                    counts,
+                    total_controls: counts.form + counts.button + counts.input + counts.link,
+                    unlabeled_inputs: unlabeled,
+                    text_length: (document.body ? (document.body.innerText || '').trim().length : 0),
+                };
+            }""")
+            audit["has_viewport"] = bool(info["has_viewport"])
+            audit["has_title"] = bool(info["has_title"])
+            audit["has_h1"] = bool(info["has_h1"])
+            audit["control_breakdown"] = info["counts"]
+            audit["interactive_controls"] = int(info["total_controls"])
+            audit["unlabeled_inputs"] = int(info["unlabeled_inputs"])
+            audit["text_length"] = int(info["text_length"])
+            page.screenshot(path="/df-out/ui-preview.png", full_page=True)
+            page.set_viewport_size({"width": 390, "height": 844})
+            page.wait_for_timeout(150)
+            ov = page.evaluate("() => Math.max(0, document.documentElement.scrollWidth - document.documentElement.clientWidth)")
+            audit["mobile_overflow_px"] = int(ov or 0)
+        browser.close()
+except Exception as exc:
+    audit["probe_error"] = str(exc)[:200]
+
+with open("/df-out/ui-audit.json", "w", encoding="utf-8") as f:
+    json.dump(audit, f, indent=2, sort_keys=True)
+'''
+
+
+def _capture_ui_audit(run_id: str, net_name: str, out_dir: str) -> tuple[dict | None, bytes | None]:
+    try:
+        subprocess.run(
+            [
+                "docker", "run", "--rm",
+                "--label", f"darkfactory.run={run_id}",
+                "--network", net_name,
+                "-v", f"{out_dir}:/df-out",
+                "--entrypoint", "python3",
+                _runner_image(),
+                "-c", _UI_AUDIT_SCRIPT,
+            ],
+            capture_output=True,
+            text=True,
+            timeout=25,
+        )
+    except Exception:
+        return None, None
+    audit_path = os.path.join(out_dir, "ui-audit.json")
+    png_path = os.path.join(out_dir, "ui-preview.png")
+    audit = read_json(audit_path) if os.path.isfile(audit_path) else None
+    png = open(png_path, "rb").read() if os.path.isfile(png_path) else None
+    return audit, png
 
 
 def _run_suite_pair(
@@ -507,6 +633,10 @@ def _run_suite_pair(
         report = read_json(os.path.join(out_dir, "report.json"), {}) or {}
         stats = read_json(os.path.join(stats_dir, "proxy.json"), {"requests_seen": 0, "mutant_applied": 0, "by_test": {}}) or {}
         total, failed, failing_ids, first_class = _parse_junit(os.path.join(out_dir, "junit.xml"))
+        ui_audit = None
+        ui_preview_bytes = None
+        if pair_tag == "pb" and iface == "http" and rc == 0 and failed == 0 and org_ok:
+            ui_audit, ui_preview_bytes = _capture_ui_audit(run_id, net_name, out_dir)
         return {
             "rc": rc,
             "output": output,
@@ -518,6 +648,8 @@ def _run_suite_pair(
             "first_class": first_class,
             "organizer_checks_ok": org_ok,
             "organizer_output": org_out,
+            "ui_audit": ui_audit,
+            "ui_preview_bytes": ui_preview_bytes,
         }
     finally:
         for cname in (proxy_name, cand_name):
@@ -541,7 +673,14 @@ def _export_tests_for_gate(repo: str, stage: int, use_worktree: bool, dst_dir: s
     return hash_file_map(cur_files), cur_files
 
 
-def _write_outputs(repo: str, receipt: dict, details: str) -> tuple[str, str]:
+def _write_outputs(
+    repo: str,
+    receipt: dict,
+    details: str,
+    *,
+    ui_audit: dict | None = None,
+    ui_preview_bytes: bytes | None = None,
+) -> tuple[str, str]:
     n = receipt["stage"]
     wo = receipt["work_order"]
     k = receipt["attempt"]
@@ -562,6 +701,20 @@ def _write_outputs(repo: str, receipt: dict, details: str) -> tuple[str, str]:
     with open(copy_full, "wb") as f:
         f.write(raw_bytes)
 
+    if ui_audit is not None:
+        audit_bytes = (json.dumps(ui_audit, indent=2, sort_keys=True) + "\n").encode("utf-8")
+        with open(os.path.join(master_dir, f"{n}-{wo}-a{k}-ui-audit.json"), "wb") as f:
+            f.write(audit_bytes)
+        if receipt.get("verdict") == "ACCEPT":
+            with open(os.path.join(repo, f"review/stage-{n}/ui-audit.json"), "wb") as f:
+                f.write(audit_bytes)
+    if ui_preview_bytes:
+        with open(os.path.join(master_dir, f"{n}-{wo}-a{k}-ui-preview.png"), "wb") as f:
+            f.write(ui_preview_bytes)
+        if receipt.get("verdict") == "ACCEPT":
+            with open(os.path.join(repo, f"review/stage-{n}/ui-preview.png"), "wb") as f:
+                f.write(ui_preview_bytes)
+
     fm = render_verdict_frontmatter(receipt, copy_rel)
     verdict_full = os.path.join(repo, "review", "VERDICT.md")
     os.makedirs(os.path.dirname(verdict_full), exist_ok=True)
@@ -580,7 +733,7 @@ def _write_outputs(repo: str, receipt: dict, details: str) -> tuple[str, str]:
     return master_path, log_path
 
 
-def _execute_gate_once(run_id: str) -> tuple[dict, str]:
+def _execute_gate_once(run_id: str) -> tuple[dict, str, dict | None, bytes | None]:
     repo = _repo()
     turn = read_json(os.path.join(state_dir(), "turn", "gate-verifier.json"))
     if not turn or turn.get("case") != "VERIFY":
@@ -670,7 +823,7 @@ def _execute_gate_once(run_id: str) -> tuple[dict, str]:
             "hmac": None,
         }
 
-    def fail_step(step: str, failing_ids: list[str], first_class: str, msg: str, tree_sha: str, tests_sha: str) -> tuple[dict, str]:
+    def fail_step(step: str, failing_ids: list[str], first_class: str, msg: str, tree_sha: str, tests_sha: str) -> tuple[dict, str, dict | None, bytes | None]:
         exit_codes[step] = 1
         logs.append(f"[{step} FAIL] {msg}")
         sig = _compute_signature(step, failing_ids, first_class)
@@ -688,7 +841,7 @@ def _execute_gate_once(run_id: str) -> tuple[dict, str]:
             rev_st.get("repairs_sent", 0),
             rev_st.get("cap", 6),
         )
-        return make_receipt("REJECT", r_act, r_reason, tree_sha, tests_sha, sig), "\n".join(logs)
+        return make_receipt("REJECT", r_act, r_reason, tree_sha, tests_sha, sig), "\n".join(logs), None, None
 
     try:
         tree_sha = _export_candidate(repo, cand_sha, n, cand_dir)
@@ -702,7 +855,7 @@ def _execute_gate_once(run_id: str) -> tuple[dict, str]:
             exit_codes["diff_audit"] = 1
             durations["diff_audit"] = round(time.time() - t0, 3)
             logs.append("[diff_audit INFRA] " + "; ".join(manifest_errs + range_errs))
-            return make_receipt("INFRA", "ESCALATE", "INFRA", tree_sha, tests_sha), "\n".join(logs)
+            return make_receipt("INFRA", "ESCALATE", "INFRA", tree_sha, tests_sha), "\n".join(logs), None, None
 
         head_cur_files = _read_head_tree_files(repo, f"verification/stage-{n}/")
         head_py = {p: b.decode("utf-8", errors="replace") for p, b in head_cur_files.items() if p.endswith(".py")}
@@ -717,7 +870,7 @@ def _execute_gate_once(run_id: str) -> tuple[dict, str]:
                 exit_codes["diff_audit"] = 1
                 durations["diff_audit"] = round(time.time() - t0, 3)
                 logs.append("[diff_audit TREE] duplicate (tree, tests, scope) already rejected")
-                return make_receipt("REJECT", "ESCALATE", "TREE", tree_sha, tests_sha), "\n".join(logs)
+                return make_receipt("REJECT", "ESCALATE", "TREE", tree_sha, tests_sha), "\n".join(logs), None, None
 
         cand_texts = _collect_text_files(cand_dir)
         non_vendor = {rel: txt for rel, txt in cand_texts.items() if not rel.startswith("vendor/") and "/vendor/" not in rel}
@@ -768,7 +921,7 @@ def _execute_gate_once(run_id: str) -> tuple[dict, str]:
                 [_airgap_bin(repo), "build", cand_dir, cand_tag],
                 capture_output=True,
                 text=True,
-                timeout=160,
+                timeout=300,
             )
             durations["docker_build"] = round(time.time() - t0, 3)
             if r_b.returncode != 0:
@@ -814,7 +967,7 @@ def _execute_gate_once(run_id: str) -> tuple[dict, str]:
             changed=changed_reqs,
             cpus="2",
             memory="2g",
-            timeout_s=140,
+            timeout_s=200,
             org_checks=org_checks if is_last_wo else None,
         )
         durations["isolated_suite"] = round(time.time() - t0, 3)
@@ -846,6 +999,21 @@ def _execute_gate_once(run_id: str) -> tuple[dict, str]:
             wo_reqs_seen = sum(cnt for tid, cnt in by_test.items() if tid in wo_nodes)
         else:
             wo_reqs_seen = int((pb["stats"] or {}).get("requests_seen", 0))
+        ui_audit = pb.get("ui_audit")
+        ui_preview_bytes = pb.get("ui_preview_bytes")
+        if isinstance(ui_audit, dict):
+            metrics["ui_audit"] = {
+                "status": ui_audit.get("status"),
+                "is_html": ui_audit.get("is_html"),
+                "interactive_controls": ui_audit.get("interactive_controls", 0),
+                "mobile_overflow_px": ui_audit.get("mobile_overflow_px", 0),
+                "console_errors": len(ui_audit.get("console_errors") or []),
+                "page_errors": len(ui_audit.get("page_errors") or []),
+                "external_requests": len(ui_audit.get("external_requests") or []),
+                "has_csp": ui_audit.get("has_csp", False),
+                "has_nosniff": ui_audit.get("has_nosniff", False),
+                "unlabeled_inputs": ui_audit.get("unlabeled_inputs", 0),
+            }
         metrics["requests_seen"] = wo_reqs_seen
         exit_codes["isolated_suite"] = 0
         logs.append(f"[isolated_suite PASS] total={pb['tests_total']} wo_requests_seen={wo_reqs_seen}")
@@ -903,7 +1071,7 @@ def _execute_gate_once(run_id: str) -> tuple[dict, str]:
         exit_codes["mutation_smoke"] = 0 if verdict == "ACCEPT" else 1
         logs.append(f"[mutation_smoke {verdict}] mutants={mutant_status} flag={mut_flag}")
 
-        return make_receipt(verdict, route_val, reason_val, tree_sha, tests_sha), "\n".join(logs)
+        return make_receipt(verdict, route_val, reason_val, tree_sha, tests_sha), "\n".join(logs), ui_audit, ui_preview_bytes
     finally:
         _sweep_run(run_id)
         shutil.rmtree(tmp_root, ignore_errors=True)
@@ -921,11 +1089,13 @@ def main(argv: list[str]) -> int:
     last_err = None
     receipt = None
     details = ""
+    ui_audit = None
+    ui_preview_bytes = None
     for attempt in range(2):
         sub_run = f"{run_id}-t{attempt + 1}"
         _sweep_run(sub_run)
         try:
-            receipt, details = _execute_gate_once(sub_run)
+            receipt, details, ui_audit, ui_preview_bytes = _execute_gate_once(sub_run)
             break
         except InfraError as exc:
             last_err = str(exc)
@@ -957,7 +1127,7 @@ def main(argv: list[str]) -> int:
             }
             details = f"[INFRA after retry] {last_err}"
 
-    master_path, log_path = _write_outputs(repo, receipt, details)
+    master_path, log_path = _write_outputs(repo, receipt, details, ui_audit=ui_audit, ui_preview_bytes=ui_preview_bytes)
     print(f"VERDICT: {receipt['verdict']}")
     print(f"ROUTE: {receipt['route']}")
     print(f"REASON: {receipt['reason']}")

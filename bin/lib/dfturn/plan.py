@@ -287,7 +287,7 @@ def validate_defects(verdict: str, defects_body: str) -> list[str]:
     return errs
 
 
-def render_stage_report(state: dict, receipts: list[dict]) -> str:
+def render_stage_report(state: dict, receipts: list[dict], *, craft_summary: str | None = None, ui_preview_rel: str | None = None) -> str:
     n = state["stage"]
     status = state["status"]
     lines = [
@@ -297,10 +297,15 @@ def render_stage_report(state: dict, receipts: list[dict]) -> str:
         f"- Interface: {state.get('interface', 'unspecified')}",
         f"- Health: {state.get('health', 'unspecified')}",
         f"- Interventions: {state.get('interventions', 0)}/{state.get('icap', 0)}",
+        f"- Craft Review: {state.get('craft_review', 'SKIPPED')}",
         f"- Last Accepted Commit: {state.get('last_accepted_sha') or 'none'}",
+    ]
+    if ui_preview_rel:
+        lines.append(f"- UI Preview: {ui_preview_rel}")
+    lines.extend([
         "",
         "## Work Orders",
-    ]
+    ])
     for wid in state.get("wo_order", []):
         info = state.get("wo", {}).get(wid, {})
         lines.append(
@@ -312,9 +317,15 @@ def render_stage_report(state: dict, receipts: list[dict]) -> str:
         lines.append("- none")
     else:
         for rc in receipts:
+            m = rc.get("metrics") or {}
+            mut = m.get("mutants") or {}
+            mut_s = "/".join(f"{k}:{v}" for k, v in sorted(mut.items())) if mut else "n/a"
             lines.append(
-                f"- {rc.get('work_order')} a{rc.get('attempt')}: {rc.get('verdict')} -> {rc.get('route')} ({rc.get('reason')}) sha={rc.get('commit_sha')}"
+                f"- {rc.get('work_order')} a{rc.get('attempt')}: {rc.get('verdict')} -> {rc.get('route')} ({rc.get('reason')}) "
+                f"tests={m.get('tests_total', 0) - m.get('tests_failed', 0)}/{m.get('tests_total', 0)} mutants=[{mut_s}] sha={rc.get('commit_sha')}"
             )
+    if craft_summary:
+        lines.extend(["", "## Craft Review", craft_summary.strip()])
     return "\n".join(lines) + "\n"
 
 

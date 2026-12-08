@@ -2,6 +2,9 @@ import hashlib
 import http.client
 import json
 import os
+import re
+import select
+import socket
 import threading
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -89,12 +92,58 @@ def perturb_scalar(obj):
     return obj, False
 
 
+_HTML_BODY_RX = re.compile(r"(<body\b[^>]*>)(.*?)(</body>)", re.IGNORECASE | re.DOTALL)
+_HTML_SKIP_RX = re.compile(r"<(script|style)\b[^>]*>.*?</\1>", re.IGNORECASE | re.DOTALL)
+_HTML_TEXT_NODE_RX = re.compile(r"(>)([^<]+)(<)")
+
+
+def _mutate_html_body(text: str, mode: str) -> tuple[str, bool]:
+    m = _HTML_BODY_RX.search(text)
+    if not m:
+        return text, False
+    open_tag, inner, close_tag = m.group(1), m.group(2), m.group(3)
+    if mode == "M3":
+        if not inner.strip():
+            return text, False
+        return text[: m.start()] + open_tag + close_tag + text[m.end() :], True
+    if mode == "M2":
+        # Mutate visible text inside <body> while skipping <script>/<style> blocks and <head>/<meta> tags.
+        placeholders: list[str] = []
+
+        def _stash(sm: re.Match) -> str:
+            idx = len(placeholders)
+            placeholders.append(sm.group(0))
+            return f"__DF_SKIP_{idx}__"
+
+        safe_inner = _HTML_SKIP_RX.sub(_stash, inner)
+        mutated = False
+
+        def _mut_node(nm: re.Match) -> str:
+            nonlocal mutated
+            seg = nm.group(2)
+            if not seg.strip() or "__DF_SKIP_" in seg:
+                return nm.group(0)
+            nv, ok = perturb_scalar(seg)
+            if ok and nv != seg:
+                mutated = True
+                return nm.group(1) + nv + nm.group(3)
+            return nm.group(0)
+
+        new_inner = _HTML_TEXT_NODE_RX.sub(_mut_node, ">" + safe_inner + "<")[1:-1]
+        for idx, orig in enumerate(placeholders):
+            new_inner = new_inner.replace(f"__DF_SKIP_{idx}__", orig)
+        if mutated:
+            return text[: m.start()] + open_tag + new_inner + close_tag + text[m.end() :], True
+    return text, False
+
+
 def mutate_http(mode: str, status: int, content_type: str, body: bytes) -> tuple[int, bytes, bool]:
     if mode == "M1":
         return (500 if 200 <= status < 300 else 200), body, True
 
     ct = (content_type or "").lower()
     is_json = "json" in ct
+    is_html = "text/html" in ct
     if mode == "M2":
         if is_json:
             try:
@@ -102,6 +151,14 @@ def mutate_http(mode: str, status: int, content_type: str, body: bytes) -> tuple
                 mutated, ok = perturb_scalar(parsed)
                 if ok:
                     return status, json.dumps(mutated).encode("utf-8"), True
+            except Exception:
+                pass
+        if is_html:
+            try:
+                text = body.decode("utf-8")
+                mutated_html, ok = _mutate_html_body(text, "M2")
+                if ok:
+                    return status, mutated_html.encode("utf-8"), True
             except Exception:
                 pass
         try:
@@ -126,6 +183,14 @@ def mutate_http(mode: str, status: int, content_type: str, body: bytes) -> tuple
                     return status, json.dumps(parsed[:-1]).encode("utf-8"), True
             except Exception:
                 pass
+        if is_html:
+            try:
+                text = body.decode("utf-8")
+                mutated_html, ok = _mutate_html_body(text, "M3")
+                if ok:
+                    return status, mutated_html.encode("utf-8"), True
+            except Exception:
+                pass
         if len(body) >= 2:
             lines = body.splitlines(keepends=True)
             if len(lines) >= 2:
@@ -147,8 +212,57 @@ class FaultProxyHandler(BaseHTTPRequestHandler):
     def log_message(self, format, *args):
         return
 
+    def _tunnel_websocket(self, parsed_up: urllib.parse.ParseResult, test_id: str) -> None:
+        up_sock = socket.create_connection((parsed_up.hostname, parsed_up.port or 80), timeout=15)
+        try:
+            req_lines = [f"{self.command} {self.path} HTTP/1.1"]
+            for k, v in self.headers.items():
+                if k.lower() == "host":
+                    continue
+                req_lines.append(f"{k}: {v}")
+            req_lines.append(f"Host: {parsed_up.netloc}")
+            raw_req = ("\r\n".join(req_lines) + "\r\n\r\n").encode("utf-8")
+            up_sock.sendall(raw_req)
+            record_req(test_id, False)
+            client_sock = self.connection
+            up_sock.setblocking(False)
+            client_sock.setblocking(False)
+            while True:
+                rlist, _, _ = select.select([client_sock, up_sock], [], [], 30.0)
+                if not rlist:
+                    break
+                for src in rlist:
+                    dst = up_sock if src is client_sock else client_sock
+                    try:
+                        chunk = src.recv(8192)
+                    except OSError:
+                        return
+                    if not chunk:
+                        return
+                    try:
+                        dst.sendall(chunk)
+                    except OSError:
+                        return
+        finally:
+            try:
+                up_sock.close()
+            except OSError:
+                pass
+
     def _handle(self) -> None:
         parsed_up = urllib.parse.urlparse(UPSTREAM)
+        test_id = self.headers.get("X-DF-Test-Id", "")
+        if (self.headers.get("Upgrade") or "").strip().lower() == "websocket":
+            if MODE == "M1":
+                record_req(test_id, True)
+                self.send_response(500)
+                self.send_header("Content-Length", "0")
+                self.send_header("Connection", "close")
+                self.end_headers()
+                return
+            self._tunnel_websocket(parsed_up, test_id)
+            return
+
         req_len = int(self.headers.get("Content-Length", "0") or "0")
         req_body = self.rfile.read(req_len) if req_len > 0 else None
 
@@ -165,10 +279,32 @@ class FaultProxyHandler(BaseHTTPRequestHandler):
         try:
             conn.request(self.command, self.path, body=req_body, headers=fwd_headers)
             resp = conn.getresponse()
-            resp_body = resp.read()
             status = resp.status
             reason = resp.reason
             resp_headers = list(resp.getheaders())
+            ct = next((v for k, v in resp_headers if k.lower() == "content-type"), "")
+            if "text/event-stream" in (ct or "").lower():
+                applied_sse = MODE == "M1"
+                record_req(test_id, applied_sse)
+                self.send_response(500 if applied_sse else status, reason)
+                for k, v in resp_headers:
+                    if k.lower() in HOP_BY_HOP:
+                        continue
+                    self.send_header(k, v)
+                self.send_header("Connection", "close")
+                self.end_headers()
+                if not applied_sse and self.command != "HEAD":
+                    while True:
+                        chunk = resp.read(1024)
+                        if not chunk:
+                            break
+                        try:
+                            self.wfile.write(chunk)
+                            self.wfile.flush()
+                        except OSError:
+                            break
+                return
+            resp_body = resp.read()
         except Exception as exc:
             err = f"upstream error: {exc}".encode("utf-8")
             self.send_response(502)
@@ -181,7 +317,6 @@ class FaultProxyHandler(BaseHTTPRequestHandler):
 
         req_path = urllib.parse.urlsplit(self.path).path
         ct = next((v for k, v in resp_headers if k.lower() == "content-type"), "")
-        test_id = self.headers.get("X-DF-Test-Id", "")
 
         is_probe = req_path == "/__df_ping" or (
             not test_id and HEALTH_PATH.startswith("/") and req_path == HEALTH_PATH
@@ -220,5 +355,6 @@ class FaultProxyHandler(BaseHTTPRequestHandler):
 if __name__ == "__main__":
     flush_stats()
     ThreadingHTTPServer.allow_reuse_address = True
+    ThreadingHTTPServer.daemon_threads = True
     srv = ThreadingHTTPServer(("0.0.0.0", PORT), FaultProxyHandler)
     srv.serve_forever()

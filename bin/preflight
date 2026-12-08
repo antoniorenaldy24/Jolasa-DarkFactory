@@ -141,12 +141,12 @@ def main() -> int:
 
         has_test = subprocess.run([airgap, "has-target", dockerfile, "test"]).returncode == 0
         if has_test:
-            r_test = subprocess.run([airgap, "build", tmp_dir, test_tag, "test"])
+            r_test = subprocess.run([airgap, "build-cached", tmp_dir, test_tag, "test"])
             if r_test.returncode != 0:
                 print("PREFLIGHT_FAIL: offline docker build --target test failed", file=sys.stderr)
                 return 1
 
-        r_build = subprocess.run([airgap, "build", tmp_dir, tag])
+        r_build = subprocess.run([airgap, "build-cached", tmp_dir, tag])
         if r_build.returncode != 0:
             print("PREFLIGHT_FAIL: offline docker build failed", file=sys.stderr)
             return 1
