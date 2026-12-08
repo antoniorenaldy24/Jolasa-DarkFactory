@@ -1,9 +1,15 @@
 #!/usr/bin/env python3
+import ast
 import json
 import os
 import re
 import subprocess
 import sys
+
+try:
+    import tomllib  # type: ignore[import-not-found]
+except ModuleNotFoundError:
+    tomllib = None
 
 _here = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(_here, "lib"))
@@ -45,16 +51,87 @@ def _dockerfile_images(dockerfile: str, allow_path: str) -> list[str]:
     return found
 
 
-def _pick_image(images: list[str], prefix: str) -> str | None:
+def _pick_image(images: list[str], family: str) -> str | None:
+    fam = family.rstrip(":@")
     for img in images:
-        if img.startswith(prefix) or f"/{prefix}" in img:
+        base = img.rsplit("/", 1)[-1]
+        if base.startswith(f"{fam}:") or base.startswith(f"{fam}@"):
             return img
     return None
 
 
+def _extract_pyproject_deps(pyproject_path: str) -> list[str]:
+    if tomllib is not None:
+        with open(pyproject_path, "rb") as f:
+            data = tomllib.load(f)
+        proj = data.get("project")
+        if not isinstance(proj, dict):
+            return []
+        deps = proj.get("dependencies")
+        if not isinstance(deps, list):
+            return []
+        return [str(d).strip() for d in deps if isinstance(d, str) and str(d).strip()]
+
+    # Pure-stdlib Python 3.10 fallback for PEP 621 [project].dependencies = [...]
+    text = open(pyproject_path, encoding="utf-8").read().replace("\r\n", "\n")
+    in_project = False
+    lines = text.splitlines()
+    i = 0
+    while i < len(lines):
+        stripped = lines[i].strip()
+        if stripped.startswith("[") and not stripped.startswith("[["):
+            section = stripped.split("#", 1)[0].strip()
+            in_project = section == "[project]"
+            i += 1
+            continue
+        if in_project and re.match(r"^dependencies\s*=", stripped):
+            rhs = stripped.split("=", 1)[1].strip()
+            buf: list[str] = []
+            depth = 0
+            started = False
+            cur_line = rhs
+            while True:
+                out_chars: list[str] = []
+                in_q: str | None = None
+                esc = False
+                for ch in cur_line:
+                    if in_q:
+                        out_chars.append(ch)
+                        if esc:
+                            esc = False
+                        elif ch == "\\" and in_q == '"':
+                            esc = True
+                        elif ch == in_q:
+                            in_q = None
+                    else:
+                        if ch == "#":
+                            break
+                        if ch in ('"', "'"):
+                            in_q = ch
+                        elif ch == "[":
+                            started = True
+                            depth += 1
+                        elif ch == "]":
+                            depth -= 1
+                        out_chars.append(ch)
+                buf.append("".join(out_chars))
+                if started and depth <= 0:
+                    break
+                i += 1
+                if i >= len(lines):
+                    raise ValueError("unterminated [project].dependencies array")
+                cur_line = lines[i]
+            parsed = ast.literal_eval("\n".join(buf).strip())
+            if not isinstance(parsed, list):
+                raise ValueError("[project].dependencies must be a list")
+            return [str(d).strip() for d in parsed if isinstance(d, str) and str(d).strip()]
+        i += 1
+    return []
+
+
 def _run_in_image(image: str, stage_dir: str, shell_cmd: str) -> int:
     uid, gid = os.getuid(), os.getgid()
-    wrapped = f"set -euo pipefail; {shell_cmd}; chown -R {uid}:{gid} /work/vendor"
+    wrapped = f"set -eu; {shell_cmd}; chown -R {uid}:{gid} /work/vendor"
     p = subprocess.run(
         ["docker", "run", "--rm", "-v", f"{stage_dir}:/work", "-w", "/work", "--entrypoint", "sh", image, "-c", wrapped]
     )
@@ -86,7 +163,7 @@ def main() -> int:
     did_any = False
 
     if os.path.isfile(os.path.join(stage_dir, "go.mod")):
-        img = _pick_image(images, "golang:")
+        img = _pick_image(images, "golang")
         if not img:
             print("VENDOR_FETCH_FAIL: go.mod present but no allowlisted golang image in Dockerfile", file=sys.stderr)
             return 1
@@ -95,8 +172,10 @@ def main() -> int:
             return rc
         did_any = True
 
-    if os.path.isfile(os.path.join(stage_dir, "requirements.txt")):
-        img = _pick_image(images, "python:")
+    req_txt = os.path.join(stage_dir, "requirements.txt")
+    pyproject = os.path.join(stage_dir, "pyproject.toml")
+    if os.path.isfile(req_txt):
+        img = _pick_image(images, "python")
         if not img:
             print("VENDOR_FETCH_FAIL: requirements.txt present but no allowlisted python image in Dockerfile", file=sys.stderr)
             return 1
@@ -104,9 +183,37 @@ def main() -> int:
         if rc != 0:
             return rc
         did_any = True
+    elif os.path.isfile(pyproject):
+        try:
+            deps = _extract_pyproject_deps(pyproject)
+        except Exception as exc:
+            print(f"VENDOR_FETCH_FAIL: invalid pyproject.toml: {exc}", file=sys.stderr)
+            return 1
+        if deps:
+            img = _pick_image(images, "python")
+            if not img:
+                print("VENDOR_FETCH_FAIL: pyproject.toml dependencies present but no allowlisted python image in Dockerfile", file=sys.stderr)
+                return 1
+            tmp_reqs = os.path.join(stage_dir, "vendor", ".df-pyproject-reqs.txt")
+            with open(tmp_reqs, "w", encoding="utf-8", newline="\n") as f:
+                f.write("\n".join(deps) + "\n")
+            try:
+                rc = _run_in_image(
+                    img,
+                    stage_dir,
+                    "mkdir -p /work/vendor/wheels && pip download --only-binary=:all: -d /work/vendor/wheels -r /work/vendor/.df-pyproject-reqs.txt",
+                )
+            finally:
+                try:
+                    os.unlink(tmp_reqs)
+                except FileNotFoundError:
+                    pass
+            if rc != 0:
+                return rc
+            did_any = True
 
     if os.path.isfile(os.path.join(stage_dir, "package-lock.json")):
-        img = _pick_image(images, "node:")
+        img = _pick_image(images, "node")
         if not img:
             print("VENDOR_FETCH_FAIL: package-lock.json present but no allowlisted node image in Dockerfile", file=sys.stderr)
             return 1
@@ -115,7 +222,7 @@ def main() -> int:
             return rc
         did_any = True
     elif os.path.isfile(os.path.join(stage_dir, "package.json")):
-        img = _pick_image(images, "node:")
+        img = _pick_image(images, "node")
         if not img:
             print("VENDOR_FETCH_FAIL: package.json present but no allowlisted node image in Dockerfile", file=sys.stderr)
             return 1
