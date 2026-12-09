@@ -131,7 +131,7 @@ def _extract_pyproject_deps(pyproject_path: str) -> list[str]:
 
 def _run_in_image(image: str, stage_dir: str, shell_cmd: str) -> int:
     uid, gid = os.getuid(), os.getgid()
-    wrapped = f"set -eu; {shell_cmd}; chown -R {uid}:{gid} /work/vendor"
+    wrapped = f"set -eu; {shell_cmd}; chown -R {uid}:{gid} /work/vendor; if [ -e /work/package-lock.json ]; then chown {uid}:{gid} /work/package-lock.json; fi"
     p = subprocess.run(
         ["docker", "run", "--rm", "-v", f"{stage_dir}:/work", "-w", "/work", "--entrypoint", "sh", image, "-c", wrapped]
     )

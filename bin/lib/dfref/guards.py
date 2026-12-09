@@ -306,6 +306,6 @@ def repro_literal_hits(source_files, defects_text, spec_text):
     for path, src in source_files.items():
         for line in src.splitlines():
             if any(f'"{l}"' in line or f"'{l}'" in line or f"`{l}`" in line for l in lits) and \
-                    re.search(r"==|!=|\bcase\b|\bif\b|switch|match|===|!==", line):
+                    re.search(r"==|!=|\bcase\b|\bif\b|\bswitch\b|\bmatch\b|===|!==", line):
                 hits.append((path, line.strip()[:120]))
     return hits

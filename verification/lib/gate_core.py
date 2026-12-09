@@ -3,11 +3,13 @@ import hashlib
 import http.client
 import json
 import os
+import posixpath
 import re
 import shutil
 import socket
 import subprocess
 import sys
+import tarfile
 import tempfile
 import time
 import uuid
@@ -351,8 +353,7 @@ sys.exit(1)
 
 
 _UI_AUDIT_SCRIPT = r'''
-import json, sys
-from urllib.parse import urlparse
+import json, re, sys
 from playwright.sync_api import sync_playwright
 
 url = "http://sut:8080/"
@@ -382,16 +383,13 @@ try:
         ctx = browser.new_context(viewport={"width": 1280, "height": 800})
         page = ctx.new_page()
 
-        def _route(route):
-            u = route.request.url
-            host = (urlparse(u).hostname or "").lower()
-            if u.startswith(("data:", "blob:", "about:")) or host in ("sut", "localhost", "127.0.0.1"):
-                route.continue_()
-            else:
-                audit["external_requests"].append(u[:160])
-                route.abort()
+        _EXT_URL_RX = re.compile(r"^https?://(?!(?:sut|localhost|127\.0\.0\.1)(?::|/|$))", re.IGNORECASE)
 
-        page.route("**/*", _route)
+        def _route_ext(route):
+            audit["external_requests"].append(route.request.url[:160])
+            route.abort()
+
+        page.route(_EXT_URL_RX, _route_ext)
         page.on("console", lambda m: audit["console_errors"].append(m.text[:160]) if m.type == "error" and "favicon" not in m.text.lower() else None)
         page.on("pageerror", lambda e: audit["page_errors"].append(str(e)[:160]))
         resp = page.goto(url, wait_until="networkidle", timeout=12000)
@@ -437,7 +435,7 @@ try:
             audit["unlabeled_inputs"] = int(info["unlabeled_inputs"])
             audit["text_length"] = int(info["text_length"])
             page.screenshot(path="/df-out/ui-preview.png", full_page=True)
-            page.set_viewport_size({"width": 390, "height": 844})
+            page.set_viewport_size({"width": 375, "height": 812})
             page.wait_for_timeout(150)
             ov = page.evaluate("() => Math.max(0, document.documentElement.scrollWidth - document.documentElement.clientWidth)")
             audit["mobile_overflow_px"] = int(ov or 0)
@@ -473,6 +471,162 @@ def _capture_ui_audit(run_id: str, net_name: str, out_dir: str) -> tuple[dict | 
     audit = read_json(audit_path) if os.path.isfile(audit_path) else None
     png = open(png_path, "rb").read() if os.path.isfile(png_path) else None
     return audit, png
+
+
+def _extract_image_rootfs(cand_image: str, dst_dir: str) -> None:
+    os.makedirs(dst_dir, exist_ok=True)
+    r_c = subprocess.run(["docker", "create", cand_image], capture_output=True, text=True)
+    if r_c.returncode != 0:
+        raise InfraError(f"docker create {cand_image} failed: {r_c.stderr}")
+    cid = r_c.stdout.strip()
+    try:
+        p_exp = subprocess.Popen(["docker", "export", cid], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        assert p_exp.stdout is not None
+        hardlinks: list[tuple[str, str]] = []
+        with tarfile.open(fileobj=p_exp.stdout, mode="r|*") as tf:
+            for member in tf:
+                rel = posixpath.normpath(member.name.lstrip("./"))
+                if not rel or rel == "." or rel.startswith(".."):
+                    continue
+                target = os.path.join(dst_dir, rel)
+                parent = os.path.dirname(target)
+                os.makedirs(parent, exist_ok=True)
+                if member.isdir():
+                    os.makedirs(target, exist_ok=True)
+                    os.chmod(target, (member.mode & 0o777) or 0o755)
+                elif member.issym():
+                    if os.path.lexists(target):
+                        os.unlink(target)
+                    os.symlink(member.linkname, target)
+                elif member.islnk():
+                    link_rel = posixpath.normpath(member.linkname.lstrip("./"))
+                    if link_rel and not link_rel.startswith(".."):
+                        hardlinks.append((target, os.path.join(dst_dir, link_rel)))
+                elif member.isfile():
+                    src_f = tf.extractfile(member)
+                    if src_f is not None:
+                        with open(target, "wb") as out_f:
+                            shutil.copyfileobj(src_f, out_f)
+                        mode = member.mode & 0o777
+                        os.chmod(target, mode if mode else 0o644)
+        for target, existing in hardlinks:
+            if os.path.exists(existing):
+                if os.path.lexists(target):
+                    os.unlink(target)
+                try:
+                    os.link(existing, target)
+                except OSError:
+                    shutil.copy2(existing, target)
+        _, stderr_bytes = p_exp.communicate(timeout=30)
+        if p_exp.returncode != 0:
+            raise InfraError(f"docker export {cand_image} failed: {(stderr_bytes or b'').decode('utf-8', 'replace')}")
+        os.chmod(dst_dir, 0o755)
+    finally:
+        subprocess.run(["docker", "rm", "-f", cid], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def _run_cli_organizer_check(
+    run_id: str,
+    cand_image: str,
+    user_arg: str,
+    tmp_out: str,
+    cmd_str: str,
+) -> subprocess.CompletedProcess:
+    ep0 = ""
+    workdir = ""
+    r_ins = subprocess.run(
+        ["docker", "image", "inspect", "--format", "{{json .Config}}", cand_image],
+        capture_output=True,
+        text=True,
+    )
+    if r_ins.returncode == 0 and r_ins.stdout.strip():
+        try:
+            cfg = json.loads(r_ins.stdout.strip()) or {}
+            ep = cfg.get("Entrypoint") or cfg.get("Cmd") or []
+            workdir = str(cfg.get("WorkingDir") or "")
+            if isinstance(ep, list) and ep:
+                ep0 = str(ep[0] or "")
+        except ValueError:
+            pass
+    if ep0 and not ep0.startswith("/") and workdir.startswith("/"):
+        ep0 = posixpath.normpath(posixpath.join(workdir, ep0))
+    ep_dir = posixpath.dirname(ep0) if ep0.startswith("/") else ""
+
+    has_sh = (
+        subprocess.run(
+            [
+                "docker", "run", "--rm",
+                "--label", f"darkfactory.run={run_id}",
+                "--network", "none",
+                "--user", user_arg,
+                "--entrypoint", "/bin/sh",
+                cand_image, "-c", "true",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=15,
+        ).returncode
+        == 0
+    )
+    if has_sh and "jq" not in cmd_str:
+        env_path = f"{ep_dir}:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" if ep_dir else "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+        r_direct = subprocess.run(
+            [
+                "docker", "run", "--rm",
+                "--label", f"darkfactory.run={run_id}",
+                "--network", "none",
+                "--user", user_arg,
+                "-e", f"PATH={env_path}",
+                "--entrypoint", "/bin/sh",
+                cand_image, "-c", cmd_str,
+            ],
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        if r_direct.returncode != 127:
+            return r_direct
+
+    rootfs_dir = os.path.join(tmp_out, "cand_rootfs")
+    if not os.path.isdir(rootfs_dir):
+        _extract_image_rootfs(cand_image, rootfs_dir)
+
+    mounts = ["-v", f"{rootfs_dir}:/df-cand-root:ro"]
+    sys_prefixes = ("/bin/", "/sbin/", "/usr/bin/", "/usr/sbin/", "/usr/lib/", "/lib/", "/lib64/", "/etc/", "/proc/", "/sys/", "/dev/")
+    if ep0.startswith("/") and not ep0.startswith(sys_prefixes):
+        host_ep = os.path.join(rootfs_dir, ep0.lstrip("/"))
+        if os.path.exists(host_ep):
+            mounts.extend(["-v", f"{host_ep}:{ep0}:ro"])
+
+    path_parts = ["/df-cand-root"]
+    if ep_dir and ep_dir != "/":
+        path_parts.append(f"/df-cand-root{ep_dir}")
+    path_parts.extend([
+        "/df-cand-root/usr/local/bin",
+        "/df-cand-root/usr/bin",
+        "/df-cand-root/bin",
+        "/usr/local/sbin",
+        "/usr/local/bin",
+        "/usr/sbin",
+        "/usr/bin",
+        "/sbin",
+        "/bin",
+    ])
+    return subprocess.run(
+        [
+            "docker", "run", "--rm",
+            "--label", f"darkfactory.run={run_id}",
+            "--network", "none",
+            *mounts,
+            "-e", f"PATH={':'.join(path_parts)}",
+            "--entrypoint", "sh",
+            _runner_image(),
+            "-c", cmd_str,
+        ],
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
 
 
 def _run_suite_pair(
@@ -611,20 +765,24 @@ def _run_suite_pair(
         org_out = ""
         if rc == 0 and org_checks:
             for idx, cmd_str in enumerate(org_checks, 1):
-                r_org = subprocess.run(
-                    [
-                        "docker", "run", "--rm",
-                        "--label", f"darkfactory.run={run_id}",
-                        "--network", net_name,
-                        "-e", "BASE_URL=http://sut:8080",
-                        "--entrypoint", "sh",
-                        _runner_image(),
-                        "-c", cmd_str,
-                    ],
-                    capture_output=True,
-                    text=True,
-                    timeout=30,
-                )
+                if iface == "http":
+                    r_org = subprocess.run(
+                        [
+                            "docker", "run", "--rm",
+                            "--label", f"darkfactory.run={run_id}",
+                            "--network", f"container:{proxy_name}",
+                            "-e", "BASE_URL=http://127.0.0.1:8080",
+                            "-e", "PORT=8080",
+                            "--entrypoint", "sh",
+                            _runner_image(),
+                            "-c", cmd_str,
+                        ],
+                        capture_output=True,
+                        text=True,
+                        timeout=30,
+                    )
+                else:
+                    r_org = _run_cli_organizer_check(run_id, cand_image, user_arg, tmp_out, cmd_str)
                 org_out += f"[ORG_{idx} rc={r_org.returncode}] {r_org.stdout}{r_org.stderr}\n"
                 if r_org.returncode != 0:
                     org_ok = False
@@ -733,6 +891,23 @@ def _write_outputs(
     return master_path, log_path
 
 
+def _cumulative_changed_specs(repo: str, stage: int, plan_st: dict) -> list[str]:
+    last_changed: dict[str, int] = {}
+    for s in range(2, stage + 1):
+        raw_l = _read_head_file(repo, f"plan/stage-{s}/ledger.md")
+        if not raw_l:
+            continue
+        parsed_l, _ = parse_ledger(raw_l)
+        if not parsed_l:
+            continue
+        for rid, rinfo in (parsed_l.get("reqs") or {}).items():
+            if rinfo.get("status") == "CHANGED":
+                last_changed[rid] = s
+    for rid in (plan_st.get("changed_reqs") or []):
+        last_changed[rid] = max(last_changed.get(rid, 0), stage)
+    return [f"{rid}:{stg}" for rid, stg in sorted(last_changed.items())]
+
+
 def _execute_gate_once(run_id: str) -> tuple[dict, str, dict | None, bytes | None]:
     repo = _repo()
     turn = read_json(os.path.join(state_dir(), "turn", "gate-verifier.json"))
@@ -761,7 +936,7 @@ def _execute_gate_once(run_id: str) -> tuple[dict, str, dict | None, bytes | Non
         + [r for wid, winfo in plan_st.get("wo", {}).items() if winfo.get("status") == "ACCEPTED" for r in winfo.get("reqs", [])]
         + wo_reqs
     ))
-    changed_reqs = list(plan_st.get("changed_reqs") or [])
+    changed_reqs = _cumulative_changed_specs(repo, n, plan_st)
     sc_hash = scope_hash(scope)
 
     gate_sh_path = os.path.join(repo, "verification", "gate.sh")

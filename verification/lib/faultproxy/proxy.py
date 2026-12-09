@@ -356,5 +356,6 @@ if __name__ == "__main__":
     flush_stats()
     ThreadingHTTPServer.allow_reuse_address = True
     ThreadingHTTPServer.daemon_threads = True
+    ThreadingHTTPServer.request_queue_size = 128
     srv = ThreadingHTTPServer(("0.0.0.0", PORT), FaultProxyHandler)
     srv.serve_forever()

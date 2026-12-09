@@ -54,8 +54,11 @@ DENY_ALL = [(r"--no-verify", "hooks are mandatory"), (GIT_WRITE_TEXT, "git write
 DENY_SEAT = {
     "core-builder": [(r"\bverification\b", "outside the builder's view"), (r"/opt/darkfactory", "operator files"),
                      (r"\bdocker\s+(run|create)\b(?![^|;&\n]*--network[ =]none)", "docker run needs --network none")],
-    "lead-architect": [(r"\bdocker\b", "use bin/preflight or gate.sh")],
-    "gate-verifier": [(r"\bdocker\b", "gate.sh runs containers"), (r"(>|\btee\b)\s*\S*stage-\d", "never write service code")],
+    "lead-architect": [(r"\bdocker\b", "use bin/preflight or gate.sh"),
+                       (r"\bverification\b", "outside the architect's view")],
+    "gate-verifier": [(r"\bdocker\b", "gate.sh runs containers"),
+                      (r"(>|\btee\b)\s*\S*stage-\d", "never write service code"),
+                      (r"(?<![A-Za-z0-9_-])(?<!plan/)(?<!verification/)(?<!review/)stage-\d+\b", "black-box isolation: stage-*/ is unreadable by gate-verifier")],
     "craft-reviewer": [(r"\bdocker\b", "gate.sh runs containers; read review/stage-*/ui-audit.json and stage-*/ source"),
                        (r"\bverification\b", "outside the craft-reviewer's view"),
                        (r"(>|\btee\b)\s*\S*(stage-\d|plan/|verification/)", "read-only on service code, plan, and verification")],
@@ -202,7 +205,8 @@ def kill_group(pgid):
 def run(cmd, shell, timeout, log, record=True, on_start=None):
     with open(log, "wb") as f:
         p = subprocess.Popen(cmd, shell=shell, stdin=subprocess.DEVNULL, stdout=f, stderr=subprocess.STDOUT,
-                             start_new_session=True, executable="/bin/bash" if shell else None, cwd=REPO)
+                             start_new_session=True, executable="/bin/bash" if shell else None, cwd=REPO,
+                             env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"})
         if on_start:
             on_start(p.pid)
         try:

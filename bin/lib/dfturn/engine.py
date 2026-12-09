@@ -278,8 +278,15 @@ def _format_send(to: str, msg: str) -> str:
 
 
 def _format_work(case: str, stage: int, wo: str, attempt: int, task: str, next_cmd: str) -> str:
-    if len(task) > 3500:
-        task = task[:3460] + "\n...[truncated; inspect file path]"
+    max_task = 3500 if case == "DISPATCH" else 6000
+    max_text = 3780 if case == "DISPATCH" else 6400
+    trunc_note = (
+        f"\n...[truncated; read full specification in plan/stage-{stage}/dispatch.md]"
+        if case == "DISPATCH"
+        else "\n...[truncated; inspect file path]"
+    )
+    if len(task) > max_task:
+        task = task[: max(200, max_task - len(trunc_note))] + trunc_note
     text = (
         f"OUTCOME: WORK\n"
         f"CASE: {case}\n"
@@ -287,9 +294,9 @@ def _format_work(case: str, stage: int, wo: str, attempt: int, task: str, next_c
         f"TASK:\n{task}\n"
         f"NEXT: {next_cmd}"
     )
-    if len(text) > 4000:
-        over = len(text) - 3960
-        task = task[: max(200, len(task) - over)] + "\n...[truncated]"
+    if len(text) > max_text:
+        over = len(text) - (max_text - len(trunc_note) - 4)
+        task = task[: max(200, len(task) - over)] + trunc_note
         text = (
             f"OUTCOME: WORK\n"
             f"CASE: {case}\n"
@@ -491,6 +498,20 @@ def _auto_protocol_reissue(
     n = st["stage"]
     st = json.loads(json.dumps(st))
     cur = st["current"]
+    if cur == "CRAFT":
+        st["craft_review"] = "SKIPPED"
+        return _close_stage_done(
+            repo,
+            st,
+            in_key,
+            in_tag,
+            extra_summary=[f"{summary_prefix}: auto-closed after CRAFT protocol recovery"],
+            extra_env=extra_env,
+        )
+    if cur.startswith("WO-POLISH") or st.get("craft_review") == "POLISH_IN_PROGRESS":
+        return _abort_polish_and_close_stage(
+            repo, st, in_key, in_tag, summary_prefix, extra_env=extra_env
+        )
     if st.get("interventions", 0) >= st.get("icap", 5):
         return _auto_block_stage(
             repo,
@@ -503,15 +524,6 @@ def _auto_protocol_reissue(
         )
     st["interventions"] = st.get("interventions", 0) + 1
     state_rel = f"plan/stage-{n}/state.json"
-    if cur == "CRAFT":
-        st["craft_review"] = "SKIPPED"
-        return _close_stage_done(
-            repo,
-            st,
-            in_key,
-            in_tag,
-            extra_summary=[f"{summary_prefix}: auto-closed after CRAFT protocol recovery"],
-        )
     if cur.startswith("TESTS"):
         t_rev = next_tests_revision(cur, events)
         new_wo = f"TESTS.r{t_rev}"
@@ -603,7 +615,7 @@ def _auto_retest_weak(
         idx = st["wo_order"].index(cur)
         st["wo_order"].insert(idx + 1, child_id)
         st["retest_reqs"] = list(old_wo["reqs"])
-    st["changed_reqs"] = []
+    st["clarified_reqs"] = []
     st["current"] = new_tests
     state_rel = f"plan/stage-{n}/state.json"
     _write_repo_file(repo, state_rel, json.dumps(st, indent=2) + "\n")
@@ -680,6 +692,7 @@ def _close_stage_done(
     in_key: str,
     in_tag: str,
     extra_summary: list[str] | None = None,
+    extra_env: dict[str, str] | None = None,
 ) -> tuple[str, str, str]:
     n = st_new["stage"]
     builder_sha = st_new.get("last_accepted_sha") or ""
@@ -731,6 +744,57 @@ def _close_stage_done(
         to=to,
         paths=[state_rel, report_rel, "plan/frozen"],
         summary_lines=summary,
+        extra_env=extra_env,
+    )
+
+
+def _abort_polish_and_close_stage(
+    repo: str,
+    st: dict,
+    in_key: str,
+    in_tag: str,
+    why: str,
+    extra_env: dict[str, str] | None = None,
+) -> tuple[str, str, str]:
+    n = st["stage"]
+    st_new = json.loads(json.dumps(st))
+    accepted_sha = st_new.get("last_accepted_sha")
+    if accepted_sha:
+        gitops.restore_dir(repo, f"stage-{n}", accepted_sha)
+        head_tree = gitops.git(repo, "rev-parse", "--verify", "-q", f"HEAD:stage-{n}", check=False).stdout.strip()
+        acc_tree = gitops.git(repo, "rev-parse", "--verify", "-q", f"{accepted_sha}:stage-{n}", check=False).stdout.strip()
+        if acc_tree and head_tree != acc_tree:
+            rb_subj = f"S{n}/WO-POLISH.rb/A1/ROLLBACK -> ROLLBACK in:B"
+            rb_body = format_commit_body(
+                to="@lead-architect",
+                stage=n,
+                wo="WO-POLISH.rb",
+                attempt=1,
+                artifacts=f"stage-{n}",
+                action="ROLLBACK",
+                reason="NONE",
+                summary_lines=[f"Restored stage-{n}/ to last accepted {accepted_sha[:7]} after polish abort"],
+            )
+            gitops.commit(
+                repo=repo,
+                author="core-builder",
+                subject=rb_subj,
+                paths=(f"stage-{n}",),
+                body=rb_body,
+                turn=True,
+                extra_env=extra_env,
+            )
+    for wid, winfo in (st_new.get("wo") or {}).items():
+        if wid.startswith("WO-POLISH") and winfo.get("status") != "ACCEPTED":
+            winfo["status"] = "SUPERSEDED"
+    st_new["craft_review"] = "SKIPPED"
+    return _close_stage_done(
+        repo,
+        st_new,
+        in_key,
+        in_tag,
+        extra_summary=[f"Craft polish skipped after {why}; restored stage-{n}/ to verified {str(accepted_sha or '')[:7]}"],
+        extra_env=extra_env,
     )
 
 
@@ -899,6 +963,9 @@ def _handle_auto_lead(repo: str, st: dict, events: list[dict], hdr: dict) -> tup
         )
 
     if action in ("ESCALATE", "BLOCKED"):
+        cur_wo = str(st.get("current") or "")
+        if cur_wo.startswith("WO-POLISH") or st.get("craft_review") == "POLISH_IN_PROGRESS":
+            return _abort_polish_and_close_stage(repo, st, in_key, in_tag, f"{action} ({reason})")
         if reason == "INFRA" or st.get("interventions", 0) >= st.get("icap", 5):
             why = "INFRA failure" if reason == "INFRA" else f"intervention cap {st.get('icap')} reached"
             return _auto_block_stage(repo, st, in_key, in_tag, reason if reason != "NONE" else "INFRA", [f"Stage {n} blocked: {why}"])
@@ -913,6 +980,18 @@ def _handle_auto_lead(repo: str, st: dict, events: list[dict], hdr: dict) -> tup
 
 
 DISPATCH_INLINE_MAX = 2200
+SHELL_BUDGET_RULE = (
+    "Shell rule: NEVER place pipes/chains (|, &&, ;, ||) outside quotes — always use "
+    "`bin/run <id> -- <cmd>` or `bin/run <id> -c '<pipeline>'`. Keep reasoning concise and write modular files one tool call at a time."
+)
+
+
+def _prior_stage_test_files(repo: str, stage: int) -> list[str]:
+    out: list[str] = []
+    for s in range(1, stage):
+        files = _read_head_tree_files(repo, f"verification/stage-{s}/")
+        out.extend(sorted(p for p in files if p.endswith(".py")))
+    return out
 
 
 def _build_task_block(repo: str, case: str, stage: int, st: dict | None, wo: str, attempt: int, extra: dict) -> tuple[str, str]:
@@ -923,25 +1002,25 @@ def _build_task_block(repo: str, case: str, stage: int, st: dict | None, wo: str
         if len(raw_body) > DISPATCH_INLINE_MAX:
             inline_body = (
                 raw_body[:DISPATCH_INLINE_MAX].rstrip()
-                + "\n...[truncated; read the full incoming BAND dispatch message above so no requirement is dropped]..."
+                + f"\n...[truncated; read full specification in plan/stage-{stage}/dispatch.md via read tool so zero requirements or data-testid attributes are missed]..."
             )
         else:
             inline_body = raw_body
         prev_ledger = f"plan/stage-{stage - 1}/ledger.md" if stage > 1 and _read_head_file(repo, f"plan/stage-{stage - 1}/ledger.md") else "none"
         task = (
-            f"Previous ledger: {prev_ledger}\n"
+            f"Previous ledger: {prev_ledger} | Full dispatch file: plan/stage-{stage}/dispatch.md\n"
             f"Write plan/stage-{stage}/ledger.md and plan/stage-{stage}/wo.md.\n"
+            f"{SHELL_BUDGET_RULE}\n"
             "Ledger grammar:\n"
             "  INTERFACE: http|cli|unspecified\n"
             "  HEALTH: <path>|tcp|<cli args>|unspecified\n"
             "  CONSTRAINT: <stack/runtime/port/Dockerfile constraint from dispatch> (one line per constraint)\n"
-            "  ORGANIZER_CHECK: <command> (OMIT unless the exact command appears verbatim in Dispatch)\n"
-            "  ASSUMPTION-<xx>: <pin ambiguous API error keys, filter/pagination params, persistence, or semantic UI controls>\n"
+            "  ORGANIZER_CHECK: <command> (OMIT unless verbatim in Dispatch)\n"
+            "  ASSUMPTION-<xx>: <pin ambiguous API error keys, filter/pagination params, persistence, or missing UI data-testid>\n"
             "  REQ-<xx> | NEW|CHANGED|BASELINE | <observable> | <black-box check> | \"<quote>\"\n"
-            "WO grammar (<=3 REQs each, every NEW/CHANGED REQ in exactly one WO):\n"
+            "UI contract: copy EVERY explicit route, param, & `data-testid` from Dispatch verbatim into REQ-<xx>; add ASSUMPTION-UI-<xx> ONLY for unspecified interactive UI controls/stats. Do NOT invent next-stage features (no overshoot).\n"
+            "WO grammar (<=3 REQs/WO, 6-12 cohesive REQs across 2-4 WOs; every NEW/CHANGED REQ in exactly one WO):\n"
             "  WO-<xx> | REQ-<xx>[, REQ-<yy>] | <goal> | <done-when>\n"
-            "Slicing note: prefer cohesive feature-level REQs (typically 6-12 REQs grouped into 2-4 WOs, <=3 REQs per WO) "
-            "so closely coupled storage/API/UI behaviors are verified together instead of over-fragmenting into 15+ micro-REQs.\n"
             "Dispatch:\n"
             f"{inline_body}"
         )
@@ -952,10 +1031,23 @@ def _build_task_block(repo: str, case: str, stage: int, st: dict | None, wo: str
     reqs_map = parsed_ledger["reqs"] if parsed_ledger else {}
 
     if case == "WRITE_TESTS":
-        listed = list(dict.fromkeys((st.get("changed_reqs") or []) + (st.get("retest_reqs") or []))) if wo.startswith("TESTS.r") else []
+        listed = list(dict.fromkeys((st.get("clarified_reqs") or []) + (st.get("retest_reqs") or []))) if wo.startswith("TESTS.r") else []
         if not listed:
             listed = [rid for rid in (parsed_ledger["req_order"] if parsed_ledger else []) if reqs_map[rid]["status"] in ("NEW", "CHANGED")]
         rows = [reqs_map[r]["raw"] for r in listed if r in reqs_map]
+        exempt_ids = sorted(
+            set(st.get("changed_reqs") or [])
+            | set(st.get("clarified_reqs") or [])
+            | set(st.get("retest_reqs") or [])
+        )
+        prior_tests = _prior_stage_test_files(repo, stage) if stage > 1 else []
+        prior_line = f"Prior stage test files ({len(prior_tests)}): {', '.join(prior_tests[:12])}\n" if prior_tests else ""
+        assump_map = (parsed_ledger or {}).get("assumptions") or {}
+        assump_block = (
+            "Pinned assumptions & UI contracts:\n" + "\n".join(f"  {k}: {v}" for k, v in assump_map.items()) + "\n"
+            if assump_map
+            else ""
+        )
         verdict_hint = ""
         if wo.startswith("TESTS.r"):
             v_raw = (_read_head_file(repo, "review/VERDICT.md") or "").strip()
@@ -966,18 +1058,23 @@ def _build_task_block(repo: str, case: str, stage: int, st: dict | None, wo: str
                     f"{v_raw[:1500]}\n"
                 )
         task = (
-            f"Test dir: verification/stage-{stage}/ (files test_*.py, each test needs @pytest.mark.req('REQ-xx'))\n"
+            f"Test dir: verification/stage-{stage}/ (files test_*.py, each test needs @pytest.mark.req('REQ-xx'); prefer 1 REQ per test fn so future CHANGED REQs supersede cleanly)\n"
+            f"{prior_line}"
             f"Fixtures: base_url, http, page, run_cli\n"
+            f"{SHELL_BUDGET_RULE}\n"
+            "No-host-server rule: NEVER start mock servers or run pytest on the WSL host in WRITE_TESTS — author tests from plan/stage-"
+            f"{stage}/{{ledger.md,dispatch.md}} and commit via `bin/run commit -- bin/turn commit`; gate.sh executes them in Docker during VERIFY.\n"
             "Shared container note: ALL pytest tests (including prior stage BASELINE tests) share ONE live container with persistent state. "
             "NEVER assert exact global collection counts (e.g., len(tasks) == 0, len(tasks) == 2, len(done_tasks) == N). "
             "Always assert membership/exclusion of the specific unique IDs/titles created inside that test "
             "(e.g., assert all(t['done'] is True for t in tasks) and {id1, id2}.issubset(ids) and id3 not in ids).\n"
-            "Playwright note: page.wait_for_load_state(...) returns None — never wrap it in assert. "
-            "In Python Playwright 1.50, pass arg= as keyword and a JS arrow function '(a) => ...' to page.wait_for_function (never a string expression, which strict CSP blocks with EvalError); "
-            "prefer page.locator(...).wait_for() or page.wait_for_timeout(...) over time.sleep().\n"
-            "Quality coverage note: include boundary/malformed inputs (e.g., whitespace-only strings, invalid IDs/params), "
-            "XSS escaping checks when HTML renders user strings, and Playwright UI verification asserting visible <body> text/headings & interactive flows when UI routes exist.\n"
-            f"Exempt REQs (rewrite allowed): {', '.join(sorted(set((st.get('changed_reqs') or []) + (st.get('retest_reqs') or [])))) or 'none'}\n"
+            "UI selector & Playwright rule: target `[data-testid=\"...\"]` pinned in ledger.md (`REQ-<xx>` and `ASSUMPTION-UI-<xx>`) at container level "
+            "(do not assume label and number share a single leaf <span>); on UI assertion failure include visible `[data-testid]` values + `page.locator('body').inner_text()[:400]`. "
+            "page.wait_for_load_state(...) returns None (never wrap in assert); pass `arg=` keyword + JS arrow `(a) => ...` to wait_for_function (CSP blocks eval strings).\n"
+            "Quality coverage note: include boundary/malformed inputs (whitespace-only strings, invalid IDs/params), "
+            "XSS escaping checks when HTML renders user strings, concurrent writes if specified, and Playwright UI flows when UI routes exist.\n"
+            f"{assump_block}"
+            f"Exempt REQs (rewrite allowed): {', '.join(exempt_ids) or 'none'}\n"
             f"{verdict_hint}"
             f"Target REQs ({len(rows)}):\n" + "\n".join(rows)
         )
@@ -999,17 +1096,26 @@ def _build_task_block(repo: str, case: str, stage: int, st: dict | None, wo: str
             if constraints
             else f"  (none in ledger; check plan/stage-{stage}/dispatch.md for stack/runtime constraints)"
         )
+        assump_map = (parsed_ledger or {}).get("assumptions") or {}
+        assump_lines = (
+            ["Pinned assumptions (implement every ASSUMPTION-UI data-testid & contract verbatim):", *(f"  {k}: {v}" for k, v in assump_map.items())]
+            if assump_map
+            else []
+        )
         lines = [
             f"Work dir: stage-{stage}/",
             f"INTERFACE: {st.get('interface')}   HEALTH: {st.get('health')}",
             f"Constraints:\n{constraints_text}",
+            *assump_lines,
             "Dockerfile note: if using a multi-stage Dockerfile with an `AS test` stage, place `AS test` BEFORE the final runtime stage (the final stage must run the service via CMD/ENTRYPOINT).",
-            "Shell note: every bash command MUST start with `bin/run <label> -- <cmd>` (or `bin/run <label> -c '<shell>'` for cd/pipes). Never start background servers (`&`) or run `pkill -f`; verify via `bin/run pre -- bin/preflight`.",
+            f"{SHELL_BUDGET_RULE} Never start background servers (&) or run pkill -f; verify via `bin/run pre -- bin/preflight`.",
             "Offline & static-scan note: vendor third-party deps via `bin/run vf -- bin/vendor-fetch stage-<n>` before offline `--network none` builds; never embed external CDN/network URLs in HTML/CSS/JS/code (RFC 2606 example domains only if needed; localhost/127.0.0.1/0.0.0.0 allowed).",
-            "Craft & UX standards: (1) If serving HTML UI, deliver a polished, responsive, INTERACTIVE self-contained UI (working create/update/delete/filter controls wired to the API via inline JS, clean CSS hierarchy, empty/error states, accessible labels, zero external CDNs) while keeping SSR content intact. (2) Defensive HTTP: reject whitespace-only required strings (400), cap request body size (<=2MB -> 413), return JSON 400/404/405 with charset=utf-8, send X-Content-Type-Options: nosniff + CSP, escape HTML, set socket timeouts + SIGTERM shutdown, and keep modules clean (>250 LOC split cleanly).",
+            "Craft & UX standards: (1) If serving HTML UI, implement every `data-testid` from ledger REQ/ASSUMPTION-UI verbatim on a responsive (375px-safe, 0px horizontal overflow), accessible UI with race-safe fetch (AbortController/seq counter) and SSR content intact. "
+            "(2) Defensive HTTP & SIGKILL durability: reject whitespace-only required strings (400), cap bodies <=2MB (413), JSON 400/404/405 charset=utf-8, send X-Content-Type-Options: nosniff + CSP, escape HTML, use SQLite `WAL` + `synchronous=FULL` + `busy_timeout=5000` + `BEGIN IMMEDIATE` (no SQLITE_BUSY under 50-way burst or SIGKILL data loss), make `/_test/reset` synchronous if specified, set socket timeouts + SIGTERM shutdown. "
+            "(3) Modularity & anti-overshoot: keep modules <300 LOC cleanly split, preserve prior-stage schema compatibility, and implement ONLY current-stage ledger requirements.",
             f"Keep green REQs: {', '.join(keep_ids) or 'none'}",
             f"Allowlisted base images:\n{base_imgs}",
-            f"Target REQs:\n" + "\n".join(target_rows),
+            "Target REQs:\n" + "\n".join(target_rows),
         ]
         if wo == "WO-POLISH":
             craft_md = (_read_head_file(repo, f"review/stage-{stage}/craft-review.md") or "").strip()
@@ -1034,6 +1140,8 @@ def _build_task_block(repo: str, case: str, stage: int, st: dict | None, wo: str
             f"Candidate SHA: {extra['commit_sha']}\n"
             f"WO: {wo}   Attempt: {attempt}/3\n"
             f"Scope REQs: {', '.join(scope)}\n"
+            f"{SHELL_BUDGET_RULE}\n"
+            f"Black-box isolation: stage-*/ and /var/factory/ are unreadable by gate-verifier; derive ## DEFECTS strictly from verification/gate.sh output, review/VERDICT.md frontmatter, and plan/stage-{stage}/ledger.md.\n"
             "Run: bin/run gate -- verification/gate.sh run\n"
             "After gate.sh finishes: if ACCEPT, run `bin/run commit -- bin/turn commit` immediately; "
             "if REJECT, fill ONLY the `## DEFECTS` section of `review/VERDICT.md` (do NOT edit verification/ tests), "
@@ -1053,13 +1161,14 @@ def _build_task_block(repo: str, case: str, stage: int, st: dict | None, wo: str
         )
         task = (
             f"Audit stage-{stage}/ (functional gate PASSED; last accepted {st.get('last_accepted_sha', '')[:12]})\n"
+            f"{SHELL_BUDGET_RULE}\n"
             f"Ledger: plan/stage-{stage}/ledger.md\n"
             f"Stage source files ({len(stage_files)}): {', '.join(stage_files[:20])}\n"
             f"UI preview screenshot: review/stage-{stage}/ui-preview.png\n"
             f"UI audit JSON (review/stage-{stage}/ui-audit.json):\n{(audit_raw or 'none (CLI or non-HTML)')[:1200]}\n"
             f"Write review/stage-{stage}/craft-review.md (VERDICT: APPROVED or POLISH + 1-5 concrete file:line items).\n"
-            "Approve if interactive UX, defensive HTTP/security, lifecycle hygiene, and modularity are already strong; "
-            "otherwise request CRAFT_POLISH (max 1 cycle, strictly compatible with ledger REQs & CONSTRAINTs)."
+            "Verify 375px mobile overflow=0, data-testid fidelity to ledger.md, SQLite WAL/BEGIN IMMEDIATE concurrency/SIGKILL durability, and <300 LOC modular hygiene. "
+            "Approve immediately if strong; request CRAFT_POLISH (max 1 cycle) only for concrete UX/security/modularity wins strictly compatible with ledger.md (never request unrequested future-stage features)."
         )
         return task, "bin/run commit -- bin/turn commit --action CRAFT_APPROVED (or --action CRAFT_POLISH)"
 
@@ -1071,6 +1180,7 @@ def _build_task_block(repo: str, case: str, stage: int, st: dict | None, wo: str
         note = extra.get("note") or "none"
         task = (
             f"Trigger: {case}   Reason: {extra.get('reason')}\n"
+            f"{SHELL_BUDGET_RULE}\n"
             f"Budget: interventions {st.get('interventions', 0)}/{st.get('icap', 5)}, "
             f"repairs {rev_st.get('repairs_sent', 0)}/{rev_st.get('cap', 6)}\n"
             f"Last verdicts: {', '.join(verdicts) or 'none'}\n"
@@ -1361,6 +1471,8 @@ def cmd_begin() -> tuple[str, int]:
                 stage_init_sha = gitops.stage_init(repo, n) if n > 1 else None
                 if prev_turn.get("key") != dkey:
                     _reset_seat_work(repo, seat, n)
+                disp_text = body if body.endswith("\n") else body + "\n"
+                _write_repo_file(repo, f"plan/stage-{n}/dispatch.md", disp_text)
                 task, next_cmd = _build_task_block(
                     repo, "DISPATCH", n, None, "PLAN", 1,
                     {"dispatch_path": disp_path, "dispatch_body": body},
@@ -1403,7 +1515,29 @@ def cmd_begin() -> tuple[str, int]:
         return out_text, 0
 
 
-def _check_verifier_req_coverage(repo: str, stage: int, listed_reqs: list[str], py_sources: dict[str, str]) -> list[str]:
+def _cumulative_last_changed_stage(repo: str, stage: int, cur_ledger: dict | None = None) -> dict[str, int]:
+    last_changed: dict[str, int] = {}
+    for s in range(2, stage + 1):
+        parsed_l = cur_ledger if (s == stage and cur_ledger is not None) else None
+        if parsed_l is None:
+            raw_l = _read_head_file(repo, f"plan/stage-{s}/ledger.md")
+            if raw_l:
+                parsed_l, _ = parse_ledger(raw_l)
+        if not parsed_l:
+            continue
+        for rid, rinfo in (parsed_l.get("reqs") or {}).items():
+            if rinfo.get("status") == "CHANGED":
+                last_changed[rid] = s
+    return last_changed
+
+
+def _check_verifier_req_coverage(
+    repo: str,
+    stage: int,
+    listed_reqs: list[str],
+    py_sources: dict[str, str],
+    parsed_ledger: dict | None = None,
+) -> list[str]:
     inv, inv_errs = guards.test_inventory(py_sources)
     if inv_errs:
         return inv_errs
@@ -1414,6 +1548,36 @@ def _check_verifier_req_coverage(repo: str, stage: int, listed_reqs: list[str], 
     missing = [r for r in listed_reqs if r not in covered]
     if missing:
         return [f"missing collected tests for REQs: {', '.join(missing)}"]
+    if stage >= 2 and parsed_ledger:
+        last_changed = _cumulative_last_changed_stage(repo, stage, parsed_ledger)
+        base_reqs = [
+            rid for rid in (parsed_ledger.get("req_order") or [])
+            if parsed_ledger["reqs"][rid]["status"] == "BASELINE"
+        ]
+        if base_reqs:
+            cum_covered: set[str] = set()
+            for s in range(1, stage + 1):
+                if s == stage:
+                    s_inv = inv
+                else:
+                    raw_files = _read_head_tree_files(repo, f"verification/stage-{s}/")
+                    s_py = {k: v.decode("utf-8", errors="replace") for k, v in raw_files.items() if k.endswith(".py")}
+                    if not s_py:
+                        continue
+                    s_inv, s_errs = guards.test_inventory(s_py)
+                    if s_errs:
+                        continue
+                for reqs, n_asserts, skipped in s_inv.values():
+                    if skipped or n_asserts <= 0:
+                        continue
+                    if any(r in last_changed and s < last_changed[r] for r in reqs):
+                        continue
+                    cum_covered.update(reqs)
+            missing_base = [r for r in base_reqs if r not in cum_covered]
+            if missing_base:
+                return [
+                    f"missing active collected tests for BASELINE REQs after CHANGED-REQ superseding (add coverage in verification/stage-{stage}/): {', '.join(missing_base)}"
+                ]
     return []
 
 
@@ -1443,7 +1607,12 @@ def _is_len_subscript(expr: ast.AST) -> bool:
     )
 
 
-def _check_verifier_test_ast(wt_py: dict[str, str], interface: str = "") -> list[str]:
+def _check_verifier_test_ast(
+    wt_py: dict[str, str],
+    interface: str = "",
+    changed_reqs: set[str] | None = None,
+    baseline_reqs: set[str] | None = None,
+) -> list[str]:
     errs: list[str] = []
     for rel in sorted(wt_py):
         src = wt_py[rel]
@@ -1475,6 +1644,14 @@ def _check_verifier_test_ast(wt_py: dict[str, str], interface: str = "") -> list
                     errs.append(
                         f"{rel}:{node.lineno}: do not assert empty global HTTP collection (len(...[...]) == 0) on a shared container; assert membership/exclusion of test-created IDs"
                     )
+    if changed_reqs and baseline_reqs:
+        inv, _ = guards.test_inventory(wt_py)
+        for fn_id, (reqs, _, _) in inv.items():
+            rset = set(reqs)
+            if (rset & changed_reqs) and (rset & baseline_reqs):
+                errs.append(
+                    f"{fn_id}: do not combine CHANGED and BASELINE @pytest.mark.req on the same test function; split into separate test functions"
+                )
     return errs
 
 
@@ -1579,6 +1756,7 @@ def cmd_commit(argv: list[str]) -> tuple[str, int]:
                 "interventions": 0,
                 "baseline_reqs": [rid for rid in ledger["req_order"] if ledger["reqs"][rid]["status"] == "BASELINE"],
                 "changed_reqs": [rid for rid in ledger["req_order"] if ledger["reqs"][rid]["status"] == "CHANGED"],
+                "clarified_reqs": [],
                 "retest_reqs": [],
                 "last_accepted_sha": None,
                 "stage_init_sha": turn.get("stage_init_sha"),
@@ -1624,18 +1802,25 @@ def cmd_commit(argv: list[str]) -> tuple[str, int]:
 
             ledger_raw = _read_head_file(repo, f"plan/stage-{n}/ledger.md") or ""
             parsed_ledger, _ = parse_ledger(ledger_raw)
-            listed = list(dict.fromkeys((st.get("changed_reqs") or []) + (st.get("retest_reqs") or []))) if wo.startswith("TESTS.r") else []
+            listed = list(dict.fromkeys((st.get("clarified_reqs") or []) + (st.get("retest_reqs") or []))) if wo.startswith("TESTS.r") else []
             if not listed:
                 listed = [rid for rid in parsed_ledger["req_order"] if parsed_ledger["reqs"][rid]["status"] in ("NEW", "CHANGED")]
-            ast_errs = _check_verifier_test_ast(wt_py, interface=str(st.get("interface") or ""))
+            cur_changed = {rid for rid in parsed_ledger["req_order"] if parsed_ledger["reqs"][rid]["status"] == "CHANGED"}
+            cur_baseline = {rid for rid in parsed_ledger["req_order"] if parsed_ledger["reqs"][rid]["status"] == "BASELINE"}
+            ast_errs = _check_verifier_test_ast(
+                wt_py,
+                interface=str(st.get("interface") or ""),
+                changed_reqs=cur_changed,
+                baseline_reqs=cur_baseline,
+            )
             if ast_errs:
                 raise RefusedError("; ".join(ast_errs))
 
-            cov_errs = _check_verifier_req_coverage(repo, n, listed, wt_py)
+            cov_errs = _check_verifier_req_coverage(repo, n, listed, wt_py, parsed_ledger=parsed_ledger)
             if cov_errs:
                 raise RefusedError("; ".join(cov_errs))
 
-            exempt = set(st.get("changed_reqs") or []) | set(st.get("retest_reqs") or [])
+            exempt = set(st.get("changed_reqs") or []) | set(st.get("clarified_reqs") or []) | set(st.get("retest_reqs") or [])
             s_errs = guards.strengthen_only(head_py, wt_py, retest=exempt)
             if s_errs:
                 raise RefusedError("strengthen-only failed: " + "; ".join(s_errs))
@@ -1892,7 +2077,7 @@ def cmd_commit(argv: list[str]) -> tuple[str, int]:
                 idx = st_new["wo_order"].index(cur)
                 st_new["wo_order"].insert(idx + 1, child_id)
                 st_new["retest_reqs"] = retest_ids
-                st_new["changed_reqs"] = []
+                st_new["clarified_reqs"] = []
                 st_new["current"] = f"TESTS.r{t_rev}"
                 st_new["interventions"] = st_new.get("interventions", 0) + 1
                 _write_repo_file(repo, state_rel, json.dumps(st_new, indent=2) + "\n")
@@ -1926,7 +2111,11 @@ def cmd_commit(argv: list[str]) -> tuple[str, int]:
                 }
                 idx = st_new["wo_order"].index(cur)
                 st_new["wo_order"].insert(idx + 1, child_id)
-                st_new["changed_reqs"] = changed
+                st_new["changed_reqs"] = list(dict.fromkeys(
+                    [rid for rid in new_ledger["req_order"] if new_ledger["reqs"][rid]["status"] == "CHANGED"]
+                    + list(changed)
+                ))
+                st_new["clarified_reqs"] = list(changed)
                 st_new["retest_reqs"] = []
                 st_new["current"] = f"TESTS.r{t_rev}"
                 st_new["interventions"] = st_new.get("interventions", 0) + 1
@@ -2056,6 +2245,7 @@ def cmd_emergency() -> tuple[str, int]:
                 "interventions": 0,
                 "baseline_reqs": [],
                 "changed_reqs": [],
+                "clarified_reqs": [],
                 "retest_reqs": [],
                 "last_accepted_sha": None,
                 "stage_init_sha": turn.get("stage_init_sha"),

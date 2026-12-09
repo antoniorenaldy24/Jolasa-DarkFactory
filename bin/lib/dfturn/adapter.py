@@ -316,8 +316,10 @@ class DarkFactoryAdapter(OpencodeAdapter):
         self._active_turn_key: str | None = None
         self._active_reinject_nudge: str | None = None
         self._session_turn_keys: dict[str, str] = {}
+        self._seen_session_msg_ids: dict[str, set[str]] = {}
         self._force_fresh_session: set[str] = set()
-        self._max_steps_per_turn: int = int(os.environ.get("DF_MAX_STEPS_PER_TURN", "40"))
+        self._max_steps_per_turn: int = int(os.environ.get("DF_MAX_STEPS_PER_TURN", "28"))
+        self._max_session_steps: int = int(os.environ.get("DF_MAX_SESSION_STEPS", "42"))
         self._max_guard_rejections: int = int(os.environ.get("DF_MAX_GUARD_REJECTIONS", "4"))
 
     async def _preflight_server(self) -> None:
@@ -345,11 +347,15 @@ class DarkFactoryAdapter(OpencodeAdapter):
         )
         session_id = str(session["id"])
         async with self._state_lock:
+            old_sid = str(getattr(room_state, "session_id", "") or "")
+            if old_sid:
+                self._seen_session_msg_ids.pop(old_sid, None)
             self._forget_session(room_state)
             room_state.session_id = session_id
             room_state.seed.confirm()
             self._room_by_session[session_id] = room_id
             self._session_turn_keys[room_id] = active_key
+            self._seen_session_msg_ids[session_id] = set()
             self._force_fresh_session.discard(room_id)
         return session_id
 
@@ -373,7 +379,7 @@ class DarkFactoryAdapter(OpencodeAdapter):
             return
         turn._df_aborted = True
         turn.last_error_message = reason
-        if "max_guard_rejections" in reason:
+        if "max_guard_rejections" in reason or "max_session_steps_exceeded" in reason:
             self._force_fresh_session.add(room_id)
         await self._abort_turn(turn, reason)
         self._finish_turn(room_state)
@@ -381,12 +387,20 @@ class DarkFactoryAdapter(OpencodeAdapter):
     async def _handle_message_update(self, room_state: Any, info: Any) -> None:
         await super()._handle_message_update(room_state, info)
         turn = room_state.turn
-        if (
-            turn is not None
-            and self._max_steps_per_turn > 0
-            and len(turn.assistant_message_ids) > self._max_steps_per_turn
-            and not getattr(turn, "_df_aborted", False)
-        ):
+        if turn is None or getattr(turn, "_df_aborted", False):
+            return
+        sid = str(getattr(room_state, "session_id", "") or "")
+        if sid:
+            seen = self._seen_session_msg_ids.setdefault(sid, set())
+            seen.update(str(mid) for mid in turn.assistant_message_ids)
+            if self._max_session_steps > 0 and len(seen) > self._max_session_steps:
+                self._force_fresh_session.add(room_state.room_id)
+                await self._abort_room_turn(
+                    room_state.room_id,
+                    f"max_session_steps_exceeded ({self._max_session_steps})",
+                )
+                return
+        if self._max_steps_per_turn > 0 and len(turn.assistant_message_ids) > self._max_steps_per_turn:
             await self._abort_room_turn(
                 room_state.room_id,
                 f"max_steps_exceeded ({self._max_steps_per_turn})",
@@ -496,11 +510,52 @@ class DarkFactoryAdapter(OpencodeAdapter):
         rec = read_json(self._room_file(), {}) or {}
         return rec.get("room_id")
 
+    def _worktree_hint(self) -> str:
+        try:
+            p = subprocess.run(
+                ["git", "-C", self._repo, "status", "--short", "-uall"],
+                text=True,
+                capture_output=True,
+                timeout=5,
+                check=False,
+            )
+            if p.returncode != 0:
+                return "(worktree status unavailable)"
+            lines = [
+                ln.strip()
+                for ln in (p.stdout or "").splitlines()
+                if ln.strip() and "/vendor/" not in f"/{ln}"
+            ]
+            if not lines:
+                return "(clean worktree)"
+            preview = "; ".join(lines[:12])
+            extra = f" (+{len(lines) - 12} more)" if len(lines) > 12 else ""
+            return f"{preview}{extra}"
+        except Exception:
+            return "(worktree status unavailable)"
+
+    async def _retry_band_send(self, op: Any) -> Any:
+        delays = (1.0, 2.0, 4.0)
+        for idx in range(len(delays) + 1):
+            try:
+                return await op()
+            except asyncio.CancelledError:
+                raise
+            except (BandToolError, PermissionError, ValueError, TypeError):
+                raise
+            except Exception as exc:
+                code = getattr(exc, "status_code", getattr(exc, "status", None))
+                if isinstance(code, int) and 400 <= code < 500 and code != 429:
+                    raise
+                if idx >= len(delays):
+                    raise
+                await asyncio.sleep(delays[idx])
+
     async def _post_via_tools(self, tools: Any, to_target: str, message: str) -> None:
         hmap = load_handle_map()
         handle = resolve_band_handle(to_target, hmap)
         mentions = [{"handle": handle}] if handle else None
-        await tools.send_message(message, mentions=mentions)
+        await self._retry_band_send(lambda: tools.send_message(message, mentions=mentions))
 
     async def _post_unsolicited(self, room_id: str, to_target: str, message: str) -> None:
         rest = self.require_rest_client(self._rest)
@@ -508,7 +563,7 @@ class DarkFactoryAdapter(OpencodeAdapter):
         handle = resolve_band_handle(to_target, hmap)
         mentions = [ChatMessageRequestMentionsItem(handle=handle)] if handle else []
         req = ChatMessageRequest(content=message, mentions=mentions)
-        await rest.agent_api_messages.create_agent_chat_message(room_id, message=req)
+        await self._retry_band_send(lambda: rest.agent_api_messages.create_agent_chat_message(room_id, message=req))
 
     def _spawn_bg(self, coro: Any) -> None:
         task = asyncio.create_task(coro)
@@ -686,19 +741,23 @@ class DarkFactoryAdapter(OpencodeAdapter):
             )
             self._active_turn_key = turn_key
             self._active_preturn_output = pre.get("raw_output") or ""
-            is_same_key_continuation = bool(
-                turn_key
-                and self._session_turn_keys.get(room_id) == turn_key
-                and room_id not in self._force_fresh_session
-            )
+            same_key_prior = bool(turn_key and self._session_turn_keys.get(room_id) == turn_key)
+            is_same_key_continuation = same_key_prior and room_id not in self._force_fresh_session
             if is_same_key_continuation:
                 self._active_reinject_nudge = (
                     f"[DarkFactory Continuation on {turn_key}]: Your prior edits and tool results are already in this session. "
+                    f"Worktree status: {self._worktree_hint()}. "
                     "Do NOT re-read unchanged files or repeat passing checks — finish the remaining action, run `bin/run commit -- bin/turn commit ...`, "
                     "and send the printed MESSAGE verbatim via BAND now."
                 )
             else:
                 self._active_reinject_nudge = None
+                if same_key_prior and room_id in self._force_fresh_session:
+                    self._active_preturn_output = (
+                        f"{self._active_preturn_output}\n\n"
+                        f"[Fresh Session Rotation — Prior edits preserved on disk. Worktree status: {self._worktree_hint()}. "
+                        "Inspect modified files directly instead of starting from scratch.]"
+                    ).strip()
             try:
                 await super().on_turn(
                     messages,
@@ -714,6 +773,14 @@ class DarkFactoryAdapter(OpencodeAdapter):
             except Exception:
                 pass
             finally:
+                rs = getattr(self, "_rooms", {}).get(room_id)
+                cur_sid = str(getattr(rs, "session_id", "") or "")
+                if (
+                    cur_sid
+                    and self._max_session_steps > 0
+                    and len(self._seen_session_msg_ids.get(cur_sid, ())) >= self._max_session_steps
+                ):
+                    self._force_fresh_session.add(room_id)
                 self._active_preturn_output = None
                 self._active_turn_key = None
                 self._active_reinject_nudge = None

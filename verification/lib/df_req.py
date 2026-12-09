@@ -43,15 +43,31 @@ def pytest_collection_modifyitems(config, items):
     scope_raw = (config.getoption("--df-req-scope") or "").strip()
     changed_raw = (config.getoption("--df-req-changed") or "").strip()
     scope = {r.strip() for r in scope_raw.split(",") if r.strip()} if scope_raw else set()
-    changed = {r.strip() for r in changed_raw.split(",") if r.strip()} if changed_raw else set()
 
-    newest_stage_for_changed: dict[str, int] = {}
-    if changed:
+    last_changed_stage: dict[str, int] = {}
+    bare_changed: set[str] = set()
+    if changed_raw:
+        for tok in changed_raw.split(","):
+            tok = tok.strip()
+            if not tok:
+                continue
+            if ":" in tok:
+                rid_part, stg_part = tok.rsplit(":", 1)
+                rid_clean = rid_part.strip()
+                if rid_clean and stg_part.strip().isdigit():
+                    stg_num = int(stg_part.strip())
+                    last_changed_stage[rid_clean] = max(last_changed_stage.get(rid_clean, 0), stg_num)
+                elif rid_clean:
+                    bare_changed.add(rid_clean)
+            else:
+                bare_changed.add(tok)
+
+    if bare_changed:
         for item in items:
             s = _stage_num(item)
             for r in _item_reqs(item):
-                if r in changed:
-                    newest_stage_for_changed[r] = max(newest_stage_for_changed.get(r, 0), s)
+                if r in bare_changed:
+                    last_changed_stage[r] = max(last_changed_stage.get(r, 0), s)
 
     kept = []
     deselected = []
@@ -59,20 +75,12 @@ def pytest_collection_modifyitems(config, items):
     for item in items:
         reqs = _item_reqs(item)
         s = _stage_num(item)
+        if last_changed_stage and any(r in last_changed_stage and s < last_changed_stage[r] for r in reqs):
+            deselected.append(item)
+            continue
         if scope and not any(r in scope for r in reqs):
             deselected.append(item)
             continue
-        if changed:
-            effective = []
-            for r in reqs:
-                if r in changed:
-                    if s == newest_stage_for_changed.get(r, s):
-                        effective.append(r)
-                else:
-                    effective.append(r)
-            if scope and not any(r in scope for r in effective):
-                deselected.append(item)
-                continue
         kept.append(item)
         for r in reqs:
             req_counts[r] = req_counts.get(r, 0) + 1

@@ -123,9 +123,9 @@ def _run_gate(repo, state, cfg) -> tuple[int, str, dict]:
     return p.returncode, out, rc
 
 
-def _bootstrap_to_verify(tmp_path, *, ledger_text: str, wo_text: str, test_file_rel: str, test_code: str, service_files: dict[str, str]):
+def _bootstrap_to_verify(tmp_path, *, ledger_text: str, wo_text: str, test_file_rel: str, test_code: str, service_files: dict[str, str], dispatch_text: str = "Build service"):
     repo, state, cfg = _setup_repo(tmp_path)
-    _preturn(repo, state, cfg, "lead-architect", "@human", "m-d1", "Build service")
+    _preturn(repo, state, cfg, "lead-architect", "@human", "m-d1", dispatch_text)
     _write(repo, "plan/stage-1/ledger.md", ledger_text)
     _write(repo, "plan/stage-1/wo.md", wo_text)
     rc, out = _commit(repo, state, cfg, "lead-architect")
@@ -619,3 +619,121 @@ def test_never_calls_sut():
     assert receipt["route"] == "ESCALATE", out
     assert receipt["reason"] == "WEAK_TESTS", out
     assert receipt["metrics"]["requests_seen"] == 0
+
+
+def test_t12_organizer_check_http_localhost_curl_jq_and_cli_scratch(tmp_path):
+    # 1. HTTP candidate verified with curl localhost:8080 + jq inside df-runner:v1
+    app_py = """import json
+from http.server import BaseHTTPRequestHandler, HTTPServer
+class H(BaseHTTPRequestHandler):
+    def log_message(self, *a): return
+    def do_GET(self):
+        if self.path == '/health':
+            body = json.dumps({'ok': True, 'v': '1.3.3'}).encode()
+            self.send_response(200)
+            self.send_header('Content-Type', 'application/json')
+            self.send_header('Content-Length', str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        if self.path == '/info':
+            body = json.dumps({'service': 'jolasa', 'ok': True}).encode()
+            self.send_response(200)
+            self.send_header('Content-Type', 'application/json')
+            self.send_header('Content-Length', str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        self.send_response(404); self.end_headers()
+HTTPServer(('0.0.0.0', 8080), H).serve_forever()
+"""
+    org_http_cmd = "curl -fsS http://localhost:8080/health | jq -e '.ok == true'"
+    repo_h, state_h, cfg_h = _bootstrap_to_verify(
+        tmp_path / "http",
+        ledger_text=(
+            "INTERFACE: http\n"
+            "HEALTH: /health\n"
+            f"ORGANIZER_CHECK: {org_http_cmd}\n"
+            'REQ-01 | NEW | GET /health returns ok true | http get /health | "health"\n'
+        ),
+        wo_text="WO-01 | REQ-01 | Health | GET /health returns 200\n",
+        test_file_rel="verification/stage-1/test_org_http.py",
+        test_code="""import pytest
+
+@pytest.mark.req('REQ-01')
+def test_health(http, base_url):
+    r = http.get(base_url + '/health')
+    assert r.status_code == 200 and r.json().get('ok') is True
+    r2 = http.get(base_url + '/info')
+    assert r2.status_code == 200 and r2.json().get('service') == 'jolasa' 
+""",
+        service_files={
+            "stage-1/app.py": app_py,
+            "stage-1/Dockerfile": 'FROM python:3.12-alpine\nCOPY app.py /app.py\nCMD ["python3", "/app.py"]\n',
+        },
+        dispatch_text=f"Build HTTP service.\nOrganizer check: {org_http_cmd}\n",
+    )
+    rc_h, out_h, receipt_h = _run_gate(repo_h, state_h, cfg_h)
+    assert rc_h == 0, out_h
+    assert receipt_h["verdict"] == "ACCEPT", out_h
+    assert receipt_h["metrics"]["organizer_checks_ok"] is True
+
+    # 2. CLI static Go binary in FROM scratch verified via ORGANIZER_CHECK + df-execd
+    main_go = r"""package main
+import (
+    "fmt"
+    "os"
+)
+func main() {
+    if len(os.Args) > 1 && os.Args[1] == "--version" {
+        fmt.Println(`{"version":"1.3.3"}`)
+        return
+    }
+    if len(os.Args) > 1 && os.Args[1] == "--fail" {
+        os.Exit(2)
+    }
+    fmt.Println("usage: mycli [--version|--help]")
+}
+"""
+    dockerfile_scratch = (
+        "FROM golang:1.23-alpine AS build\n"
+        "WORKDIR /src\n"
+        "COPY go.mod main.go /src/\n"
+        "RUN CGO_ENABLED=0 GOOS=linux go build -o /mycli /src/main.go\n"
+        "FROM scratch\n"
+        "COPY --from=build /mycli /mycli\n"
+        'ENTRYPOINT ["/mycli"]\n'
+    )
+    org_cli_cmd = "mycli --version | jq -e '.version == \"1.3.3\"'"
+    repo_c, state_c, cfg_c = _bootstrap_to_verify(
+        tmp_path / "cli_scratch",
+        ledger_text=(
+            "INTERFACE: cli\n"
+            "HEALTH: --help\n"
+            f"ORGANIZER_CHECK: {org_cli_cmd}\n"
+            'REQ-01 | NEW | mycli prints version JSON | mycli --version | "version"\n'
+        ),
+        wo_text="WO-01 | REQ-01 | CLI version | mycli --version\n",
+        test_file_rel="verification/stage-1/test_org_cli.py",
+        test_code="""import json, pytest
+
+@pytest.mark.req('REQ-01')
+def test_cli_version(run_cli):
+    rc_v, out_v, _ = run_cli(["--version"])
+    assert rc_v == 0
+    assert json.loads(out_v)["version"] == "1.3.3"
+    rc_b, _, _ = run_cli(["--fail"])
+    assert rc_b != 0
+""",
+        service_files={
+            "stage-1/go.mod": "module mycli\n\ngo 1.23\n",
+            "stage-1/main.go": main_go,
+            "stage-1/Dockerfile": dockerfile_scratch,
+        },
+        dispatch_text=f"Build CLI tool.\nOrganizer check: {org_cli_cmd}\n",
+    )
+    rc_c, out_c, receipt_c = _run_gate(repo_c, state_c, cfg_c)
+    assert rc_c == 0, out_c
+    assert receipt_c["verdict"] == "ACCEPT", out_c
+    assert receipt_c["metrics"]["organizer_checks_ok"] is True
+

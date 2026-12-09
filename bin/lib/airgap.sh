@@ -64,7 +64,11 @@ df_offline_build() {
   if [ -n "$target" ]; then
     extra+=(--target "$target")
   fi
-  docker build --no-cache --network none --pull=false "${extra[@]}" -t "$tag" "$ctx"
+  if [[ "${DF_ALLOW_BUILD_NET:-0}" == "1" ]]; then
+    docker build --no-cache --pull=false "${extra[@]}" -t "$tag" "$ctx"
+  else
+    docker build --no-cache --network none --pull=false "${extra[@]}" -t "$tag" "$ctx"
+  fi
 }
 
 df_offline_build_cached() {
@@ -75,7 +79,11 @@ df_offline_build_cached() {
   if [ -n "$target" ]; then
     extra+=(--target "$target")
   fi
-  docker build --network none --pull=false "${extra[@]}" -t "$tag" "$ctx"
+  if [[ "${DF_ALLOW_BUILD_NET:-0}" == "1" ]]; then
+    docker build --pull=false "${extra[@]}" -t "$tag" "$ctx"
+  else
+    docker build --network none --pull=false "${extra[@]}" -t "$tag" "$ctx"
+  fi
 }
 
 df_resolve_user_args() {

@@ -1,39 +1,45 @@
-# Dark Factory Blueprint — V1.2.2 (final, frozen)
+# JOLASA Dark Factory — V1.3.3
 
-V1.2.2 adalah paket final, dibuat setelah re-audit V1.2.1:
-- **Neon XHigh:** GO.
-- **Carbon High:** mandat GO.
+Autonomous 4-seat Dark Factory (**Topology D: Dual-Gate**, open-weight `<= 32B` `qwen/qwen3.8-27b`) engineered for deterministic black-box verification, multi-stage software evolution (`Stage 1 -> Stage 4`), and auditable engineering craft.
 
-Isinya patch bootstrap Tahap 2 yang diminta kedua auditor: bug lokal `ref/` ditutup, ditambah 26 tes regresi dan simulator yang menjalankan kode `ref/` asli. **Mandat tidak berubah dari V1.2.1 dan dibekukan** (`FREEZE.md`). Langkah berikutnya implementasi Tahap 2.
+See [FACTORY.md](FACTORY.md) for the full architecture blueprint, seat ownership matrix, security isolation model, and Dual-Gate workflow.
 
-## Isi
+## Key Capabilities (V1.3.3)
 
-| Path | Isi |
-|---|---|
-| `V1.2.2-DISPOSITION.md` | Konvergensi, reproduksi klaim, disposition matrix 13 butir, hasil, serah terima Tahap 2 |
-| `FREEZE.md` | Daftar file beku + SHA-256 (mandat, kontrak, `ref/`) |
-| `STAGE2-INFRASTRUCTURE-CONTRACT.md` | Kontrak normatif Tahap 2 (English): 44 acceptance test, 9 VERIFY LOCALLY |
-| `mandates/` | 3 mandat final: ≈1.050 / 1.231 / 1.160 token |
-| `ref/` | Conformance kit yang menjadi fondasi Tahap 2: `dfref` (gitops, hookcheck, guards, route, inbox, outbox, procs, atomic), `.githooks`, `bin/run`. **99 tes** |
-| `sim/` | `protocol_sim_v12.py` (model protokol, 15 skenario × 1.000 run) dan `ref_coupled_sim.py` (model yang sama melalui `dfref.outbox` asli) beserta hasilnya |
-| `repro/` | Probe yang mereproduksi klaim re-audit V1.1, V1.2 dan V1.2.1 terhadap kode lama di `history/` |
-| `tools/` | `lint12.py` + penghitung token |
-| `history/` | V1.1, V1.2, V1.2.1 (dokumen, mandat, ref, sim) untuk jejak audit |
+- **Topology D 4-Seat Dual-Gate Orchestration:** `@lead-architect`, `@gate-verifier`, `@core-builder`, and `@craft-reviewer` coordinated by deterministic host hooks (`bin/preturn-hook`, `bin/turn`, `bin/outbox-hook`, `bin/run`, `.githooks/*`) with zero-drop baton accounting.
+- **Offline Multi-Layer Gate (`verification/gate.sh`):** Diff audit + anti-gaming/repro-hardcoding guards -> static external-URL scan -> offline (`--network none`) Docker build & Phase A readiness -> isolated (`--internal`) cumulative pytest suite (`df_req`) + verbatim `ORGANIZER_CHECK` (`curl`/`wget`/`jq` HTTP `localhost` + `FROM scratch` CLI) -> parallel `M1`/`M2`/`M3` mutation smoke -> Playwright `375px` UI/CSP/nosniff audit.
+- **Multi-Stage `CHANGED` & Craft Safety:** Cumulative `REQ-xx:stage` superseding across Stages 1–4, `clarified_reqs` separation on `--retest`/`WEAK_TESTS`, `32 KB` dispatch materialization (`plan/stage-<n>/dispatch.md`), `ASSUMPTION-UI` observable pinning, and automatic `last_accepted_sha` git rollback if optional `WO-POLISH` fails or stalls.
+- **Strict Read/Tool Isolation & Low-Cost Session Control:** Closed `external_directory`, disabled `glob`/`grep` path-bypass vectors, `PYTHONDONTWRITEBYTECODE=1`, `ThreadingHTTPServer.request_queue_size = 128`, `Near AI` -> `Chutes` FP8 routing, per-seat output caps, and cumulative session rotation (`DF_MAX_SESSION_STEPS=42`).
 
-## Menjalankan bukti (Linux/WSL2, Python 3.10+, git)
+## Repository Layout
+
+| Path | Contents |
+| :--- | :--- |
+| `FACTORY.md` | Authoritative Topology D 4-seat architecture, invariants, and gate specification |
+| `mandates/` | Frozen seat mandates (`lead-architect.md`, `core-builder.md`, `gate-verifier.md`) + `craft-reviewer.md` |
+| `bin/` | Host control plane (`run`, `turn`, `preturn-hook`, `outbox-hook`, `preflight`, `vendor-fetch`, `lib/dfturn/`, `lib/dfref/`, `lib/airgap.sh`) |
+| `verification/` | Gate harness (`gate.sh`, `lib/gate_core.py`, `lib/df_req.py`, `lib/faultproxy/`, `lib/execd/`, `lib/runner/`) |
+| `.githooks/` | Mandatory `pre-commit` and `commit-msg` hooks enforcing seat ownership, frozen stages, and protocol headers |
+| `tools/` | `lint12.py` (mandate invariants), `export_evidence.py` (audit scorecard generator) |
+| `tests/` & `ref/tests/` | Conformance (99 frozen tests) + orchestration, security, Docker gate, and Topology D regression suites |
+| `FREEZE.md`, `STAGE2-INFRASTRUCTURE-CONTRACT.md`, `ref/` | Frozen V1.2.2 baseline specification & conformance kit (`23/23` SHA-256 verified) |
+
+## Local Verification & Evidence Export
 
 ```bash
-python3 -m pytest -q ref/tests                              # 99 passed
-python3 tools/lint12.py mandates/                           # PASS x3
-python3 sim/protocol_sim_v12.py 1000                        # 0 DEADLOCK/CORRUPT/LIVELOCK/terminal ganda
-python3 sim/ref_coupled_sim.py 300                          # dfref asli: 0 re-inject melewati cap, 0 baton hilang
-python3 repro/v1.2.1/probe_v121.py history/v1.2.1           # klaim re-audit V1.2.1 pada kode lama
-sed -n '/^```$/,/^```$/p' FREEZE.md | grep -v '```' | sha256sum -c   # integritas freeze
+# 1. Verify frozen V1.2.2 conformance artifacts (23/23 OK)
+sed -n '/^```$/,/^```$/p' FREEZE.md | grep -v '```' | sha256sum -c
+
+# 2. Verify mandate structural invariants (PASS x3)
+python3 tools/lint12.py mandates/
+
+# 3. Verify offline host readiness & manifest integrity
+/opt/darkfactory/factory-ctl doctor .
+
+# 4. Run full test suite (unit + conformance + live Docker gate)
+pytest -q ref/tests tests/ --ignore=tests/test_gate_docker.py
+pytest -q tests/test_gate_docker.py
+
+# 5. Generate evidence scorecard from completed stages (and optional room.json)
+python3 tools/export_evidence.py --repo . --output EVIDENCE-SCORECARD.md
 ```
-
-## Tahap 2: urutan kerja
-
-1. VERIFY LOCALLY #1–#3 (kontrak §14): hook adapter + posting sebagai seat; `turn_timeout_s` dan timeout bash OpenCode; Docker air-gap + sidecar + Chromium di WSL2.
-2. Promosikan `ref/` → `bin/lib/dfref`, `.githooks/`, `bin/run`.
-3. Bangun `bin/turn`, lalu `verification/gate.sh` + `df-faultproxy` + `df-execd`, lalu `bin/preflight` + `bin/vendor-fetch`.
-4. Jalankan acceptance test T1–T44, lalu dry run 2 stage dengan model 9B (T17).
