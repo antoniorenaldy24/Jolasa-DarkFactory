@@ -10,6 +10,7 @@ import time
 from dfref import gitops, guards, inbox, outbox, procs
 from dfref.atomic import read_json, write_json
 from dfref.paths import SEATS, state_dir
+from dfturn import secretscan
 from dfturn.plan import (
     base_wo_id,
     diff_ledger_reqs,
@@ -308,6 +309,9 @@ def _format_work(case: str, stage: int, wo: str, attempt: int, task: str, next_c
 
 
 def _write_repo_file(repo: str, rel: str, content: str | bytes) -> None:
+    """Bytes are restored or copied verbatim (already scanned). Text that bin/turn writes is made
+    safe for the organizers' credential scan first (V1.3.4 T3), so its own commits never trip
+    the pre-commit content gate."""
     full = os.path.join(repo, rel)
     os.makedirs(os.path.dirname(full), exist_ok=True)
     if isinstance(content, bytes):
@@ -315,7 +319,14 @@ def _write_repo_file(repo: str, rel: str, content: str | bytes) -> None:
             f.write(content)
     else:
         with open(full, "w", encoding="utf-8", newline="\n") as f:
-            f.write(content)
+            f.write(secretscan.safe_repo_text(rel, content))
+
+
+def _dispatch_text(raw: str) -> str:
+    """The dispatch as committed to plan/stage-N/dispatch.md, shown to the lead and validated
+    against: one trailing newline, credential-shaped literals redacted (V1.3.4 T3)."""
+    raw = raw or ""
+    return secretscan.redact(raw if raw.endswith("\n") else raw + "\n", config=False)
 
 
 def _stash_and_reset_file(repo: str, rel: str) -> None:
@@ -408,7 +419,11 @@ def _commit_event(
     note: str | None = None,
     extra_env: dict[str, str] | None = None,
 ) -> tuple[str, str, str]:
-    artifacts = "none" if (empty or not paths) else ", ".join(paths)
+    # V1.3.4 T3: the room log is scanned like any repo file, so nothing credential-shaped goes
+    # into an event (commit body and BAND message alike), whatever a seat put in a note.
+    artifacts = secretscan.redact("none" if (empty or not paths) else ", ".join(paths), config=False)
+    summary_lines = [secretscan.redact(str(line), config=False) for line in summary_lines]
+    note = secretscan.redact(note, config=False) if note else note
     subject = format_commit_subject(in_key, out_action, in_tag)
     body = format_commit_body(
         to=to,
@@ -984,6 +999,13 @@ SHELL_BUDGET_RULE = (
     "Shell rule: NEVER place pipes/chains (|, &&, ;, ||) outside quotes — always use "
     "`bin/run <id> -- <cmd>` or `bin/run <id> -c '<pipeline>'`. Keep reasoning concise and write modular files one tool call at a time."
 )
+# V1.3.4 T3: the organizers scan the repo and the room log for credential shapes.
+CREDENTIAL_RULE = (
+    "Credential rule: never write a credential-shaped literal (a Bearer value, an sk- key, a cloud or git token, "
+    "user:password in a URL) in any file or command, and never assign a value to a *KEY/*TOKEN/*SECRET/*PASSWORD "
+    "name in a config file (Dockerfile, .env, .json, .yml); build test values at run time and read real ones from "
+    "the environment. bin/turn commit refuses files the organizers' scan would flag."
+)
 
 
 def _prior_stage_test_files(repo: str, stage: int) -> list[str]:
@@ -1073,6 +1095,7 @@ def _build_task_block(repo: str, case: str, stage: int, st: dict | None, wo: str
             "page.wait_for_load_state(...) returns None (never wrap in assert); pass `arg=` keyword + JS arrow `(a) => ...` to wait_for_function (CSP blocks eval strings).\n"
             "Quality coverage note: include boundary/malformed inputs (whitespace-only strings, invalid IDs/params), "
             "XSS escaping checks when HTML renders user strings, concurrent writes if specified, and Playwright UI flows when UI routes exist.\n"
+            f"{CREDENTIAL_RULE}\n"
             f"{assump_block}"
             f"Exempt REQs (rewrite allowed): {', '.join(exempt_ids) or 'none'}\n"
             f"{verdict_hint}"
@@ -1110,6 +1133,7 @@ def _build_task_block(repo: str, case: str, stage: int, st: dict | None, wo: str
             "Dockerfile note: if using a multi-stage Dockerfile with an `AS test` stage, place `AS test` BEFORE the final runtime stage (the final stage must run the service via CMD/ENTRYPOINT).",
             f"{SHELL_BUDGET_RULE} Never start background servers (&) or run pkill -f; verify via `bin/run pre -- bin/preflight`.",
             "Offline & static-scan note: vendor third-party deps via `bin/run vf -- bin/vendor-fetch stage-<n>` before offline `--network none` builds; never embed external CDN/network URLs in HTML/CSS/JS/code (RFC 2606 example domains only if needed; localhost/127.0.0.1/0.0.0.0 allowed).",
+            CREDENTIAL_RULE,
             "Craft & UX standards: (1) If serving HTML UI, implement every `data-testid` from ledger REQ/ASSUMPTION-UI verbatim on a responsive (375px-safe, 0px horizontal overflow), accessible UI with race-safe fetch (AbortController/seq counter) and SSR content intact. "
             "(2) Defensive HTTP & SIGKILL durability: reject whitespace-only required strings (400), cap bodies <=2MB (413), JSON 400/404/405 charset=utf-8, send X-Content-Type-Options: nosniff + CSP, escape HTML, use SQLite `WAL` + `synchronous=FULL` + `busy_timeout=5000` + `BEGIN IMMEDIATE` (no SQLITE_BUSY under 50-way burst or SIGKILL data loss), make `/_test/reset` synchronous if specified, set socket timeouts + SIGTERM shutdown. "
             "(3) Modularity & anti-overshoot: keep modules <300 LOC cleanly split, preserve prior-stage schema compatibility, and implement ONLY current-stage ledger requirements.",
@@ -1471,11 +1495,11 @@ def cmd_begin() -> tuple[str, int]:
                 stage_init_sha = gitops.stage_init(repo, n) if n > 1 else None
                 if prev_turn.get("key") != dkey:
                     _reset_seat_work(repo, seat, n)
-                disp_text = body if body.endswith("\n") else body + "\n"
+                disp_text = _dispatch_text(body)
                 _write_repo_file(repo, f"plan/stage-{n}/dispatch.md", disp_text)
                 task, next_cmd = _build_task_block(
                     repo, "DISPATCH", n, None, "PLAN", 1,
-                    {"dispatch_path": disp_path, "dispatch_body": body},
+                    {"dispatch_path": disp_path, "dispatch_body": disp_text.rstrip("\n")},
                 )
                 outbox.set_slot(seat, dkey, "WORK_PENDING")
                 author = sender if sender.startswith("@") else f"@{sender}"
@@ -1720,7 +1744,7 @@ def cmd_commit(argv: list[str]) -> tuple[str, int]:
                 raise RefusedError("; ".join(w_errs))
             disp_src = os.path.join(state_dir(), "inbox", f"dispatch-stage-{n}.md")
             disp_rel = f"plan/stage-{n}/dispatch.md"
-            disp_body = open(disp_src, encoding="utf-8").read() if os.path.isfile(disp_src) else ""
+            disp_body = _dispatch_text(open(disp_src, encoding="utf-8").read()) if os.path.isfile(disp_src) else ""
             prior_ids = _prior_stage_req_ids(repo, n)
             v_errs = validate_dispatch_plan(ledger, wos, prior_ids, dispatch_body=disp_body)
             if v_errs:
@@ -2261,7 +2285,7 @@ def cmd_emergency() -> tuple[str, int]:
             _write_repo_file(repo, report_rel, render_stage_report(st_block, []))
             paths = [state_rel, report_rel]
             if os.path.isfile(disp_src):
-                _write_repo_file(repo, disp_rel, open(disp_src, encoding="utf-8").read())
+                _write_repo_file(repo, disp_rel, _dispatch_text(open(disp_src, encoding="utf-8").read()))
                 paths.append(disp_rel)
             to = route_for("STAGE_BLOCKED", st_block["dispatch_author"])
             _, target, text = _commit_event(

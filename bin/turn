@@ -5,7 +5,10 @@ import sys
 _here = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(_here, "lib"))
 
+from dfref.gitops import GitError
 from dfturn.engine import RefusedError, cmd_begin, cmd_commit, cmd_emergency, cmd_sweep
+
+HOOK_TAG = "pre-commit REFUSED: "
 
 
 def main(argv: list[str]) -> int:
@@ -30,6 +33,16 @@ def main(argv: list[str]) -> int:
             return 2
     except RefusedError as exc:
         print(f"REFUSED: {exc}")
+        return 3
+    except GitError as exc:
+        # V1.3.4 T3: a refusal by the pre-commit hook (credential scan, ownership, size) is
+        # something the seat can fix; show the hook's lines instead of a traceback.
+        refused = [line.split(HOOK_TAG, 1)[1] for line in exc.out.splitlines() if HOOK_TAG in line]
+        if not refused:
+            raise
+        print("REFUSED: the commit hook rejected these files; fix them, then run the same bin/turn command again:")
+        for line in refused[:20]:
+            print(f"- {line}")
         return 3
     print(text)
     return rc

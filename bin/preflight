@@ -13,6 +13,7 @@ sys.path.insert(0, os.path.join(_here, "lib"))
 
 from dfref import gitops, guards
 from dfref.atomic import read_json
+from dfturn import secretscan
 from dfref.paths import state_dir
 
 
@@ -132,6 +133,13 @@ def main() -> int:
             print("PREFLIGHT_FAIL: static_scan detected external host(s):", file=sys.stderr)
             for rel, host in hits[:20]:
                 print(f"  {rel}: {host}", file=sys.stderr)
+            return 1
+
+        cred = secretscan.scan_tree(tmp_dir, prefix=f"stage-{stage}/")
+        if cred:
+            print("PREFLIGHT_FAIL: the organizers' credential scan would flag these files:", file=sys.stderr)
+            for rel, name in cred[:20]:
+                print(f"  {secretscan.refusal(rel, name)}", file=sys.stderr)
             return 1
 
         r = subprocess.run([airgap, "allowlist", dockerfile])

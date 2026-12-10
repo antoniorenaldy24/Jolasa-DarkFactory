@@ -1,6 +1,7 @@
 """Reference .githooks/pre-commit and commit-msg logic (contract §8, V1.2).
 Runs inside the hook process, so GIT_INDEX_FILE (bin/turn's private index) is inherited."""
 import json, os, re, subprocess
+from dfturn import secretscan        # bin/lib/dfturn: ref/lib has no dfturn to shadow it
 from .paths import SEATS, INFRA_PREFIXES, CRED_RX, BUILD_RX, MAX_BYTES, SUBJECT_RX, state_dir
 
 EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
@@ -39,6 +40,36 @@ def staged():
     base = "HEAD" if _head() else EMPTY_TREE
     rows = _git("diff", "--cached", "--name-status", "--no-renames", base).splitlines()
     return [(r.split("\t", 1)[0], r.split("\t", 1)[1]) for r in rows if r]
+
+
+def credential_hits():
+    """V1.3.4 T3: [(path, pattern)] for the regular files this commit adds or changes, scanned
+    like the organizers' credential check. All blobs are read with one `git cat-file --batch`."""
+    base = "HEAD" if _head() else EMPTY_TREE
+    raw = subprocess.run(["git", "diff", "--cached", "--raw", "-z", "--no-renames", "--no-abbrev", base],
+                         capture_output=True).stdout
+    toks, want = raw.split(b"\0"), []
+    for meta, path in zip(toks[0::2], toks[1::2]):
+        fields = meta[1:].split() if meta.startswith(b":") else []
+        if len(fields) < 5:
+            continue
+        rel = path.decode("utf-8", "surrogateescape")
+        if fields[4][:1] in (b"A", b"M", b"T") and fields[1] in (b"100644", b"100755") and secretscan.scannable(rel):
+            want.append((fields[3].decode(), rel))
+    if not want:
+        return []
+    out = subprocess.run(["git", "cat-file", "--batch"], input=("\n".join(s for s, _ in want) + "\n").encode(),
+                         capture_output=True).stdout
+    hits, pos = [], 0
+    for _, rel in want:
+        nl = out.index(b"\n", pos)
+        head, pos = out[pos:nl].split(), nl + 1
+        if len(head) != 3:                      # "<sha> missing"
+            continue
+        size = int(head[2])
+        hits += [(rel, name) for name in secretscan.scan_path(rel, out[pos:pos + size])]
+        pos += size + 1
+    return hits
 
 
 def _frontmatter(text):
@@ -161,6 +192,8 @@ def check_pre_commit():
                     errs.append(f"{p}: schema/stage mismatch")
             except ValueError:
                 errs.append(f"{p}: invalid JSON")
+    for p, name in credential_hits():           # seat commits only: operator and factory-bot returned above
+        errs.append(secretscan.refusal(p, name))
     if any(p == "plan/frozen" and st == "D" for st, p in changes):
         errs.append("plan/frozen cannot be deleted")
     if ("M", "plan/frozen") in changes:

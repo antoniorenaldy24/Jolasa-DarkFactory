@@ -20,6 +20,7 @@ sys.path.insert(0, os.path.join(_ROOT, "bin", "lib"))
 
 from dfref import gitops, guards, route
 from dfref.atomic import read_json, write_json
+from dfturn import secretscan
 from dfref.paths import INFRA_PREFIXES, SEATS, state_dir
 from dfturn.plan import (
     extract_defects_section,
@@ -845,7 +846,10 @@ def _write_outputs(
     master_dir = os.path.join(state_dir(), "receipts")
     os.makedirs(master_dir, exist_ok=True)
     master_path = os.path.join(master_dir, f"{n}-{wo}-a{k}.json")
-    raw_bytes = (json.dumps(receipt, indent=2, sort_keys=True) + "\n").encode("utf-8")
+    # V1.3.4 T3: receipts are JSON config to the organizers' scan; `=` is written as \u003d
+    # (a test id such as `[api_key=x]` would read as an env-assignment) and the master and
+    # its repo copy stay byte-identical.
+    raw_bytes = (secretscan.safe_json_text(json.dumps(receipt, indent=2, sort_keys=True)) + "\n").encode("utf-8")
     tmp = f"{master_path}.tmp.{os.getpid()}"
     with open(tmp, "wb") as f:
         f.write(raw_bytes)
@@ -860,7 +864,7 @@ def _write_outputs(
         f.write(raw_bytes)
 
     if ui_audit is not None:
-        audit_bytes = (json.dumps(ui_audit, indent=2, sort_keys=True) + "\n").encode("utf-8")
+        audit_bytes = (secretscan.safe_json_text(json.dumps(ui_audit, indent=2, sort_keys=True)) + "\n").encode("utf-8")
         with open(os.path.join(master_dir, f"{n}-{wo}-a{k}-ui-audit.json"), "wb") as f:
             f.write(audit_bytes)
         if receipt.get("verdict") == "ACCEPT":
@@ -881,7 +885,7 @@ def _write_outputs(
     else:
         body = "\n## DEFECTS\n\nnone\n"
     with open(verdict_full, "w", encoding="utf-8", newline="\n") as f:
-        f.write(fm + body)
+        f.write(secretscan.redact(fm + body, config=False))
 
     log_dir = os.path.join(state_dir(), "logs", "gate")
     os.makedirs(log_dir, exist_ok=True)

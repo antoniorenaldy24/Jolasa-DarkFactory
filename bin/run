@@ -10,6 +10,7 @@ _here = os.path.dirname(os.path.abspath(__file__))
 sys.path[:0] = [os.path.join(_here, "lib"), os.path.join(os.path.dirname(_here), "lib")]   # repo bin/lib or ref/lib
 from dfref.atomic import write_json, read_json          # noqa: E402
 from dfref import procs, outbox                         # noqa: E402
+from dfturn import secretscan                           # noqa: E402
 
 STATE = os.environ.get("DF_STATE", "/var/factory")
 SEAT = os.environ.get("DF_SEAT", "unknown")
@@ -66,7 +67,8 @@ DENY_SEAT = {
 
 
 def out(text, code):
-    print(text)
+    # V1.3.4 T3: command output lands in the room log, which the organizers scan like a repo file.
+    print(secretscan.redact(text, config=False))
     sys.exit(code)
 
 
@@ -186,6 +188,7 @@ def allow_entry(words, pipeline):
 
 
 def truncate(text):
+    text = secretscan.redact(text, config=False)     # before cutting, so no partial match survives
     if len(text) <= 3900:
         return text
     return text[:900] + f"\n…[{len(text) - 3800} chars cut]…\n" + text[-2900:]
