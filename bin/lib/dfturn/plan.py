@@ -4,9 +4,11 @@ import os
 import re
 from dfturn.protocol import WO_FORBIDDEN_PREFIXES
 
+# V1.3.4 T10: REMOVED marks a prior-stage REQ that this stage's dispatch drops.
 REQ_ROW_RX = re.compile(
-    r"^(REQ-[A-Za-z0-9.\-]+)\s*\|\s*(NEW|CHANGED|BASELINE)\s*\|\s*(.+?)\s*\|\s*(.+?)\s*\|\s*\"(.*)\"\s*$"
+    r"^(REQ-[A-Za-z0-9.\-]+)\s*\|\s*(NEW|CHANGED|REMOVED|BASELINE)\s*\|\s*(.+?)\s*\|\s*(.+?)\s*\|\s*\"(.*)\"\s*$"
 )
+CARRY_FORWARD_HEADER = "# BASELINE rows carried forward by bin/turn: prior-stage REQs this dispatch does not mention"
 WO_ROW_RX = re.compile(
     r"^(WO-\d+(?:\.r\d+[a-c])?)\s*\|\s*([^|]+?)\s*\|\s*(.+?)\s*\|\s*(.+?)\s*$"
 )
@@ -171,8 +173,8 @@ def validate_dispatch_plan(
         for rid in w["reqs"]:
             if rid not in reqs:
                 errs.append(f"{w['id']} references unknown {rid}")
-            elif reqs[rid]["status"] == "BASELINE":
-                errs.append(f"{w['id']} assigns BASELINE {rid} (only NEW/CHANGED belong in WOs)")
+            elif reqs[rid]["status"] in ("BASELINE", "REMOVED"):
+                errs.append(f"{w['id']} assigns {reqs[rid]['status']} {rid} (only NEW/CHANGED belong in WOs)")
             assigned.setdefault(rid, []).append(w["id"])
 
     for rid in sorted(active_reqs):
@@ -182,6 +184,78 @@ def validate_dispatch_plan(
         elif len(holders) > 1:
             errs.append(f"active {rid} assigned to multiple WOs: {', '.join(holders)}")
     return errs
+
+
+def live_prior_reqs(prior_ledgers: list[dict | None]) -> tuple[dict[str, dict], set[str]]:
+    """V1.3.4 T10: the REQs still in force after the given stage ledgers (stage order), each with
+    its latest row, and every id ever used. A REMOVED row ends a REQ; a REQ that a (pre-V1.3.4)
+    ledger omits stays in force with its last row."""
+    live: dict[str, dict] = {}
+    seen: set[str] = set()
+    for led in prior_ledgers:
+        if not led:
+            continue
+        for rid in led["req_order"]:
+            info = led["reqs"][rid]
+            seen.add(rid)
+            if info["status"] == "REMOVED":
+                live.pop(rid, None)
+            else:
+                live[rid] = info
+    return live, seen
+
+
+def _req_num(rid: str) -> tuple[str, int, int] | None:
+    m = re.fullmatch(r"(REQ-)(\d+)", rid)
+    return (m.group(1), int(m.group(2)), len(m.group(2))) if m else None
+
+
+def compress_req_ids(ids) -> str:
+    """REQ-01, REQ-02, REQ-03, REQ-07 -> 'REQ-01..REQ-03, REQ-07' (numeric ids only are ranged)."""
+    nums = sorted((p for p in (_req_num(r) for r in ids) if p), key=lambda p: p[1])
+    others = sorted(r for r in ids if not _req_num(r))
+    parts, run = [], []
+    for p in nums + [None]:
+        if p and run and p[1] == run[-1][1] + 1:
+            run.append(p)
+            continue
+        if run:
+            fmt = lambda q: f"{q[0]}{q[1]:0{q[2]}d}"  # noqa: E731
+            parts.append(fmt(run[0]) if len(run) == 1 else f"{fmt(run[0])}..{fmt(run[-1])}")
+        run = [p] if p else []
+    return ", ".join(parts + others)
+
+
+def next_free_req_id(seen: set[str]) -> str:
+    nums = [p for p in (_req_num(r) for r in seen) if p]
+    if not nums:
+        return "REQ-01"
+    width = max(p[2] for p in nums)
+    return f"REQ-{max(p[1] for p in nums) + 1:0{width}d}"
+
+
+def validate_req_lineage(ledger: dict, live: dict[str, dict], seen: set[str]) -> list[str]:
+    """CHANGED, REMOVED and BASELINE reuse the id of a prior-stage REQ still in force; NEW takes an
+    id no earlier stage used (V1.3.4 T10). The V1.3.3 stage-4 deadlock came from new CHANGED ids."""
+    errs: list[str] = []
+    hint = f"prior REQs in force: {compress_req_ids(live) or 'none'}; next free id {next_free_req_id(seen)}"
+    for rid in ledger["req_order"]:
+        status = ledger["reqs"][rid]["status"]
+        if status in ("CHANGED", "REMOVED", "BASELINE") and rid not in live:
+            if rid in seen:
+                errs.append(f"{status} {rid}: that REQ was REMOVED in an earlier stage; a returning behavior is NEW under a fresh id ({hint})")
+            else:
+                errs.append(f"{status} {rid} is not a prior-stage REQ id; CHANGED, REMOVED and BASELINE reuse the original id ({hint})")
+        elif status == "NEW" and rid in seen:
+            errs.append(f"NEW {rid} reuses a prior-stage id; mark it CHANGED, BASELINE or REMOVED, or give the new behavior a fresh id ({hint})")
+    return errs
+
+
+def carry_forward_rows(ledger: dict, live: dict[str, dict]) -> list[str]:
+    """BASELINE rows, verbatim from their latest prior row, for every REQ in force that the ledger
+    does not mention (V1.3.4 T10: the lead writes only what the dispatch touches)."""
+    return [f"{rid} | BASELINE | {info['observable']} | {info['check']} | \"{info['quote']}\""
+            for rid, info in live.items() if rid not in ledger["reqs"]]
 
 
 def ledger_interface(text: str | None) -> tuple[str | None, str | None, list[str]]:

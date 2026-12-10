@@ -875,9 +875,9 @@ def _cumulative_changed_specs(repo: str, stage: int, plan_st: dict) -> list[str]
         if not parsed_l:
             continue
         for rid, rinfo in (parsed_l.get("reqs") or {}).items():
-            if rinfo.get("status") == "CHANGED":
+            if rinfo.get("status") in ("CHANGED", "REMOVED"):      # V1.3.4 T10: a REMOVED REQ's older tests leave too
                 last_changed[rid] = s
-    for rid in (plan_st.get("changed_reqs") or []):
+    for rid in list(plan_st.get("changed_reqs") or []) + list(plan_st.get("removed_reqs") or []):
         last_changed[rid] = max(last_changed.get(rid, 0), stage)
     return [f"{rid}:{stg}" for rid, stg in sorted(last_changed.items())]
 

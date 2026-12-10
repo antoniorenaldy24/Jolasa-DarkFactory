@@ -12,8 +12,14 @@ from dfref.atomic import read_json, write_json
 from dfref.paths import SEATS, state_dir
 from dfturn import secretscan, specfile
 from dfturn.plan import (
+    CARRY_FORWARD_HEADER,
     base_wo_id,
+    carry_forward_rows,
+    compress_req_ids,
     diff_ledger_reqs,
+    live_prior_reqs,
+    next_free_req_id,
+    validate_req_lineage,
     extract_defects_section,
     next_revision_index,
     next_tests_revision,
@@ -400,6 +406,15 @@ def _find_last_verify_builder_commit(events: list[dict], st: dict, stage: int, w
             if ev["author"] == "core-builder" and ev["out_stage"] == stage and ev["out_wo"] == wid and ev["out_action"] == "VERIFY":
                 return ev["sha"]
     return None
+
+
+def _prior_live_reqs(repo: str, n: int) -> tuple[dict[str, dict], set[str]]:
+    """V1.3.4 T10: REQs in force before stage n (latest row each) and every id stages 1..n-1 used."""
+    ledgers = []
+    for k in range(1, n):
+        raw = _read_head_file(repo, f"plan/stage-{k}/ledger.md")
+        ledgers.append(parse_ledger(raw)[0] if raw else None)
+    return live_prior_reqs(ledgers)
 
 
 def _prior_stage_req_ids(repo: str, n: int) -> set[str]:
@@ -908,7 +923,7 @@ def _handle_auto_lead(repo: str, st: dict, events: list[dict], hdr: dict) -> tup
         ledger_raw = _read_head_file(repo, f"plan/stage-{n}/ledger.md") or ""
         parsed_ledger, _ = parse_ledger(ledger_raw)
         if parsed_ledger:
-            full_scope = set(parsed_ledger["reqs"].keys())
+            full_scope = {rid for rid, info in parsed_ledger["reqs"].items() if info["status"] != "REMOVED"}
             rc_scope = set(rc.get("scope") or [])
             if not full_scope.issubset(rc_scope):
                 missing = sorted(full_scope - rc_scope)
@@ -1119,6 +1134,15 @@ def _build_task_block(repo: str, case: str, stage: int, st: dict | None, wo: str
         src = extra.get("dispatch_source") or None
         src_line = (f"Dispatch source: SPEC_FILE {os.path.basename(src['path'])} ({src['bytes']} B, sha256 {src['sha256'][:12]}), "
                     f"materialized by bin/turn as {disp_rel}\n") if src else ""
+        prior_line = ""
+        if stage > 1:                                    # V1.3.4 T10: id lineage across stages
+            live, seen = _prior_live_reqs(repo, stage)
+            ids = compress_req_ids(live)
+            if len(ids) > 600:
+                ids = ids[:600].rsplit(", ", 1)[0] + ", ..."
+            prior_line = (f"Prior REQs in force ({len(live)}): {ids or 'none'}. CHANGED and REMOVED reuse these ids; NEW takes a "
+                          f"fresh id (next free: {next_free_req_id(seen)}); prior REQs you omit are carried forward as BASELINE "
+                          "by bin/turn.\n")
         rules = (
             f"Previous ledger: {prev_ledger}\n"
             f"Write plan/stage-{stage}/ledger.md and plan/stage-{stage}/wo.md.\n"
@@ -1129,7 +1153,8 @@ def _build_task_block(repo: str, case: str, stage: int, st: dict | None, wo: str
             "  CONSTRAINT: <stack/runtime/port/Dockerfile constraint from dispatch> (one line per constraint)\n"
             "  ORGANIZER_CHECK: <command> (OMIT unless verbatim in Dispatch)\n"
             "  ASSUMPTION-<xx>: <pin ambiguous API error keys, filter/pagination params, persistence, or missing UI data-testid>\n"
-            "  REQ-<xx> | NEW|CHANGED|BASELINE | <observable> | <black-box check> | \"<quote>\"\n"
+            "  REQ-<xx> | NEW|CHANGED|REMOVED|BASELINE | <observable> | <black-box check> | \"<quote>\"\n"
+            f"{prior_line}"
             "Coverage: every normative statement of the spec (must/never, tables, error codes, limits, field names, exact example outputs, "
             "UI data-testid) lands in a REQ row, CONSTRAINT or ASSUMPTION, quoted verbatim. One REQ per rule or endpoint behavior "
             "with its checks, not one per value. There is no upper bound on REQ or WO count.\n"
@@ -1154,6 +1179,7 @@ def _build_task_block(repo: str, case: str, stage: int, st: dict | None, wo: str
 
     if case == "WRITE_TESTS":
         listed = list(dict.fromkeys((st.get("clarified_reqs") or []) + (st.get("retest_reqs") or []))) if wo.startswith("TESTS.r") else []
+        listed = [r for r in listed if (reqs_map.get(r) or {}).get("status") != "REMOVED"]   # V1.3.4 T10: nothing to test
         if not listed:
             listed = [rid for rid in (parsed_ledger["req_order"] if parsed_ledger else []) if reqs_map[rid]["status"] in ("NEW", "CHANGED")]
         rows = [reqs_map[r]["raw"] for r in listed if r in reqs_map]
@@ -1238,6 +1264,8 @@ def _build_task_block(repo: str, case: str, stage: int, st: dict | None, wo: str
             "(2) Defensive HTTP & SIGKILL durability: reject whitespace-only required strings (400), cap bodies <=2MB (413), JSON 400/404/405 charset=utf-8, send X-Content-Type-Options: nosniff + CSP, escape HTML, use SQLite `WAL` + `synchronous=FULL` + `busy_timeout=5000` + `BEGIN IMMEDIATE` (no SQLITE_BUSY under 50-way burst or SIGKILL data loss), make `/_test/reset` synchronous if specified, set socket timeouts + SIGTERM shutdown. "
             "(3) Modularity & anti-overshoot: keep modules <300 LOC cleanly split, preserve prior-stage schema compatibility, and implement ONLY current-stage ledger requirements.",
             f"Keep green REQs: {', '.join(keep_ids) or 'none'}",
+            *([f"Removed by this stage's dispatch (no longer required or tested): {compress_req_ids(st.get('removed_reqs'))}"]
+              if st.get("removed_reqs") else []),
             f"Allowlisted base images:\n{base_imgs}",
             "Target REQs:\n" + "\n".join(target_rows),
         ]
@@ -1670,7 +1698,7 @@ def _cumulative_last_changed_stage(repo: str, stage: int, cur_ledger: dict | Non
         if not parsed_l:
             continue
         for rid, rinfo in (parsed_l.get("reqs") or {}).items():
-            if rinfo.get("status") == "CHANGED":
+            if rinfo.get("status") in ("CHANGED", "REMOVED"):      # V1.3.4 T10: REMOVED supersedes too
                 last_changed[rid] = s
     return last_changed
 
@@ -1856,7 +1884,8 @@ def cmd_commit(argv: list[str]) -> tuple[str, int]:
             wo_full = os.path.join(repo, wo_rel)
             if not os.path.isfile(ledger_full) or not os.path.isfile(wo_full):
                 raise RefusedError(f"missing {ledger_rel} or {wo_rel} — write both files before commit")
-            ledger, l_errs = parse_ledger(open(ledger_full, encoding="utf-8").read())
+            ledger_text = open(ledger_full, encoding="utf-8").read()
+            ledger, l_errs = parse_ledger(ledger_text)
             if l_errs:
                 raise RefusedError("; ".join(l_errs))
             wos, w_errs = parse_wo(open(wo_full, encoding="utf-8").read())
@@ -1866,11 +1895,23 @@ def cmd_commit(argv: list[str]) -> tuple[str, int]:
             disp_rel = f"plan/stage-{n}/dispatch.md"
             disp_body = (_dispatch_text(open(disp_src, encoding="utf-8").read(), exact=bool(turn.get("dispatch_source")))
                          if os.path.isfile(disp_src) else "")
-            prior_ids = _prior_stage_req_ids(repo, n)
-            v_errs = validate_dispatch_plan(ledger, wos, prior_ids, dispatch_body=disp_body)
+            # V1.3.4 T10: ids keep their lineage across stages, and REQs the dispatch does not
+            # mention are carried forward as BASELINE rows by bin/turn, not by the model.
+            live, seen = _prior_live_reqs(repo, n)
+            lin_errs = validate_req_lineage(ledger, live, seen)
+            if lin_errs:
+                raise RefusedError("; ".join(lin_errs))
+            carried = carry_forward_rows(ledger, live)
+            if carried:
+                ledger_text = ledger_text.rstrip("\n") + "\n" + CARRY_FORWARD_HEADER + "\n" + "\n".join(carried) + "\n"
+                ledger, l_errs = parse_ledger(ledger_text)
+                if l_errs:
+                    raise RefusedError("; ".join(l_errs))
+            v_errs = validate_dispatch_plan(ledger, wos, set(live), dispatch_body=disp_body)
             if v_errs:
                 raise RefusedError("; ".join(v_errs))
-
+            if carried:
+                _write_repo_file(repo, ledger_rel, ledger_text)
             _write_repo_file(repo, disp_rel, disp_body)
             # V1.3.4 T4: no gate.env; the gate and bin/preflight read the ledger (plan.resolve_interface).
 
@@ -1899,6 +1940,7 @@ def cmd_commit(argv: list[str]) -> tuple[str, int]:
                 "interventions": 0,
                 "baseline_reqs": [rid for rid in ledger["req_order"] if ledger["reqs"][rid]["status"] == "BASELINE"],
                 "changed_reqs": [rid for rid in ledger["req_order"] if ledger["reqs"][rid]["status"] == "CHANGED"],
+                "removed_reqs": [rid for rid in ledger["req_order"] if ledger["reqs"][rid]["status"] == "REMOVED"],
                 "clarified_reqs": [],
                 "retest_reqs": [],
                 "last_accepted_sha": None,
@@ -1916,8 +1958,13 @@ def cmd_commit(argv: list[str]) -> tuple[str, int]:
             wo_plan_lines = [f"  - {w['id']}: {', '.join(w['reqs'])} ({w['goal'][:80]})" for w in wos[:4]]
             assump_lines = [f"  - {ak}: {av[:100]}" for ak, av in list((ledger.get("assumptions") or {}).items())[:3]]
             src = turn.get("dispatch_source") or None
+            by_status = {s: [r for r in ledger["req_order"] if ledger["reqs"][r]["status"] == s]
+                         for s in ("NEW", "CHANGED", "REMOVED", "BASELINE")}
             disp_summary = [
                 f"Stage {n} opened ({ledger['interface']}, health={ledger['health']}): {w_count} WOs, {len(ledger['reqs'])} REQs",
+                ("REQs: " + ", ".join(f"{len(v)} {s}" for s, v in by_status.items())
+                 + (f" ({len(carried)} BASELINE carried forward by bin/turn)" if carried else "")
+                 + "".join(f"; {s}: {compress_req_ids(v)}" for s, v in by_status.items() if s in ("CHANGED", "REMOVED") and v)),
                 *([f"Spec: SPEC_FILE {os.path.basename(src['path'])} ({src['bytes']} B, sha256 {src['sha256'][:12]}) -> {disp_rel}"]
                   if src else []),
                 *wo_plan_lines,
@@ -1951,6 +1998,7 @@ def cmd_commit(argv: list[str]) -> tuple[str, int]:
             ledger_raw = _read_head_file(repo, f"plan/stage-{n}/ledger.md") or ""
             parsed_ledger, _ = parse_ledger(ledger_raw)
             listed = list(dict.fromkeys((st.get("clarified_reqs") or []) + (st.get("retest_reqs") or []))) if wo.startswith("TESTS.r") else []
+            listed = [r for r in listed if (parsed_ledger["reqs"].get(r) or {}).get("status") != "REMOVED"]
             if not listed:
                 listed = [rid for rid in parsed_ledger["req_order"] if parsed_ledger["reqs"][rid]["status"] in ("NEW", "CHANGED")]
             cur_changed = {rid for rid in parsed_ledger["req_order"] if parsed_ledger["reqs"][rid]["status"] == "CHANGED"}
@@ -2241,12 +2289,33 @@ def cmd_commit(argv: list[str]) -> tuple[str, int]:
                 new_ledger, l_errs = parse_ledger(wt_ledger_raw)
                 if l_errs:
                     raise RefusedError("; ".join(l_errs))
+                dropped = sorted(set(old_ledger["reqs"]) - set(new_ledger["reqs"]))
+                if dropped:
+                    raise RefusedError(f"clarify keeps every ledger row; mark a dropped prior REQ REMOVED instead of deleting {', '.join(dropped)}")
                 changed = diff_ledger_reqs(old_ledger, new_ledger)
                 if not changed:
                     raise RefusedError("ledger.md changed without modifying any REQ row")
+                live, seen = _prior_live_reqs(repo, n)
+                lin_errs = validate_req_lineage(new_ledger, live, seen)
+                if lin_errs:
+                    raise RefusedError("; ".join(lin_errs))
+                removed_now = []
                 for rid in changed:
-                    if rid in old_ledger["reqs"] and old_ledger["reqs"][rid]["status"] == "BASELINE" and new_ledger["reqs"][rid]["status"] == "BASELINE":
-                        raise RefusedError(f"clarified BASELINE row {rid} must change status to CHANGED")
+                    old_status = (old_ledger["reqs"].get(rid) or {}).get("status")
+                    new_status = new_ledger["reqs"][rid]["status"]
+                    if old_status == "BASELINE" and new_status == "BASELINE":
+                        raise RefusedError(f"clarified BASELINE row {rid} must change status to CHANGED or REMOVED")
+                    if new_status == "REMOVED":
+                        if old_status != "BASELINE":
+                            raise RefusedError(f"{rid} is held by a WO ({old_status}); only a BASELINE row can become REMOVED in a clarify")
+                        removed_now.append(rid)
+                    elif old_status == "REMOVED":
+                        raise RefusedError(f"{rid} was REMOVED at dispatch; a returning behavior is NEW under a fresh id")
+                if removed_now:
+                    # V1.3.4 T10: the dispatch dropped behavior a carried-forward BASELINE row still pinned.
+                    # It leaves the regression scope; its earlier-stage tests are deselected by the gate.
+                    st_new["baseline_reqs"] = [r for r in st_new.get("baseline_reqs") or [] if r not in removed_now]
+                    st_new["removed_reqs"] = list(dict.fromkeys(list(st_new.get("removed_reqs") or []) + removed_now))
                 child_id = f"{base}.r{rev}a"
                 old_wo = st_new["wo"][cur]
                 old_wo["status"] = "SUPERSEDED"
@@ -2265,8 +2334,21 @@ def cmd_commit(argv: list[str]) -> tuple[str, int]:
                 ))
                 st_new["clarified_reqs"] = list(changed)
                 st_new["retest_reqs"] = []
-                st_new["current"] = f"TESTS.r{t_rev}"
                 st_new["interventions"] = st_new.get("interventions", 0) + 1
+                if set(changed) <= set(removed_now):
+                    # nothing to (re)write in tests: the child goes straight back to the builder
+                    st_new["clarified_reqs"] = []
+                    st_new["wo"][child_id]["status"] = "IN_PROGRESS"
+                    st_new["current"] = child_id
+                    _write_repo_file(repo, state_rel, json.dumps(st_new, indent=2) + "\n")
+                    _, target, text = _commit_event(
+                        repo, seat, key, in_tag, n, child_id, 1, "BUILD", "NONE",
+                        route_for("BUILD"), [ledger_rel, state_rel],
+                        [f"REMOVED {compress_req_ids(removed_now)} (dropped by this stage's dispatch); earlier-stage tests "
+                         f"for it leave the gate scope; child {child_id} -> BUILD"],
+                    )
+                    return _format_send(target, text), 0
+                st_new["current"] = f"TESTS.r{t_rev}"
                 _write_repo_file(repo, state_rel, json.dumps(st_new, indent=2) + "\n")
                 _, target, text = _commit_event(
                     repo, seat, key, in_tag, n, f"TESTS.r{t_rev}", 1, "WRITE_TESTS", "NONE",
