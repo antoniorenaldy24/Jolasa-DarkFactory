@@ -1,6 +1,6 @@
-# JOLASA Dark Factory — V1.3.3 (Topology D: 4-Seat Dual-Gate)
+# JOLASA Dark Factory — V1.3.4 (Topology D: 4-Seat Dual-Gate)
 
-JOLASA Dark Factory is a deterministic, host-enforced, multi-agent software factory running over **BAND** with headless **OpenCode** workers powered by a single open-weight `<= 32B` model (`qwen/qwen3.8-27b`, Apache-2.0, routed via `Near AI` / `Chutes` FP8 with per-seat output caps and cumulative session-step rotation).
+JOLASA Dark Factory is a deterministic, host-enforced, multi-agent software factory running over **BAND** with headless **OpenCode** workers powered by a single open-weight `<= 32B` model (`qwen/qwen3.8-27b`, Apache-2.0, routed via OpenRouter to `Near AI`, then `Chutes`; the craft seat uses `Near AI` only). Every seat, including OpenCode's background `small_model` calls, runs that one model. V1.3.4 changes are recorded in `ADR-008-PARADIGM-S.md`.
 
 It solves the core dark-factory failure modes simultaneously:
 1. **Closed Black-Box Separation:** Spec-to-test derivation (`@gate-verifier`) executes strictly before implementation (`@core-builder`), preventing white-box coupling or test overfitting to held-back organizer traps.
@@ -13,10 +13,12 @@ It solves the core dark-factory failure modes simultaneously:
 
 | Seat | Port | Ownership (Write) | Strict Blindness (Read Denied) | Primary Responsibility |
 | :--- | :---: | :--- | :--- | :--- |
-| **`@lead-architect`** | `4096` | `plan/stage-<n>/{ledger.md,wo.md}` | `verification/**`, `/opt/darkfactory/**`, `/var/factory/**`, `../**`, `*.env*` | Parse human dispatches (up to 32 KB `plan/stage-<n>/dispatch.md`), pin `REQ-*` + `ASSUMPTION-UI-*` observables verbatim, slice WOs (`<=3 REQs/WO`), resolve escalations. Host handles AUTO transitions deterministically. |
-| **`@gate-verifier`** | `4097` | `verification/stage-<n>/**`, `review/VERDICT.md` (`## DEFECTS` only) | `stage-*/**`, `verification/lib/**`, `verification/gate.sh`, `/opt/darkfactory/**`, `/var/factory/**`, `../**`, `*.env*` | Author cumulative `@pytest.mark.req` black-box tests (`base_url`, `http`, `page`, `run_cli`) strictly from `ledger.md`, execute `verification/gate.sh run`, report objective defects. |
-| **`@core-builder`** | `4098` | `stage-<n>/**` | `verification/**`, `/opt/darkfactory/**`, `/var/factory/**`, `../**`, `*.env*` | Implement modular (`<300 LOC`) services under `stage-<n>/`, vendor dependencies via `bin/vendor-fetch`, verify locally via `bin/preflight` (`--network none`), pass SQLite concurrency & `SIGKILL` durability, submit `VERIFY`. |
-| **`@craft-reviewer`** | `4099` | `review/stage-<n>/craft-review.md` | `verification/**`, `/opt/darkfactory/**`, `/var/factory/**`, `../**`, `*.env*` | Audit post-ACCEPT code modularity, security headers, `375px` mobile Playwright screenshot (`review/stage-<n>/ui-preview.png`) + `ui-audit.json`, and approve or request 1 bounded `WO-POLISH` cycle. |
+| **`@lead-architect`** | `4096` | `plan/stage-<n>/{ledger.md,wo.md}` | `verification/**`, `host/**`, `/opt/darkfactory/**`, `/var/factory/**`, `../**`, `*.env*` | Parse human dispatches (materialized as `plan/stage-<n>/dispatch.md`), pin `REQ-*` + `ASSUMPTION-UI-*` observables verbatim, slice WOs (`<=3 REQs/WO`), resolve escalations. Host handles AUTO transitions deterministically. |
+| **`@core-builder`** | `4097` | `stage-<n>/**` | `verification/**`, `host/**`, `/opt/darkfactory/**`, `/var/factory/**`, `../**`, `*.env*` | Implement modular (`<300 LOC`) services under `stage-<n>/`, vendor dependencies via `bin/vendor-fetch`, verify locally via `bin/preflight` (`--network none`), pass SQLite concurrency & `SIGKILL` durability, submit `VERIFY`. |
+| **`@gate-verifier`** | `4098` | `verification/stage-<n>/**`, `review/VERDICT.md` (`## DEFECTS` only) | `stage-*/**`, `verification/lib/**`, `verification/gate.sh`, `host/**`, `/opt/darkfactory/**`, `/var/factory/**`, `../**`, `*.env*` | Author cumulative `@pytest.mark.req` black-box tests (`base_url`, `http`, `page`, `run_cli`) strictly from `ledger.md`, execute `verification/gate.sh run`, report objective defects. |
+| **`@craft-reviewer`** | `4099` | `review/stage-<n>/craft-review.md` | `verification/**`, `host/**`, `/opt/darkfactory/**`, `/var/factory/**`, `../**`, `*.env*` | Audit post-ACCEPT code modularity, security headers, the UI screenshots (`review/stage-<n>/ui-preview*`) + `ui-audit.json`, and approve or request 1 bounded `WO-POLISH` cycle. |
+
+Ports are the `opencode serve` ports that `factory-ctl` assigns (`127.0.0.1` only). Each seat's mandate opens with `Harness: OpenCode`, `Model: qwen/qwen3.8-27b` and `Effort: default`.
 
 ### Execution Flow (Dual-Gate State Machine)
 
@@ -47,16 +49,23 @@ It solves the core dark-factory failure modes simultaneously:
    - `external_directory` defaults to `"deny"` (with `"/tmp/**": "allow"`), `"glob": "deny"`, `"grep": "deny"`, `"../**": "deny"`, and `"*.env*"` read-denied so no seat can inspect host secrets, sibling worktrees, or `/var/factory/logs/gate/*`.
    - `bin/run` enforces per-seat command filters (`DENY_ALL` & `DENY_SEAT`), prevents `stage-*` reads from `@gate-verifier`, blocks `verification` inspection from `@core-builder` / `@lead-architect` / `@craft-reviewer`, runs with `PYTHONDONTWRITEBYTECODE=1`, and auto-reaps background/timeout process groups via `dfref.procs`.
 2. **Git Hooks & Manifest Attestation (`.githooks/` + `/opt/darkfactory/manifest.sha256`):**
-   - Private index commits (`dfref.gitops`) with flock locking (`$DF_STATE/git.lock`), enforced by `.githooks/pre-commit` and `.githooks/commit-msg` (ownership, frozen prior stages, credential & build-dir bans, receipt HMAC/digest checks, non-bypassable verdict frontmatter).
+   - Private index commits (`dfref.gitops`) with flock locking (`$DF_STATE/git.lock`), enforced by `.githooks/pre-commit` and `.githooks/commit-msg` (ownership, frozen prior stages, credential & build-dir bans, receipt digest checks, non-bypassable verdict frontmatter).
+   - Receipts are SHA-256 digests, not signatures: the gate writes a master receipt to `$DF_STATE/receipts/` and a copy into `review/stage-<n>/receipts/`; the pre-commit hook accepts the copy only when it is byte-identical to the master. The receipt field `hmac` is reserved and always `null` (no key exists to leak).
    - Every `bin/turn commit` and `verification/gate.sh run` verifies SHA-256 parity across `bin/`, `.githooks/`, `mandates/`, `verification/gate.sh`, `verification/lib/`, and `FACTORY.md` against `/opt/darkfactory/manifest.sha256`.
 3. **Cross-Stage Evolution (`Stage 1 -> Stage 4`) Without Regressions or Overshoot:**
    - Stage `N > 1` opens by deterministically copying `HEAD:stage-(N-1)/` via `factory-bot` (`stage-init`) and freezing `stage-(N-1)/` in `plan/frozen`.
    - Cumulative `CHANGED` REQ superseding (`_cumulative_changed_specs` + `df_req.py` `REQ-xx:stage`) automatically deselects superseded prior-stage tests while keeping `BASELINE` tests active across Stages 1–4.
    - `ORGANIZER_CHECK` Parity: HTTP checks run in the `df-proxy` network namespace (`http://127.0.0.1:8080` & `localhost:8080` inside `df-runner:v1` with `curl`, `wget`, `jq`); CLI checks work on both shell-equipped and `FROM scratch` static images via rootfs projection into `--network none` `df-runner:v1`.
-   - Mutation Smoke (`M1` status flip, `M2` route break, `M3` empty payload / CLI non-zero or empty stdout) catches tautological or vacuous tests before code ever ships.
+   - Mutation Smoke catches tautological or vacuous tests before code ships. Through `df-faultproxy` (HTTP) or `df-execd` (CLI): `M1` flips the outcome (2xx becomes 500, any other status 200; CLI exit 0 becomes 1 and back), `M2` perturbs one response value (one JSON scalar, one visible HTML text node, or one character of the first CLI output line), `M3` drops data (one JSON key, the last list element, the HTML body, or the last output line).
 4. **Adapter Cost & Reliability Controls (`bin/lib/dfturn/adapter.py`):**
    - `DF_MAX_STEPS_PER_TURN = 28` and cumulative `DF_MAX_SESSION_STEPS = 42` trigger clean session rotation with live `git status --short` worktree handoff, eliminating quadratic `O(N^2)` prompt-cache cost growth.
    - `bin/outbox-hook` + `startup_sweep` + exponential backoff (`1s, 2s, 4s`) on transient BAND HTTP 5xx responses ensure zero lost batons.
-5. **Reproducible Host Operations (`/opt/darkfactory/factory-ctl` & `tools/export_evidence.py`):**
-   - `/opt/darkfactory/factory-ctl doctor` validates freeze checksums, manifest checksums, `lint12` invariants, pre-pulled base images & digests, Docker sidecars, and per-seat configs.
+5. **Reproducible Host Operations (`host/` → `/opt/darkfactory`, `tools/export_evidence.py`):**
+   - `host/` holds the reviewed templates; `host/install.sh` installs them (backup first, manifest from `HEAD`, never touching `seats.env`).
+   - `/opt/darkfactory/factory-ctl doctor --skip-seats` validates freeze checksums, manifest checksums, `lint12` invariants and mandate headers, the OpenCode config rules (pinned `small_model`, no custom model `id`, craft on `Near AI` only), drift against `host/`, pre-pulled base images & digests, and Docker sidecars, without opening `seats.env`.
    - `python3 tools/export_evidence.py --repo .` generates `EVIDENCE-SCORECARD.md` from committed plans, receipts, mutation smoke results, `375px` UI audits, and optional `room.json` telemetry.
+   - `python3 tools/submission_check.py <repo> --kickoff <package> --track <track>` runs the organizers' own `harness check` on the repo plus our stricter offline scans before a submission.
+6. **Eligibility Firewall (V1.3.4, ADR-008):**
+   - Credential scan: seat commits are refused when a staged text file matches the organizers' credential patterns (strictest of the published variants); `bin/turn` and the gate write only redacted text and JSON with `=` escaped; `bin/run` redacts command output, because the room log carries every tool result.
+   - No `plan/stage-<n>/gate.env`: the gate and `bin/preflight` read `INTERFACE`, `HEALTH` and `ORGANIZER_CHECK` from the ledger.
+   - `bin/run` denies `/opt/darkfactory`, `seats.env`, OpenCode's auth store, `/proc/*/environ` and the seat OpenCode ports to every seat, and hands commands an allowlisted environment without `BAND_*`, `OPENCODE_*` or credential-named variables. The BAND adapter marks itself non-dumpable.
