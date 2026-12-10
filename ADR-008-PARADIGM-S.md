@@ -60,7 +60,7 @@ The work is split into five layers. Each layer assumes the one before it holds.
 
 | Task | Change |
 |---|---|
-| T8 | A human dispatch may be `SPEC_FILE: <path>`. The host (not the seat) reads the file under `kickoff_roots` and writes it to `plan/stage-N/dispatch.md` with an identical SHA-256. Paths outside the roots are refused. `stage-N/` is the builder's graded folder, so the spec does not go there. |
+| T8 | A human dispatch may be the single line `SPEC_FILE: <path>`. The host (not the seat) reads the file under `kickoff_roots` and writes it to `plan/stage-N/dispatch.md` with an identical SHA-256 (unless the credential redaction of T3 had to change it, which `state.json` `dispatch_source.redacted` records). A path outside the roots, a missing, empty, binary, non-UTF-8 or over-1-MiB file, or extra text in the message is refused with `NO_REPLY` and a line in `$DF_STATE/logs/spec-file.log`, before any side effect, so no stage number is used up. `tools/spec_file_check.py` runs the same check for the operator before posting. `stage-N/` is the builder's graded folder, so the spec does not go there. |
 | T9 | The DISPATCH task points at the file instead of inlining a truncated copy; the "6–12 REQs across 2–4 WOs" hint is removed. |
 | T10 | Ledger rows may be `REMOVED`. `CHANGED` and `REMOVED` must reuse a prior-stage id and `NEW` must not; prior REQs the lead omits are carried forward by the host as `BASELINE`, verbatim. REMOVED rows leave the regression scope. |
 | T11 | Receipts and the ESCALATE task carry a failing-tests map per REQ. The repair signature follows the WO lineage. `--retest` is refused for REQs whose tests did not fail. Clarify keeps the REQ in scope and attaches it to the child WO; `baseline_reqs` is never pruned. |

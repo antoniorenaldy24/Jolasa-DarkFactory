@@ -10,7 +10,7 @@ import time
 from dfref import gitops, guards, inbox, outbox, procs
 from dfref.atomic import read_json, write_json
 from dfref.paths import SEATS, state_dir
-from dfturn import secretscan
+from dfturn import secretscan, specfile
 from dfturn.plan import (
     base_wo_id,
     diff_ledger_reqs,
@@ -69,6 +69,16 @@ def _nudged_path() -> str:
 def _config() -> dict:
     path = os.environ.get("DF_CONFIG", "/opt/darkfactory/config.json")
     return read_json(path, {}) or {}
+
+
+def _kickoff_roots() -> list[str]:
+    """Directories a SPEC_FILE dispatch may name (V1.3.4 T8): DF_KICKOFF_ROOTS (os.pathsep
+    separated) when set, else config.json `kickoff_roots`."""
+    env_v = os.environ.get("DF_KICKOFF_ROOTS")
+    if env_v is not None:
+        return [r for r in env_v.split(os.pathsep) if r.strip()]
+    roots = _config().get("kickoff_roots") or []
+    return [r for r in roots if isinstance(r, str)] if isinstance(roots, list) else []
 
 
 def _craft_review_enabled() -> bool:
@@ -321,11 +331,26 @@ def _write_repo_file(repo: str, rel: str, content: str | bytes) -> None:
             f.write(secretscan.safe_repo_text(rel, content))
 
 
-def _dispatch_text(raw: str) -> str:
+def _dispatch_text(raw: str, exact: bool = False) -> str:
     """The dispatch as committed to plan/stage-N/dispatch.md, shown to the lead and validated
-    against: one trailing newline, credential-shaped literals redacted (V1.3.4 T3)."""
+    against, built from the inbox copy (which holds the message, or the spec file, unchanged):
+    credential-shaped literals redacted (V1.3.4 T3); a pasted dispatch gets one trailing
+    newline, a SPEC_FILE (`exact`) keeps its bytes so the sha256 matches the source (T8)."""
     raw = raw or ""
-    return secretscan.redact(raw if raw.endswith("\n") else raw + "\n", config=False)
+    if not exact and not raw.endswith("\n"):
+        raw += "\n"
+    return secretscan.redact(raw, config=False)
+
+
+def _log_spec_file(line: str) -> None:
+    """Operator-visible trace of SPEC_FILE handling ($DF_STATE/logs/spec-file.log); no content."""
+    try:
+        d = os.path.join(state_dir(), "logs")
+        os.makedirs(d, exist_ok=True)
+        with open(os.path.join(d, "spec-file.log"), "a", encoding="utf-8") as f:
+            f.write(f"{time.strftime('%Y-%m-%dT%H:%M:%S')} {line}\n")
+    except OSError:
+        pass
 
 
 def _stash_and_reset_file(repo: str, rel: str) -> None:
@@ -1028,7 +1053,11 @@ def _build_task_block(repo: str, case: str, stage: int, st: dict | None, wo: str
         else:
             inline_body = raw_body
         prev_ledger = f"plan/stage-{stage - 1}/ledger.md" if stage > 1 and _read_head_file(repo, f"plan/stage-{stage - 1}/ledger.md") else "none"
+        src = extra.get("dispatch_source") or None
+        src_line = (f"Dispatch source: SPEC_FILE {os.path.basename(src['path'])} ({src['bytes']} B, sha256 {src['sha256'][:12]}), "
+                    f"materialized by bin/turn as plan/stage-{stage}/dispatch.md\n") if src else ""
         task = (
+            f"{src_line}"
             f"Previous ledger: {prev_ledger} | Full dispatch file: plan/stage-{stage}/dispatch.md\n"
             f"Write plan/stage-{stage}/ledger.md and plan/stage-{stage}/wo.md.\n"
             f"{SHELL_BUDGET_RULE}\n"
@@ -1490,15 +1519,34 @@ def cmd_begin() -> tuple[str, int]:
                     _record_turn(seat, {"seat": seat, "key": dkey, "mode": "NO_REPLY", "message_id": msg_id, "began": time.time()})
                     return _format_no_reply(f"dispatch {dkey} already answered"), 0
 
-                disp_path = inbox.save_dispatch(n, body)
+                # V1.3.4 T8: `SPEC_FILE: <path>` dispatches are read here, before any side effect,
+                # so a refused path opens no stage and burns no stage number.
+                spec_info = None
+                try:
+                    spec_path = specfile.requested_path(body)
+                    if spec_path is not None:
+                        dispatch_raw, spec_info = specfile.load(spec_path, _kickoff_roots())
+                except specfile.SpecFileError as exc:
+                    rkey = f"S{n}/SPECFILE-{dtag[1:]}/A1/PROTOCOL"
+                    outbox.set_slot(seat, rkey, "NO_REPLY")
+                    _record_turn(seat, {"seat": seat, "key": rkey, "mode": "NO_REPLY", "message_id": msg_id, "began": time.time()})
+                    _log_spec_file(f"REFUSED stage={n} message={msg_id} reason={exc}")
+                    return _format_no_reply(f"SPEC_FILE refused: {exc}"), 0
+                if spec_info is None:
+                    dispatch_raw = body
+                disp_path = inbox.save_dispatch(n, dispatch_raw)
                 stage_init_sha = gitops.stage_init(repo, n) if n > 1 else None
                 if prev_turn.get("key") != dkey:
                     _reset_seat_work(repo, seat, n)
-                disp_text = _dispatch_text(body)
+                disp_text = _dispatch_text(dispatch_raw, exact=spec_info is not None)
                 _write_repo_file(repo, f"plan/stage-{n}/dispatch.md", disp_text)
+                if spec_info is not None:
+                    spec_info["redacted"] = disp_text != dispatch_raw
+                    _log_spec_file(f"MATERIALIZED stage={n} path={spec_info['path']} bytes={spec_info['bytes']} "
+                                   f"sha256={spec_info['sha256']} redacted={spec_info['redacted']}")
                 task, next_cmd = _build_task_block(
                     repo, "DISPATCH", n, None, "PLAN", 1,
-                    {"dispatch_path": disp_path, "dispatch_body": disp_text.rstrip("\n")},
+                    {"dispatch_path": disp_path, "dispatch_body": disp_text.rstrip("\n"), "dispatch_source": spec_info},
                 )
                 outbox.set_slot(seat, dkey, "WORK_PENDING")
                 author = sender if sender.startswith("@") else f"@{sender}"
@@ -1514,6 +1562,7 @@ def cmd_begin() -> tuple[str, int]:
                     "dispatch_author": author,
                     "dispatch_tag": dtag,
                     "dispatch_message_id": msg_id,
+                    "dispatch_source": spec_info,
                     "stage_init_sha": stage_init_sha,
                     "message_id": msg_id,
                     "began": time.time(),
@@ -1743,7 +1792,8 @@ def cmd_commit(argv: list[str]) -> tuple[str, int]:
                 raise RefusedError("; ".join(w_errs))
             disp_src = os.path.join(state_dir(), "inbox", f"dispatch-stage-{n}.md")
             disp_rel = f"plan/stage-{n}/dispatch.md"
-            disp_body = _dispatch_text(open(disp_src, encoding="utf-8").read()) if os.path.isfile(disp_src) else ""
+            disp_body = (_dispatch_text(open(disp_src, encoding="utf-8").read(), exact=bool(turn.get("dispatch_source")))
+                         if os.path.isfile(disp_src) else "")
             prior_ids = _prior_stage_req_ids(repo, n)
             v_errs = validate_dispatch_plan(ledger, wos, prior_ids, dispatch_body=disp_body)
             if v_errs:
@@ -1786,13 +1836,18 @@ def cmd_commit(argv: list[str]) -> tuple[str, int]:
                 "wo_order": [w["id"] for w in wos],
                 "wo": wo_dict,
             }
+            if turn.get("dispatch_source"):
+                new_state["dispatch_source"] = turn["dispatch_source"]       # V1.3.4 T8: SPEC_FILE provenance
             state_rel = f"plan/stage-{n}/state.json"
             _write_repo_file(repo, state_rel, json.dumps(new_state, indent=2) + "\n")
             paths = [ledger_rel, wo_rel, disp_rel, state_rel]
             wo_plan_lines = [f"  - {w['id']}: {', '.join(w['reqs'])} ({w['goal'][:80]})" for w in wos[:4]]
             assump_lines = [f"  - {ak}: {av[:100]}" for ak, av in list((ledger.get("assumptions") or {}).items())[:3]]
+            src = turn.get("dispatch_source") or None
             disp_summary = [
                 f"Stage {n} opened ({ledger['interface']}, health={ledger['health']}): {w_count} WOs, {len(ledger['reqs'])} REQs",
+                *([f"Spec: SPEC_FILE {os.path.basename(src['path'])} ({src['bytes']} B, sha256 {src['sha256'][:12]}) -> {disp_rel}"]
+                  if src else []),
                 *wo_plan_lines,
                 *assump_lines,
             ]
@@ -2280,7 +2335,8 @@ def cmd_emergency() -> tuple[str, int]:
             _write_repo_file(repo, report_rel, render_stage_report(st_block, []))
             paths = [state_rel, report_rel]
             if os.path.isfile(disp_src):
-                _write_repo_file(repo, disp_rel, _dispatch_text(open(disp_src, encoding="utf-8").read()))
+                _write_repo_file(repo, disp_rel, _dispatch_text(open(disp_src, encoding="utf-8").read(),
+                                                                exact=bool(turn.get("dispatch_source"))))
                 paths.append(disp_rel)
             to = route_for("STAGE_BLOCKED", st_block["dispatch_author"])
             _, target, text = _commit_event(
