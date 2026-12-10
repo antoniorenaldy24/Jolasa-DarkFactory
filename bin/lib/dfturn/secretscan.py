@@ -160,6 +160,17 @@ def safe_repo_text(rel, text):
     return redact(text, is_config(rel))
 
 
+# V1.3.4 T5: environment variables named like a credential are never handed to a child process
+# (bin/run commands, the adapter's hooks). Parts are split on `_`, so GIT_AUTHOR_NAME stays.
+SECRET_ENV_NAME = re.compile(
+    r"(?i)(^|_)(API_?KEY|KEYS?|TOKENS?|SECRETS?|PASSWORD|PASSWD|PASS|CREDENTIALS?|COOKIE|AUTH)(_|$)")
+
+
+def without_secret_names(env):
+    """A copy of `env` without the BAND_API_KEY* family and any other credential-named variable."""
+    return {k: v for k, v in env.items() if not SECRET_ENV_NAME.search(k)}
+
+
 def refusal(rel, name):
     """One-line refusal for a seat: the file, the pattern and what to do, never the value."""
     article = "an" if name[0] in "aeiou" else "a"

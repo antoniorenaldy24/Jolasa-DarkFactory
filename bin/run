@@ -47,13 +47,18 @@ GIT_WRITE_TEXT = r"\bgit\b(?:\s+-{1,2}[^\s]+(?:\s+[^-\s][^\s]*)?)*\s+(?:" + "|".
      "clone", "remote", "submodule"], key=len, reverse=True)) + r")\b"
 DENY_ALL = [(r"--no-verify", "hooks are mandatory"), (GIT_WRITE_TEXT, "git writes are done by bin/turn"),
             (r"(agent_config\.yaml|(^|[\s/'\"=])\.env\b|\.pem\b|(^|[\s/])id_[a-z0-9]+\b|\.key\b)", "credentials"),
+            # V1.3.4 T5: every seat, not only the builder. A service's own auth.json stays readable.
+            (r"/opt/darkfactory", "operator files"),
+            (r"seats\.env\b", "credentials"),
+            (r"opencode/auth\.json|\.local/share/opencode", "credentials (OpenCode auth store)"),
+            (r"/proc/\S*environ", "process environments are off limits"),
             (r"\b(curl|wget|nc|ncat|telnet)\b(?![^|;&\n]*\b(localhost|127\.0\.0\.1)\b)", "no network except localhost"),
             (re.escape(STATE), "$DF_STATE is bin/turn's; use bin/* tools"),
             (r"\bbin/turn\s+(emergency|sweep)\b", "hook-only subcommand"),
             (r"\b(pkill|killall)\b", "pkill/killall forbidden on shared host (bin/run manages timeouts and process groups)"),
             (r"\bkill\s+(?:-[A-Za-z0-9]+\s+)*-1\b", "broadcast kill forbidden")]
 DENY_SEAT = {
-    "core-builder": [(r"\bverification\b", "outside the builder's view"), (r"/opt/darkfactory", "operator files"),
+    "core-builder": [(r"\bverification\b", "outside the builder's view"),
                      (r"\bdocker\s+(run|create)\b(?![^|;&\n]*--network[ =]none)", "docker run needs --network none")],
     "lead-architect": [(r"\bdocker\b", "use bin/preflight or gate.sh"),
                        (r"\bverification\b", "outside the architect's view")],
@@ -205,17 +210,40 @@ def kill_group(pgid):
             time.sleep(0.1)
 
 
+# V1.3.4 T5: a seat command sees only these variables. bin/turn, bin/preflight, gate.sh and
+# bin/vendor-fetch read DF_* (kept); BAND_* and OPENCODE_* belong to the adapter and OpenCode.
+ENV_KEEP = {"PATH", "HOME", "USER", "LOGNAME", "SHELL", "LANG", "LANGUAGE", "TERM", "TZ", "TMPDIR",
+            "PYTHONDONTWRITEBYTECODE", "NO_COLOR", "COLUMNS", "LINES",
+            "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy",
+            "SSL_CERT_FILE", "SSL_CERT_DIR", "REQUESTS_CA_BUNDLE",
+            "DOCKER_HOST", "DOCKER_CONFIG", "DOCKER_CERT_PATH", "DOCKER_TLS_VERIFY", "DOCKER_BUILDKIT",
+            "BUILDKIT_PROGRESS", "XDG_RUNTIME_DIR"}
+ENV_KEEP_PREFIXES = ("DF_", "LC_", "GIT_AUTHOR_", "GIT_COMMITTER_")
+
+
 def _child_env():
-    """Environment of a seat command. TMPDIR is always set because the mandates detach
-    background work only as `<cmd> >"$TMPDIR/bg.log" 2>&1 &` (V1.3.4)."""
-    return {**os.environ, "PYTHONDONTWRITEBYTECODE": "1", "TMPDIR": os.environ.get("TMPDIR") or "/tmp"}
+    """Environment of a seat command: the allowlist above minus anything named like a credential
+    (secretscan.SECRET_ENV_NAME). TMPDIR is always set because the mandates detach background
+    work only as `<cmd> >"$TMPDIR/bg.log" 2>&1 &`."""
+    env = {k: v for k, v in os.environ.items() if k in ENV_KEEP or k.startswith(ENV_KEEP_PREFIXES)}
+    env = secretscan.without_secret_names(env)
+    env["PYTHONDONTWRITEBYTECODE"] = "1"
+    env["TMPDIR"] = os.environ.get("TMPDIR") or "/tmp"
+    return env
 
 
 def run(cmd, shell, timeout, log, record=True, on_start=None):
     with open(log, "wb") as f:
-        p = subprocess.Popen(cmd, shell=shell, stdin=subprocess.DEVNULL, stdout=f, stderr=subprocess.STDOUT,
-                             start_new_session=True, executable="/bin/bash" if shell else None, cwd=REPO,
-                             env=_child_env())
+        try:
+            p = subprocess.Popen(cmd, shell=shell, stdin=subprocess.DEVNULL, stdout=f, stderr=subprocess.STDOUT,
+                                 start_new_session=True, executable="/bin/bash" if shell else None, cwd=REPO,
+                                 env=_child_env())
+        except FileNotFoundError:                  # V1.3.4 T5: the shell's codes, not a traceback
+            f.write(f"bin/run: {'/bin/bash' if shell else cmd[0]}: command not found\n".encode())
+            return 127
+        except PermissionError:
+            f.write(f"bin/run: {'/bin/bash' if shell else cmd[0]}: permission denied (not executable)\n".encode())
+            return 126
         if on_start:
             on_start(p.pid)
         try:

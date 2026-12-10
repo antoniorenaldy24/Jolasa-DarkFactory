@@ -23,6 +23,7 @@ from band_rest.types.chat_message_request_mentions_item import (
 from dfref import outbox
 from dfref.atomic import read_json, write_json
 from dfref.paths import SEATS, state_dir
+from dfturn import secretscan
 from dfturn.protocol import load_handle_map, matches_slot, resolve_band_handle
 
 DENIED_TOOL_FRAGMENTS = (
@@ -464,7 +465,9 @@ class DarkFactoryAdapter(OpencodeAdapter):
         return parts
 
     def _hook_env(self) -> dict[str, str]:
-        env = dict(os.environ)
+        # V1.3.4 T5: the hooks never need BAND_API_KEY; a child's /proc/<pid>/environ is readable
+        # by the same user even though the adapter itself is non-dumpable.
+        env = secretscan.without_secret_names(dict(os.environ))
         env["DF_SEAT"] = self._seat
         env["DF_REPO"] = self._repo
         env["DF_STATE"] = state_dir()
@@ -518,6 +521,7 @@ class DarkFactoryAdapter(OpencodeAdapter):
                 capture_output=True,
                 timeout=5,
                 check=False,
+                env=secretscan.without_secret_names(dict(os.environ)),
             )
             if p.returncode != 0:
                 return "(worktree status unavailable)"

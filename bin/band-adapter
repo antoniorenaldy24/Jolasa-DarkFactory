@@ -12,8 +12,26 @@ import band
 from dfref.paths import SEATS
 from dfturn.adapter import DarkFactoryAdapter, resolve_agent_id
 
+PR_SET_DUMPABLE = 4
+
+
+def _harden_process() -> bool:
+    """V1.3.4 T5: this process holds BAND_API_KEY in its environment and memory. Non-dumpable,
+    a same-user process (a seat's shell included) can neither ptrace it nor read
+    /proc/<pid>/environ or /proc/<pid>/mem. Best effort: a warning, never a failure."""
+    try:
+        import ctypes
+        libc = ctypes.CDLL(None, use_errno=True)
+        if libc.prctl(PR_SET_DUMPABLE, 0, 0, 0, 0) == 0:
+            return True
+        print(f"WARN: prctl(PR_SET_DUMPABLE, 0) failed (errno {ctypes.get_errno()})", file=sys.stderr)
+    except (OSError, AttributeError) as exc:
+        print(f"WARN: cannot mark the adapter non-dumpable: {exc}", file=sys.stderr)
+    return False
+
 
 def main(argv: list[str]) -> int:
+    _harden_process()
     ap = argparse.ArgumentParser(prog="bin/band-adapter")
     ap.add_argument("--seat", required=True, choices=SEATS)
     ap.add_argument("--repo", default=os.environ.get("DF_REPO", os.getcwd()))
