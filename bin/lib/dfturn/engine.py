@@ -19,7 +19,6 @@ from dfturn.plan import (
     next_tests_revision,
     parse_ledger,
     parse_wo,
-    render_gate_env,
     render_stage_report,
     render_verdict_frontmatter,
     validate_defects,
@@ -1751,9 +1750,7 @@ def cmd_commit(argv: list[str]) -> tuple[str, int]:
                 raise RefusedError("; ".join(v_errs))
 
             _write_repo_file(repo, disp_rel, disp_body)
-
-            gate_env_rel = f"plan/stage-{n}/gate.env"
-            _write_repo_file(repo, gate_env_rel, render_gate_env(ledger))
+            # V1.3.4 T4: no gate.env; the gate and bin/preflight read the ledger (plan.resolve_interface).
 
             w_count = len(wos)
             wo_dict = {
@@ -1791,7 +1788,7 @@ def cmd_commit(argv: list[str]) -> tuple[str, int]:
             }
             state_rel = f"plan/stage-{n}/state.json"
             _write_repo_file(repo, state_rel, json.dumps(new_state, indent=2) + "\n")
-            paths = [ledger_rel, wo_rel, disp_rel, gate_env_rel, state_rel]
+            paths = [ledger_rel, wo_rel, disp_rel, state_rel]
             wo_plan_lines = [f"  - {w['id']}: {', '.join(w['reqs'])} ({w['goal'][:80]})" for w in wos[:4]]
             assump_lines = [f"  - {ak}: {av[:100]}" for ak, av in list((ledger.get("assumptions") or {}).items())[:3]]
             disp_summary = [
@@ -2143,12 +2140,10 @@ def cmd_commit(argv: list[str]) -> tuple[str, int]:
                 st_new["retest_reqs"] = []
                 st_new["current"] = f"TESTS.r{t_rev}"
                 st_new["interventions"] = st_new.get("interventions", 0) + 1
-                gate_env_rel = f"plan/stage-{n}/gate.env"
-                _write_repo_file(repo, gate_env_rel, render_gate_env(new_ledger))
                 _write_repo_file(repo, state_rel, json.dumps(st_new, indent=2) + "\n")
                 _, target, text = _commit_event(
                     repo, seat, key, in_tag, n, f"TESTS.r{t_rev}", 1, "WRITE_TESTS", "NONE",
-                    route_for("WRITE_TESTS"), [ledger_rel, gate_env_rel, state_rel],
+                    route_for("WRITE_TESTS"), [ledger_rel, state_rel],
                     [f"Clarified {', '.join(changed)}; auto child {child_id} -> TESTS.r{t_rev}"],
                 )
                 return _format_send(target, text), 0

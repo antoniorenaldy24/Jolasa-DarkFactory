@@ -26,6 +26,7 @@ from dfturn.plan import (
     extract_defects_section,
     parse_ledger,
     render_verdict_frontmatter,
+    resolve_interface,
     scope_hash,
 )
 from dfturn.protocol import hash_file_map, verify_infra_manifest
@@ -111,47 +112,16 @@ def _read_worktree_files(repo: str, prefix: str) -> dict[str, bytes]:
     return out
 
 
-def _parse_gate_env(raw: str) -> tuple[str, str, list[str]]:
-    iface, health = "unspecified", "unspecified"
-    org_checks: list[tuple[int, str]] = []
-    for line in (raw or "").splitlines():
-        line = line.strip()
-        if not line or line.startswith("#") or "=" not in line:
-            continue
-        k, v = line.split("=", 1)
-        ku, val = k.strip().upper(), v.strip()
-        if ku == "INTERFACE":
-            iface = val
-        elif ku == "HEALTH":
-            health = val
-        else:
-            m = re.match(r"^ORGANIZER_CHECK_(\d+)$", ku)
-            if m and val:
-                org_checks.append((int(m.group(1)), val))
-    org_checks.sort(key=lambda x: x[0])
-    return iface, health, [cmd for _, cmd in org_checks]
-
-
 def _resolve_iface_health(repo: str, stage: int, cand_dir: str) -> tuple[str, str, list[str]]:
-    raw = _read_head_file(repo, f"plan/stage-{stage}/gate.env") or ""
-    iface, health, org_checks = _parse_gate_env(raw)
-    if iface == "unspecified" or health == "unspecified":
-        run_md = os.path.join(cand_dir, "RUN.md")
-        if os.path.isfile(run_md):
-            lines = [l.strip() for l in open(run_md, encoding="utf-8") if l.strip()][:4]
-            for line in lines:
-                if ":" in line:
-                    k, v = line.split(":", 1)
-                    ku = k.strip().upper()
-                    if ku == "INTERFACE" and iface == "unspecified":
-                        iface = v.strip()
-                    elif ku == "HEALTH" and health == "unspecified":
-                        health = v.strip()
-    if iface == "http":
-        m_http = re.match(r"^(?:GET|HEAD)\s+(/\S*)$", health, re.IGNORECASE)
-        if m_http:
-            health = m_http.group(1)
-    return iface, health, org_checks
+    """INTERFACE, HEALTH and ORGANIZER_CHECKs from the committed ledger (V1.3.4 T4); a legacy
+    gate.env and the candidate's RUN.md are fallbacks (plan.resolve_interface)."""
+    run_md_path = os.path.join(cand_dir, "RUN.md")
+    run_md = open(run_md_path, encoding="utf-8").read() if os.path.isfile(run_md_path) else None
+    return resolve_interface(
+        _read_head_file(repo, f"plan/stage-{stage}/ledger.md"),
+        _read_head_file(repo, f"plan/stage-{stage}/gate.env"),
+        run_md,
+    )
 
 
 def _export_candidate(repo: str, candidate_sha: str, stage: int, dst_dir: str) -> str:

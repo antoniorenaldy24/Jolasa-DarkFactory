@@ -58,7 +58,8 @@ def test_preflight_normalizes_http_method_prefix_in_run_md(tmp_path):
     exported = tmp_path / "export"
     (repo / "plan" / "stage-1").mkdir(parents=True)
     exported.mkdir(parents=True)
-    (repo / "plan" / "stage-1" / "gate.env").write_text("INTERFACE=unspecified\nHEALTH=unspecified\n", encoding="utf-8")
+    # V1.3.4 T4: the ledger replaces gate.env as the source; RUN.md still fills unspecified values
+    (repo / "plan" / "stage-1" / "ledger.md").write_text("INTERFACE: unspecified\nHEALTH: unspecified\n", encoding="utf-8")
     (exported / "RUN.md").write_text("INTERFACE: http\nHEALTH: GET /healthz\n", encoding="utf-8")
     assert pf._resolve_interface_health(str(repo), 1, str(exported)) == ("http", "/healthz")
 

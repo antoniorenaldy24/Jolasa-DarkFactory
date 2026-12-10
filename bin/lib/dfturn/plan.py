@@ -184,14 +184,76 @@ def validate_dispatch_plan(
     return errs
 
 
-def render_gate_env(ledger: dict) -> str:
-    lines = [
-        f"INTERFACE={ledger['interface']}",
-        f"HEALTH={ledger['health']}",
-    ]
-    for idx, cmd in enumerate(ledger["organizer_checks"], 1):
-        lines.append(f"ORGANIZER_CHECK_{idx}={cmd}")
-    return "\n".join(lines) + "\n"
+def ledger_interface(text: str | None) -> tuple[str | None, str | None, list[str]]:
+    """INTERFACE, HEALTH and ORGANIZER_CHECK lines of a ledger, read the way parse_ledger reads
+    them, without requiring the rest of the ledger to be valid. None for a missing header."""
+    iface = health = None
+    checks: list[str] = []
+    for raw in (text or "").replace("\r\n", "\n").splitlines():
+        line = raw.strip()
+        if line.startswith("INTERFACE:"):
+            iface = line.split(":", 1)[1].strip() or None
+        elif line.startswith("HEALTH:"):
+            health = line.split(":", 1)[1].strip() or None
+        elif line.startswith("ORGANIZER_CHECK:"):
+            val = line.split(":", 1)[1].strip()
+            if val:
+                checks.append(val)
+    return iface, health, checks
+
+
+def parse_legacy_gate_env(raw: str | None) -> tuple[str, str, list[str]]:
+    """plan/stage-N/gate.env as V1.3.3 and earlier wrote it (KEY=value lines)."""
+    iface, health = "unspecified", "unspecified"
+    org_checks: list[tuple[int, str]] = []
+    for line in (raw or "").splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        k, v = line.split("=", 1)
+        ku, val = k.strip().upper(), v.strip()
+        if ku == "INTERFACE":
+            iface = val
+        elif ku == "HEALTH":
+            health = val
+        else:
+            m = re.match(r"^ORGANIZER_CHECK_(\d+)$", ku)
+            if m and val:
+                org_checks.append((int(m.group(1)), val))
+    org_checks.sort(key=lambda x: x[0])
+    return iface, health, [cmd for _, cmd in org_checks]
+
+
+def resolve_interface(
+    ledger_text: str | None,
+    legacy_gate_env: str | None = None,
+    run_md: str | None = None,
+) -> tuple[str, str, list[str]]:
+    """V1.3.4 T4: the one resolver of a stage's INTERFACE, HEALTH and ORGANIZER_CHECKs, shared by
+    the gate and bin/preflight. bin/turn no longer writes gate.env: a `.env` file is config to the
+    organizers' credential scan, so an organizer check such as `TOKEN=$(curl ...)` copied into it
+    would be flagged. Order: the ledger; a legacy gate.env (stages opened by V1.3.3) only when the
+    ledger is absent; the first 4 lines of RUN.md for a value still unspecified. An HTTP health
+    check written as `GET /x` or `HEAD /x` becomes `/x`."""
+    if ledger_text is not None:
+        iface, health, checks = ledger_interface(ledger_text)
+        iface, health = iface or "unspecified", health or "unspecified"
+    else:
+        iface, health, checks = parse_legacy_gate_env(legacy_gate_env)
+    if (iface == "unspecified" or health == "unspecified") and run_md:
+        for line in [l.strip() for l in run_md.splitlines() if l.strip()][:4]:
+            if ":" in line:
+                k, v = line.split(":", 1)
+                ku = k.strip().upper()
+                if ku == "INTERFACE" and iface == "unspecified":
+                    iface = v.strip()
+                elif ku == "HEALTH" and health == "unspecified":
+                    health = v.strip()
+    if iface == "http":
+        m_http = re.match(r"^(?:GET|HEAD)\s+(/\S*)$", health, re.IGNORECASE)
+        if m_http:
+            health = m_http.group(1)
+    return iface, health, checks
 
 
 def diff_ledger_reqs(old_ledger: dict, new_ledger: dict) -> list[str]:

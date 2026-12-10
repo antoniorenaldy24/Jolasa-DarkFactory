@@ -163,8 +163,8 @@ def check_pre_commit():
         frozen = [l.strip() for l in _git("show", "HEAD:plan/frozen").splitlines() if l.strip()]
     own = {
         "lead-architect": [f"plan/stage-{n}/ledger.md", f"plan/stage-{n}/wo.md"]
-        + ([f"plan/stage-{n}/state.json", f"plan/stage-{n}/dispatch.md", f"plan/stage-{n}/gate.env",
-            f"plan/stage-{n}/report.md", "plan/frozen"] if turn else []),
+        + ([f"plan/stage-{n}/state.json", f"plan/stage-{n}/dispatch.md",
+            f"plan/stage-{n}/report.md", "plan/frozen"] if turn else []),      # V1.3.4: no gate.env
         "core-builder": [f"stage-{n}/"],
         "gate-verifier": [f"verification/stage-{n}/", "review/VERDICT.md"] + ([f"review/stage-{n}/"] if turn else []),
         "craft-reviewer": [f"review/stage-{n}/craft-review.md"],
