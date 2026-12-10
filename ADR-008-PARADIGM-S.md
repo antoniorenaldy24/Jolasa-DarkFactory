@@ -1,0 +1,131 @@
+# ADR-008: JOLASA Dark Factory V1.3.4 — Paradigm S (spec-anchored, harness-verified), layers L0 and L1
+
+**Status:** ACCEPTED (11 Desember 2026). Layers L0 and L1 are implemented on branch `v1.3.4`, one operator commit per task with its tests; L2–L4 stay in the backlog (§5).  
+**Amends:** ADR-007 (`ADR-TOPOLOGY-D.md`). Its rule "never edit the 23 frozen files" is replaced by one FREEZE reopen (§6).  
+**Replaces:** the "Paradigm B+" V1.3.4 proposal (`01-antigravity-brief-v134.md` §5), after the hostile audit (`02-claude-audit.md`) and the verified intel packet (`03-antigravity-verified-intel.md`).  
+**Event:** Starfield Labs × BAND Dark Factory Hackathon, kickoff Senin 14 Desember 2026. Model stays `qwen/qwen3.8-27b` on every seat.
+
+---
+
+## 1. Context
+
+The V1.3.3 rehearsal (room `5152c06e…`, 4,723 messages) closed stages 1–3 and deadlocked in stage 4: the lead minted new ids `REQ-34/35 | CHANGED` instead of reusing `REQ-05`/`REQ-07`, so frozen stage-3 tests kept failing against the stage-4 rule. Active time was 331.81 min and spend $3.7209 (`opencode.db`; OpenRouter billed $3.7242, 0.09 % apart).
+
+The audit then found problems that cost more than a stage, because the organizers' `harness check` disqualifies on them:
+
+| Finding | Evidence | Effect |
+|---|---|---|
+| No `Harness:` / `Model:` line in any of the 4 mandates | official `check.py` on V1.3.3: 8 gate-1 findings on every track | gate 1 fails everywhere |
+| `plan/stage-<n>/ledger.md` in 3 mandates | the official `terms_in` reads `<n>/ledger` as endpoint `/ledger`, which is in the TLV `dispatch` vocabulary: 4 gate-4 findings (`core-builder.md:27`, `craft-reviewer.md:8`, `craft-reviewer.md:25`, `lead-architect.md:4`) | disqualification on that track |
+| `plan/stage-N/gate.env` written from ledger lines | the official credential scan treats `.env` as config, so an `ORGANIZER_CHECK` such as `TOKEN=$(curl …)` becomes an `env-assignment` finding; OpenCode's `*.env` deny also caused 6 false denials | disqualification risk, wasted turns |
+| No content check on commits | nothing stopped a seat from committing a credential-shaped literal (tests, Dockerfile, vendor) | disqualification risk |
+| `/opt/darkfactory/seats.env` not denied by `bin/run` for 3 seats | `DENY_SEAT` covered `/opt/darkfactory` for the builder only | credential exposure |
+| BAND Web UI accepts at most 5,000 characters of pasted text; the `room.json` export drops attachments | operator test, 03 §4 | real stage-1 specs (12,848 B TLV dispatch, 24,482 B WD pocketful, 32,734 B SF dossier) cannot be dispatched in a message |
+| OpenCode 1.19.6 with `small_model` unset sent background calls to `google/gemini-3.8-flash` ($0.000453 in the probe) | wire capture, 03 §2.3 | Small-Model eligibility risk |
+| The custom `:exacto` model entry resolves to `attachment: false`, `input.image: false`, `variants: []`, `interleaved: reasoning_content`; the built-in entry has image input and variants | `opencode models openrouter --verbose`, 03 §1 item 3 | no screenshots for the craft seat; truncated reasoning fed back as input |
+| `ui-preview.png` was `full_page` and reached 1,996,764 B in stage 3 | 2 MiB pre-commit cap in `paths.py` | stage-4 commit crash |
+
+Provider facts used below (03 §2): Near AI costs $0.04 input / $0.018 cache read / $1.35 output per million tokens and accepts images; Chutes costs $0.034 / $0.016 / $1.25 and returns HTTP 400 on images; Near AI treats reasoning effort as on or off; the `/no_think` prompt suffix does not work.
+
+## 2. Decision
+
+Adopt **Paradigm S** in place of B+:
+- **The spec is the source of truth.** The ledger is a derived, auditable artefact: verbatim quotes, ids that survive across stages, nothing the spec does not state.
+- **The organizers' harness is the final oracle.** Our per-WO gate stays fast, and its job is to predict the harness.
+- **Evidence is written to be read.** The room log and the git history are part of the product.
+
+The work is split into five layers. Each layer assumes the one before it holds.
+
+| Layer | What it secures | Backlog items (02 §5) | On this branch |
+|---|---|---|---|
+| L0 eligibility firewall | gates 1–4 of `harness check`; without it the score is zero | M5′, A1, A2, M4′ (fast part), N3 | yes (T1–T7) |
+| L1 spec → ledger at scale | the factory survives 30 KB specs and stage-to-stage changes | A3b, A4, M1′, M2′ (JPEG part), D1′ (fixture part) | yes (T8–T14) |
+| L2 judge-grade verification | sidecars, restarts, honest mutants, official harness at stage close | A5, A6, A7, A8, D2′ | no |
+| L3 evidence for judges | handoffs carry requirements, room per stage, telemetry in FACTORY.md | A9, A10, N1′ | no |
+| L4 model efficiency | effort per case, `finish=length` breaker | M3′, Spike-0B | no |
+
+## 3. L0 — eligibility firewall
+
+| Task | Change |
+|---|---|
+| T1 | `tools/gen_manifest.py` rebuilds the host manifest from git (`--rev`, `--check-clean`); the V1.3.3 manifest is reproduced byte for byte. |
+| T2 | Mandates: lines 1–3 `Harness: OpenCode` / `Model: qwen/qwen3.8-27b` / `Effort: default`, a versioned title on line 4, `stage-N/` notation, background jobs only as `<cmd> >"$TMPDIR/bg.log" 2>&1 &` (bin/run sets `TMPDIR`), the NEW/CHANGED/REMOVED/BASELINE ledger, the verifier's black-box wording, the builder's build-network wording. `craft-reviewer.md` is rewritten to the shared contract. `tools/lint12.py` covers 4 seats plus header and notation checks; `tools/mandate_vocab.py` runs the official tokeniser offline. FREEZE reopen (§6). |
+| T3 | `bin/lib/dfref/secretscan.py` carries the official `SECRETS` patterns verbatim. Seat commits are refused when a staged text file matches; `bin/preflight` reports tracked matches by path and pattern, never by value; the gate's JSON writer escapes `=` as `\u003d` and redacts matches; `dispatch.md` is redacted at every write site. |
+| T4 | `gate.env` is gone. One resolver reads `INTERFACE`/`HEALTH`/`ORGANIZER_CHECK` from the ledger, then a legacy `gate.env`, then `RUN.md`; gate and preflight both use it. |
+| T5 | `bin/run`: every seat is denied `/opt/darkfactory`, `seats.env`, OpenCode's auth store and `/proc/*/environ`; children get an allowlisted environment; a missing command exits 127, a denied one 126. The adapter process marks itself non-dumpable. |
+| T6 | `host/` holds the OpenCode templates, `config.json`, `seats.env.example` (names only), `factory-ctl` and `install.sh` (backup first, never touches `seats.env`, `handles.json`, `base-images.txt`, `df-execd` or `run/`). |
+| T7 | FACTORY.md states the real port table, what M2 perturbs and that receipts are SHA-256 digests. `tools/submission_check.py` runs the official checks on an assembled repo. |
+
+## 4. L1 — spec to ledger at scale
+
+| Task | Change |
+|---|---|
+| T8 | A human dispatch may be `SPEC_FILE: <path>`. The host (not the seat) reads the file under `kickoff_roots` and writes it to `plan/stage-N/dispatch.md` with an identical SHA-256. Paths outside the roots are refused. `stage-N/` is the builder's graded folder, so the spec does not go there. |
+| T9 | The DISPATCH task points at the file instead of inlining a truncated copy; the "6–12 REQs across 2–4 WOs" hint is removed. |
+| T10 | Ledger rows may be `REMOVED`. `CHANGED` and `REMOVED` must reuse a prior-stage id and `NEW` must not; prior REQs the lead omits are carried forward by the host as `BASELINE`, verbatim. REMOVED rows leave the regression scope. |
+| T11 | Receipts and the ESCALATE task carry a failing-tests map per REQ. The repair signature follows the WO lineage. `--retest` is refused for REQs whose tests did not fail. Clarify keeps the REQ in scope and attaches it to the child WO; `baseline_reqs` is never pruned. |
+| T12 | The UI audit saves viewport-bounded JPEG previews (`ui-preview.jpg` 1280×800, `ui-preview-mobile.jpg` 375×812, ≤1 MiB each). A `placeholder` attribute no longer counts as a label. |
+| T13 | WRITE_TESTS lists the exact runner fixtures; `wait_for_function` is refused (it needs `unsafe-eval` under the mandated CSP); verifier tests get an `ast` undefined-name check; the verifier is denied `verification/lib/` and `verification/gate.sh` reads. |
+| T14 | `kickoff_roots` in `host/config.json`, final install, all checks. |
+
+The mandates frozen in T2 describe the end state of L1. Between the T2 commit and T10/T11, `bin/turn` lags behind the text (for example it does not accept `REMOVED` yet). No rehearsal runs on those intermediate commits.
+
+## 5. Not done, and why
+
+Rejected:
+- **Sanitising `VERDICT.md`.** It hides evidence from the builder without closing a real channel.
+- **`BENCHMARK_CMD` as new ledger grammar.** The track metric comes from the official `report.json` in L2 (A6).
+- **Broad AST bans** (`resp.text`, home-made `NameError` rules). Only the undefined-name check stays (T13).
+- **Fast-Path A that routes every test crash to `WEAK_TESTS`.** It would let broken tests pass as weak ones.
+- **Any gate decision that depends on the model reading an image** before image input is proven end to end in this factory. Screenshots stay evidence for the craft seat.
+- **Blocking `<rev>:<path>` git syntax wholesale.** It breaks legitimate reads such as `git show HEAD:plan/stage-1/ledger.md`.
+- **pyflakes or ruff.** Neither is installed on the host, in the venv or in `df-runner:v1`; the standard `ast` module is enough.
+- **`/no_think`.** Probe P6 produced 464 reasoning tokens with it, more than without it.
+- **Pruning `baseline_reqs` on Clarify.** It guarantees the "Final receipt missing REQs" block.
+- **HMAC receipts.** The key would sit in the same exposure class as `seats.env`. The `hmac` field stays `null` and reserved.
+
+Deferred to L2 with the policy fixed now:
+- **Networked builds (A8):** allowed at build time only, behind `DF_ALLOW_BUILD_NET=1`; run time stays `--network none`. The judges build with network and the SF dossier spec installs from PyPI. The builder mandate already says the TASK grants it.
+- **One room per stage (A10):** runbook only. Seats join shortly before the single dispatch of their stage.
+- **Committing previews only at stage close.**
+- **Spec-trace report (A12):** normative clauses of the spec against ledger quotes, report-only first.
+- **Effort per case and the `finish=length` breaker (L4):** the breaker will use variant `none`, which returned 0 reasoning tokens and a valid tool call on both providers.
+
+## 6. Deviations from frozen documents
+
+- **FREEZE reopen (once).** The 3 mandate hashes are replaced and `mandates/craft-reviewer.md` becomes entry 24. `STAGE2-INFRASTRUCTURE-CONTRACT.md` and `ref/**` keep their hashes and their text.
+- **`STAGE2-INFRASTRUCTURE-CONTRACT.md` still describes `gate.env`.** This ADR supersedes that part: the factory no longer writes the file, and a legacy one is only read as a fallback.
+- **The frozen 99 `ref/tests`** still test `ref/lib/` and keep passing; `bin/lib/` diverges from `ref/lib/` as it already did for the fourth seat.
+
+## 7. Security model
+
+- **What is secret:** the BAND agent keys in `/opt/darkfactory/seats.env` (mode 0600) and the OpenRouter credential in OpenCode's auth store under `~/.local/share/opencode/`. No seat reads either, and no tool prints them.
+- **Layers between a seat and a secret:**
+  1. OpenCode permissions: external directories denied, read denies in each seat config;
+  2. `bin/run`: denies for every seat (T5), and children run with an allowlisted environment. The deny names OpenCode's auth path (`opencode/auth.json`, `.local/share/opencode`), not every file called `auth.json`, so a service may still have one;
+  3. `factory-ctl` unsets `BAND_API_KEY*` before it starts OpenCode;
+  4. the adapter that holds a key is non-dumpable, so a same-user process cannot read its memory or `/proc/<pid>/environ`.
+- **What leaves the factory:** every seat commit passes the content gate (T3) with the strictest official variant, the SF/WD one where `.json` counts as config. Operator and `factory-bot` commits are not scanned at commit time; `bin/preflight` and `tools/submission_check.py` scan the tracked tree.
+- **Receipts:** SHA-256 digests. The master receipt in `$DF_STATE/receipts` is compared byte for byte by the pre-commit hook. Gate JSON escapes `=` and redacts matches, so a test id that contains a credential-shaped string cannot leak into the repo.
+
+## 8. OpenCode configuration rules (`host/opencode/`)
+
+1. `small_model` is `openrouter/qwen/qwen3.8-27b` in all four configs.
+2. The model entry keeps only `cost` (the Near AI rates above), `limit` and `options.provider`. It sets no `id` (no `:exacto`), `name`, `reasoning`, `temperature`, `tool_call`, `interleaved` or `options.reasoning`, so the built-in registry entry with image input and variants is inherited.
+3. `limit.output` (16,384) is always paired with `limit.context` (262,144). OpenCode 1.19.6 refuses to start on `output` alone.
+4. Lead, builder and verifier route to Near AI, then Chutes, with fallbacks allowed. The craft seat routes to Near AI only with `allow_fallbacks: false`, because Chutes rejects images with HTTP 400.
+5. Seats may not read this ADR or `host/**`.
+6. Verification costs nothing: `opencode models openrouter --verbose` per config and an `opencode serve` start on ports 4190–4193. No prompt is sent.
+
+## 9. Verification criteria
+
+- `harness check` from the SF, TLV and WD packages on an assembled repo: 0 gate-1 and 0 gate-4 findings on all five tracks (SF toy and dossier, TLV dispatch and toy, WD tablekeeper). The only expected finding is SF dossier's missing live `dossier-runway.com.json`.
+- `tools/lint12.py` PASS ×4, `tools/mandate_vocab.py` 0 findings, FREEZE 24/24.
+- Fast suite and Docker suite green at every task commit; each task adds `tests/test_v134_*.py`.
+- After install: `factory-ctl doctor --skip-seats` PASS and `/opt/darkfactory/manifest.sha256` equal to `tools/gen_manifest.py` output for the installed revision.
+
+## 10. Rollback
+
+- **Code:** `main` stays at V1.3.3 (`ce8e072`); every V1.3.4 change is on `v1.3.4`, one commit per task, so a single task can be reverted with `git revert`.
+- **Host:** `host/install.sh` backs up every file it replaces before writing. Rolling back means copying the backup into `/opt/darkfactory`, then running `factory-ctl doctor`. `tests/data/manifest-ce8e072.sha256` is the V1.3.3 manifest for comparison.
+- **Seats:** the operator restarts seats; no task in this ADR starts or stops them.

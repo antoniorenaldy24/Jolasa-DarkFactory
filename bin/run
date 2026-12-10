@@ -202,11 +202,17 @@ def kill_group(pgid):
             time.sleep(0.1)
 
 
+def _child_env():
+    """Environment of a seat command. TMPDIR is always set because the mandates detach
+    background work only as `<cmd> >"$TMPDIR/bg.log" 2>&1 &` (V1.3.4)."""
+    return {**os.environ, "PYTHONDONTWRITEBYTECODE": "1", "TMPDIR": os.environ.get("TMPDIR") or "/tmp"}
+
+
 def run(cmd, shell, timeout, log, record=True, on_start=None):
     with open(log, "wb") as f:
         p = subprocess.Popen(cmd, shell=shell, stdin=subprocess.DEVNULL, stdout=f, stderr=subprocess.STDOUT,
                              start_new_session=True, executable="/bin/bash" if shell else None, cwd=REPO,
-                             env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"})
+                             env=_child_env())
         if on_start:
             on_start(p.pid)
         try:

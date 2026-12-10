@@ -1,16 +1,29 @@
-# FREEZE — Dark Factory Blueprint V1.2.2
+# FREEZE — Dark Factory Blueprint V1.2.2 (dibuka ulang sekali oleh ADR-008, V1.3.4)
 
 Dibekukan pada 6 Desember 2026, setelah re-audit V1.2.1: Neon XHigh **GO**; Carbon High **mandat GO**, dan kelima bug `ref/` yang dilaporkannya ditutup di V1.2.2.
 
 Aturan: file di bawah **tidak diubah** selama Tahap 2. Perubahan pada mandat atau kontrak berarti membuka putaran audit baru, dan hanya dipicu bila VERIFY LOCALLY #1 gagal.
 Kode `ref/` dipromosikan ke repo kerja apa adanya. Perbaikan berikutnya wajib disertai tes baru, dan 99 tes yang ada harus tetap lulus.
 
+## Pembukaan ulang ADR-008 (11 Desember 2026)
+
+Audit V1.3.3 (`02-claude-audit.md`) menemukan bahwa mandat beku gagal di gerbang diskualifikasi resmi `harness check`:
+- gate 1: keempat mandat tidak punya baris `Harness:` dan `Model:` (8 temuan di setiap track);
+- gate 4 (track TLV `dispatch`): notasi `stage-<n>/ledger.md` dibaca sebagai endpoint `/ledger`, yang ada di vocabulary track itu (4 temuan).
+
+Karena itu FREEZE dibuka **satu kali** lewat [ADR-008](ADR-008-PARADIGM-S.md):
+- hash ketiga mandat lama diganti dengan teks V1.3.4 (header 3 baris, notasi `stage-N/`, aturan background `$TMPDIR`, ledger NEW/CHANGED/REMOVED/BASELINE, isolasi verifier, build network);
+- `mandates/craft-reviewer.md` masuk sebagai entri ke-24, karena seat keempat juga dinilai gate 1 dan gate 4;
+- `STAGE2-INFRASTRUCTURE-CONTRACT.md` dan seluruh `ref/**` **tidak berubah** (19 + 1 hash tetap). Penyimpangan kode dari kontrak dicatat di ADR-008 §6.
+
+Bukti: `tools/lint12.py` PASS ×4, `tools/mandate_vocab.py` 0 temuan, dan `harness check` resmi 0 temuan gate 1 / gate 4 untuk mandat di kelima track (SF toy/dossier, TLV dispatch/toy, WD tablekeeper). Aturan di atas tetap berlaku untuk 24 file ini.
+
 Cek: `sha256sum -c` dengan baris-baris di blok bawah (jalankan dari root paket).
 
 ```
-6ef5a75759b6658b58e716d7364c6b749dc9e2c704e368d17dd47c32e306525a  mandates/lead-architect.md
-809c9f8437ad77e47b6fb2d1d150c5311d6c22218529645eceb60f278f2ff0f8  mandates/core-builder.md
-43b7c7a43a2228490cfb9d21404c9b36081a4b163470659ec9cecbc2b8adaa2c  mandates/gate-verifier.md
+1924e0a07390f5fb7b62657ea731279867322856a96f106e8167bad5beb38f69  mandates/lead-architect.md
+8957e952ff6a9011439fc04c826252b6a4068066805a70c398d55033775f80e8  mandates/core-builder.md
+be984886f15b88a54e35788132ceb52bf53582341e4be3009b34d3534da7c006  mandates/gate-verifier.md
 6a30cc7150723f6effd1d4aa7c96cddd123f60be0d5c86226c345b8beb7e43fb  STAGE2-INFRASTRUCTURE-CONTRACT.md
 7e2c551dc047aa3adfdcde2c4cffd55be0feb7f31dbdc828c33cad0fd07a0a0b  ref/bin/run
 f674addc21c7b8cb2e6643373a3183e3eca481e7a0db41921c8cdc351f7133d4  ref/hooks/commit-msg
@@ -31,4 +44,5 @@ e46a9c5342f9ba7438a75d20c11d40cfb3f1aaced95246a71fe2eaeec4295576  ref/tests/test
 d9d6a4f8d79b49b7982bbb565ef9c874a613eb3f3880343fe2e08a605b290601  ref/tests/test_run_inbox.py
 23a69daaf5051243f28a00424905cc4b97470d1a161d209542662d7f368d9690  ref/tests/test_v121_regressions.py
 2b828ad91b232c598efc9c0af7997540f73dd9cc5337f3a06fa9e4523948ce6a  ref/tests/test_v122_regressions.py
+d2f99f9dafb1d08342a57b1d6fd35fff3aa17e3a99e027a8b2f86a0b9dd2ea8f  mandates/craft-reviewer.md
 ```

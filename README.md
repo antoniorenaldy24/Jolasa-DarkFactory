@@ -1,8 +1,13 @@
-# JOLASA Dark Factory — V1.3.3
+# JOLASA Dark Factory — V1.3.4
 
 Autonomous 4-seat Dark Factory (**Topology D: Dual-Gate**, open-weight `<= 32B` `qwen/qwen3.8-27b`) engineered for deterministic black-box verification, multi-stage software evolution (`Stage 1 -> Stage 4`), and auditable engineering craft.
 
-See [FACTORY.md](FACTORY.md) for the full architecture blueprint, seat ownership matrix, security isolation model, and Dual-Gate workflow.
+See [FACTORY.md](FACTORY.md) for the full architecture blueprint, seat ownership matrix, security isolation model, and Dual-Gate workflow. [ADR-008](ADR-008-PARADIGM-S.md) records the V1.3.4 changes (Paradigm S, layers L0 and L1).
+
+## V1.3.4 (ADR-008)
+
+- **Eligibility firewall (L0):** every mandate opens with `Harness:` / `Model:` / `Effort:` lines and names no endpoint-shaped token, so the organizers' `harness check` reports no gate 1 or gate 4 problem; one FREEZE reopen (24 hashes).
+- **Spec to ledger at scale (L1):** see ADR-008 §4 for the work items and their state on this branch.
 
 ## Key Capabilities (V1.3.3)
 
@@ -16,22 +21,23 @@ See [FACTORY.md](FACTORY.md) for the full architecture blueprint, seat ownership
 | Path | Contents |
 | :--- | :--- |
 | `FACTORY.md` | Authoritative Topology D 4-seat architecture, invariants, and gate specification |
-| `mandates/` | Frozen seat mandates (`lead-architect.md`, `core-builder.md`, `gate-verifier.md`) + `craft-reviewer.md` |
+| `mandates/` | Frozen seat mandates (`lead-architect.md`, `core-builder.md`, `gate-verifier.md`, `craft-reviewer.md`; V1.3.4 text under ADR-008) |
 | `bin/` | Host control plane (`run`, `turn`, `preturn-hook`, `outbox-hook`, `preflight`, `vendor-fetch`, `lib/dfturn/`, `lib/dfref/`, `lib/airgap.sh`) |
 | `verification/` | Gate harness (`gate.sh`, `lib/gate_core.py`, `lib/df_req.py`, `lib/faultproxy/`, `lib/execd/`, `lib/runner/`) |
 | `.githooks/` | Mandatory `pre-commit` and `commit-msg` hooks enforcing seat ownership, frozen stages, and protocol headers |
-| `tools/` | `lint12.py` (mandate invariants), `export_evidence.py` (audit scorecard generator) |
+| `tools/` | `lint12.py` (mandate invariants), `mandate_vocab.py` (offline gate-4 vocabulary scan), `gen_manifest.py` (host manifest from git), `export_evidence.py` (audit scorecard generator) |
 | `tests/` & `ref/tests/` | Conformance (99 frozen tests) + orchestration, security, Docker gate, and Topology D regression suites |
-| `FREEZE.md`, `STAGE2-INFRASTRUCTURE-CONTRACT.md`, `ref/` | Frozen V1.2.2 baseline specification & conformance kit (`23/23` SHA-256 verified) |
+| `FREEZE.md`, `STAGE2-INFRASTRUCTURE-CONTRACT.md`, `ref/` | Frozen V1.2.2 baseline specification & conformance kit, reopened once by ADR-008 (`24/24` SHA-256 verified) |
 
 ## Local Verification & Evidence Export
 
 ```bash
-# 1. Verify frozen V1.2.2 conformance artifacts (23/23 OK)
+# 1. Verify frozen conformance artifacts (24/24 OK)
 sed -n '/^```$/,/^```$/p' FREEZE.md | grep -v '```' | sha256sum -c
 
-# 2. Verify mandate structural invariants (PASS x3)
+# 2. Verify mandate structural invariants (PASS x4) and the offline gate-4 scan (0 findings)
 python3 tools/lint12.py mandates/
+python3 tools/mandate_vocab.py --kickoff <kickoff package>
 
 # 3. Verify offline host readiness & manifest integrity
 /opt/darkfactory/factory-ctl doctor .
