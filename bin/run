@@ -52,6 +52,10 @@ DENY_ALL = [(r"--no-verify", "hooks are mandatory"), (GIT_WRITE_TEXT, "git write
             (r"seats\.env\b", "credentials"),
             (r"opencode/auth\.json|\.local/share/opencode", "credentials (OpenCode auth store)"),
             (r"/proc/\S*environ", "process environments are off limits"),
+            # V1.3.4 T6: the seats' OpenCode servers listen on 127.0.0.1:4096-4099 without a password
+            # (4190-4193: test ports); one seat must not drive or read another seat's sessions.
+            (r"(localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\])['\"]?\s*[:,\s]\s*(409[6-9]|419[0-3])\b",
+             "the seats' OpenCode servers are off limits"),
             (r"\b(curl|wget|nc|ncat|telnet)\b(?![^|;&\n]*\b(localhost|127\.0\.0\.1)\b)", "no network except localhost"),
             (re.escape(STATE), "$DF_STATE is bin/turn's; use bin/* tools"),
             (r"\bbin/turn\s+(emergency|sweep)\b", "hook-only subcommand"),

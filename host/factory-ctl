@@ -1,0 +1,566 @@
+#!/usr/bin/env bash
+# JOLASA Dark Factory host control (V1.3.4 template; installed by host/install.sh).
+# DF_HOST_DIR (default /opt/darkfactory) holds the installed files; tests point it elsewhere.
+set -euo pipefail
+
+HOST_DIR="${DF_HOST_DIR:-/opt/darkfactory}"
+SEATS_ENV="${HOST_DIR}/seats.env"
+MANIFEST="${HOST_DIR}/manifest.sha256"
+CONFIG_JSON="${HOST_DIR}/config.json"
+BASE_IMAGES="${HOST_DIR}/base-images.txt"
+EXECD_BIN="${HOST_DIR}/df-execd"
+RUN_DIR="${HOST_DIR}/run"
+STATE_DIR="${DF_STATE:-/var/factory}"
+LOG_DIR="${STATE_DIR}/logs/factory-ctl"
+PY_BIN="${DF_PYTHON:-/home/wsl/df-spikes/.venv/bin/python3}"
+OC_BIN="${DF_OPENCODE:-/home/wsl/.opencode/bin/opencode}"
+MODEL_ID="qwen/qwen3.8-27b"
+
+SEATS=(lead-architect core-builder gate-verifier craft-reviewer)
+declare -A PORTS=(
+  [lead-architect]=4096
+  [core-builder]=4097
+  [gate-verifier]=4098
+  [craft-reviewer]=4099
+)
+declare -A HANDLES=(
+  [lead-architect]="antoniorenaldy24/lead-architect"
+  [core-builder]="antoniorenaldy24/core-builder"
+  [gate-verifier]="antoniorenaldy24/gate-verifier"
+  [craft-reviewer]="antoniorenaldy24/craft-reviewer"
+)
+
+mkdir -p "$RUN_DIR" "$LOG_DIR"
+
+ensure_state_dirs() {
+  for sub in inbox outbox confirmed counters turn receipts mutants jobs defer stash preflight \
+             logs/gate logs/lead-architect logs/core-builder logs/gate-verifier logs/craft-reviewer logs/factory-ctl; do
+    mkdir -p "${STATE_DIR}/${sub}"
+  done
+}
+
+is_alive() {
+  local pidfile="$1"
+  [[ -f "$pidfile" ]] || return 1
+  local pid
+  pid="$(cat "$pidfile" 2>/dev/null || true)"
+  [[ -n "$pid" ]] && kill -0 "$pid" 2>/dev/null
+}
+
+wait_port() {
+  local port="$1"
+  "$PY_BIN" - "$port" <<'PY'
+import socket, sys, time
+port = int(sys.argv[1])
+deadline = time.time() + 25.0
+while time.time() < deadline:
+    try:
+        with socket.create_connection(("127.0.0.1", port), timeout=1.0):
+            sys.exit(0)
+    except OSError:
+        time.sleep(0.3)
+sys.exit(1)
+PY
+}
+
+cmd_stop() {
+  for kind in adapter opencode; do
+    for seat in "${SEATS[@]}"; do
+      local pf="${RUN_DIR}/${kind}-${seat}.pid"
+      if is_alive "$pf"; then
+        local pid
+        pid="$(cat "$pf")"
+        kill "$pid" 2>/dev/null || true
+        for _ in $(seq 1 20); do
+          kill -0 "$pid" 2>/dev/null || break
+          sleep 0.2
+        done
+        kill -9 "$pid" 2>/dev/null || true
+        echo "STOPPED ${kind}:${seat} (pid=${pid})"
+      fi
+      rm -f "$pf"
+    done
+  done
+}
+
+cmd_start() {
+  local repo="${1:-${DF_REPO:-$HOME/df-t17-run}}"
+  repo="$(cd "$repo" && pwd)"
+
+  [[ -d "${repo}/.git" ]] || { echo "ERROR: ${repo} bukan git repo" >&2; exit 1; }
+  local hooks_path
+  hooks_path="$(git -C "$repo" config --get core.hooksPath || true)"
+  [[ "$hooks_path" == ".githooks" ]] || { echo "ERROR: core.hooksPath harus .githooks (saat ini: '${hooks_path}')" >&2; exit 1; }
+  (cd "$repo" && sha256sum -c --quiet "$MANIFEST") || { echo "ERROR: manifest.sha256 mismatch di ${repo}" >&2; exit 1; }
+
+  ensure_state_dirs
+  cmd_stop
+
+  set -a
+  source "$SEATS_ENV"
+  set +a
+
+  export PATH="/home/wsl/.opencode/bin:/home/wsl/df-spikes/.venv/bin:${PATH}"
+
+  local active_seats=(lead-architect core-builder gate-verifier)
+  if [[ -n "${BAND_API_KEY_CRAFT_REVIEWER:-}" ]]; then
+    active_seats+=(craft-reviewer)
+    export DF_CRAFT_REVIEW=1
+  else
+    echo "WARN: BAND_API_KEY_CRAFT_REVIEWER belum disetel di ${SEATS_ENV} — menjalankan mode 3-seat sementara (DF_CRAFT_REVIEW=0)." >&2
+    export DF_CRAFT_REVIEW=0
+  fi
+
+  for seat in "${active_seats[@]}"; do
+    local port="${PORTS[$seat]}"
+    local handle="${HANDLES[$seat]}"
+    local oc_log="${LOG_DIR}/opencode-${seat}.log"
+    local oc_pid="${RUN_DIR}/opencode-${seat}.pid"
+    (
+      cd "$repo"
+      unset BAND_API_KEY BAND_API_KEY_LEAD_ARCHITECT BAND_API_KEY_CORE_BUILDER BAND_API_KEY_GATE_VERIFIER BAND_API_KEY_CRAFT_REVIEWER
+      export DF_SEAT="$seat"
+      export DF_HANDLE="$handle"
+      export DF_REPO="$repo"
+      export DF_STATE="$STATE_DIR"
+      export GIT_AUTHOR_NAME="$seat"
+      export GIT_AUTHOR_EMAIL="${seat}@darkfactory.local"
+      export GIT_COMMITTER_NAME="$seat"
+      export GIT_COMMITTER_EMAIL="${seat}@darkfactory.local"
+      export DF_HANDLE_LEAD_ARCHITECT="${HANDLES[lead-architect]}"
+      export DF_HANDLE_CORE_BUILDER="${HANDLES[core-builder]}"
+      export DF_HANDLE_GATE_VERIFIER="${HANDLES[gate-verifier]}"
+      export DF_HANDLE_CRAFT_REVIEWER="${HANDLES[craft-reviewer]}"
+      export OPENCODE_CONFIG="${HOST_DIR}/opencode-${seat}.json"
+      exec "$OC_BIN" serve --hostname 127.0.0.1 --port "$port" --print-logs
+    ) >"$oc_log" 2>&1 &
+    echo $! > "$oc_pid"
+    if wait_port "$port"; then
+      echo "UP opencode:${seat} port=${port} pid=$(cat "$oc_pid")"
+    else
+      echo "FAIL opencode:${seat} port=${port} (cek ${oc_log})" >&2
+      tail -n 20 "$oc_log" >&2 || true
+      cmd_stop
+      exit 1
+    fi
+  done
+
+  for seat in "${active_seats[@]}"; do
+    local port="${PORTS[$seat]}"
+    local handle="${HANDLES[$seat]}"
+    local sfx="${seat^^}"
+    sfx="${sfx//-/_}"
+    local key_var="BAND_API_KEY_${sfx}"
+    local aid_var="BAND_AGENT_ID_${sfx}"
+    local prov_var="OPENCODE_PROVIDER_ID_${sfx}"
+    local mod_var="OPENCODE_MODEL_ID_${sfx}"
+    local prov_val="${!prov_var:-${OPENCODE_PROVIDER_ID_LEAD_ARCHITECT:-openrouter}}"
+    local mod_val="${!mod_var:-${OPENCODE_MODEL_ID_LEAD_ARCHITECT:-$MODEL_ID}}"
+    local ad_log="${LOG_DIR}/adapter-${seat}.log"
+    local ad_pid="${RUN_DIR}/adapter-${seat}.pid"
+    (
+      cd "$repo"
+      export DF_SEAT="$seat"
+      export DF_HANDLE="$handle"
+      export DF_REPO="$repo"
+      export DF_STATE="$STATE_DIR"
+      export DF_ROOM_ID="$DF_ROOM_ID"
+      export DF_HANDLE_LEAD_ARCHITECT="${HANDLES[lead-architect]}"
+      export DF_HANDLE_CORE_BUILDER="${HANDLES[core-builder]}"
+      export DF_HANDLE_GATE_VERIFIER="${HANDLES[gate-verifier]}"
+      export DF_HANDLE_CRAFT_REVIEWER="${HANDLES[craft-reviewer]}"
+      export BAND_API_KEY="${!key_var}"
+      export BAND_AGENT_ID="${!aid_var:-}"
+      export BAND_REST_URL="$BAND_REST_URL"
+      export BAND_WS_URL="$BAND_WS_URL"
+      exec "$PY_BIN" -u "${repo}/bin/band-adapter" \
+        --seat "$seat" \
+        --repo "$repo" \
+        --opencode-url "http://127.0.0.1:${port}" \
+        --provider-id "$prov_val" \
+        --model-id "$mod_val" \
+        --turn-timeout "${DF_TURN_BUDGET_S:-1200}" \
+        --rest-url "$BAND_REST_URL" \
+        --ws-url "$BAND_WS_URL"
+    ) >"$ad_log" 2>&1 &
+    echo $! > "$ad_pid"
+    sleep 2
+    if is_alive "$ad_pid"; then
+      echo "UP adapter:${seat} pid=$(cat "$ad_pid") model=${prov_val}/${mod_val}"
+    else
+      echo "FAIL adapter:${seat} (cek ${ad_log})" >&2
+      tail -n 25 "$ad_log" >&2 || true
+      cmd_stop
+      exit 1
+    fi
+  done
+}
+
+cmd_status() {
+  for seat in "${SEATS[@]}"; do
+    for kind in opencode adapter; do
+      local pf="${RUN_DIR}/${kind}-${seat}.pid"
+      if is_alive "$pf"; then
+        echo "RUNNING ${kind}:${seat} pid=$(cat "$pf")"
+      else
+        echo "DOWN    ${kind}:${seat}"
+      fi
+    done
+  done
+}
+
+cmd_logs() {
+  local target="${1:-all}"
+  if [[ "$target" == "all" ]]; then
+    for seat in "${SEATS[@]}"; do
+      echo "=== adapter-${seat}.log ==="
+      tail -n 12 "${LOG_DIR}/adapter-${seat}.log" 2>/dev/null || true
+    done
+  else
+    tail -n 40 "${LOG_DIR}/${target}.log" 2>/dev/null || echo "Log tidak ditemukan: ${LOG_DIR}/${target}.log"
+  fi
+}
+
+cmd_reset_state() {
+  cmd_stop
+  for sub in inbox outbox confirmed counters turn receipts mutants jobs defer stash preflight; do
+    rm -rf "${STATE_DIR:?}/${sub:?}/"*
+  done
+  ensure_state_dirs
+  echo "STATE_RESET_OK: ${STATE_DIR}"
+}
+
+cmd_switch_room() {
+  local new_room="${1:-}"
+  if [[ ! "$new_room" =~ ^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$ ]]; then
+    echo "ERROR: room_id harus format UUID yang valid (diterima: '${new_room}')" >&2
+    exit 2
+  fi
+  [[ -f "$SEATS_ENV" ]] || { echo "ERROR: ${SEATS_ENV} tidak ditemukan" >&2; exit 1; }
+  cmd_stop
+  "$PY_BIN" - "$SEATS_ENV" "$new_room" <<'PY'
+import os, re, sys, tempfile
+env_path, room_id = sys.argv[1], sys.argv[2]
+text = open(env_path, encoding="utf-8").read().replace("\r\n", "\n")
+lines = text.splitlines()
+found = False
+out = []
+for line in lines:
+    if re.match(r"^\s*DF_ROOM_ID=", line):
+        out.append(f"DF_ROOM_ID={room_id}")
+        found = True
+    else:
+        out.append(line)
+if not found:
+    out.append(f"DF_ROOM_ID={room_id}")
+fd, tmp = tempfile.mkstemp(dir=os.path.dirname(env_path), prefix=".seats.env.")
+try:
+    os.fchmod(fd, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as f:
+        f.write("\n".join(out) + "\n")
+    os.replace(tmp, env_path)
+except Exception:
+    try:
+        os.unlink(tmp)
+    except OSError:
+        pass
+    raise
+PY
+  echo "ROOM_SWITCHED_OK: ${new_room}"
+}
+
+cmd_prune_images() {
+  local removed_c=0 removed_i=0
+  local cids
+  cids="$(docker ps -aq --filter 'label=darkfactory.run' --filter 'status=exited' --filter 'status=dead' 2>/dev/null || true)"
+  if [[ -n "$cids" ]]; then
+    removed_c="$(printf '%s\n' "$cids" | wc -l)"
+    docker rm -f $cids >/dev/null 2>&1 || true
+  fi
+  local imgs
+  imgs="$(docker images --format '{{.Repository}}:{{.Tag}}' 2>/dev/null | grep -E '^(df-cand|df-pre|df-pre-test):' || true)"
+  if [[ -n "$imgs" ]]; then
+    removed_i="$(printf '%s\n' "$imgs" | wc -l)"
+    docker rmi -f $imgs >/dev/null 2>&1 || true
+  fi
+  echo "PRUNE_OK: containers_removed=${removed_c} ephemeral_images_removed=${removed_i}"
+}
+
+# V1.3.4: the installed OpenCode configs, config.json and the mandate headers follow ADR-008 §8.
+check_host_configs() {
+  "$PY_BIN" - "$HOST_DIR" "$MODEL_ID" "${SEATS[@]}" <<'PY'
+import json, os, sys
+host, model, seats = sys.argv[1], sys.argv[2], sys.argv[3:]
+pinned = f"openrouter/{model}"
+problems = []
+for seat in seats:
+    path = os.path.join(host, f"opencode-{seat}.json")
+    try:
+        cfg = json.load(open(path, encoding="utf-8"))
+    except (OSError, ValueError) as e:
+        problems.append(f"{seat}: cannot read {path}: {e}")
+        continue
+    if cfg.get("small_model") != pinned:
+        problems.append(f"{seat}: small_model must be {pinned}")
+    if cfg.get("model", pinned) != pinned:
+        problems.append(f"{seat}: model must be {pinned}")
+    entry = (((cfg.get("provider") or {}).get("openrouter") or {}).get("models") or {}).get(model)
+    if not isinstance(entry, dict):
+        problems.append(f"{seat}: provider.openrouter.models.{model} missing")
+        continue
+    extra = sorted(set(entry) - {"cost", "limit", "options"})
+    if extra:
+        problems.append(f"{seat}: model entry has {extra} (keep only cost, limit, options)")
+    if sorted(entry.get("options") or {}) != ["provider"]:
+        problems.append(f"{seat}: model options must hold only provider")
+    lim = entry.get("limit") or {}
+    if not (isinstance(lim.get("context"), int) and isinstance(lim.get("output"), int)):
+        problems.append(f"{seat}: limit needs both context and output")
+    prov = (entry.get("options") or {}).get("provider") or {}
+    order = prov.get("order") or []
+    if seat == "craft-reviewer":
+        if order != ["Near AI"] or prov.get("allow_fallbacks") is not False:
+            problems.append(f"{seat}: provider must be Near AI only with allow_fallbacks false")
+    elif not order or order[0] != "Near AI":
+        problems.append(f"{seat}: provider order must start with Near AI")
+    reads = ((cfg.get("permission") or {}).get("read") or {})
+    for denied in ("ADR-008-PARADIGM-S.md", "host/**"):
+        if reads.get(denied) != "deny":
+            problems.append(f"{seat}: read permission must deny {denied}")
+try:
+    conf = json.load(open(os.path.join(host, "config.json"), encoding="utf-8"))
+    if not (isinstance(conf.get("turn_budget_s"), int) and conf["turn_budget_s"] > 0):
+        problems.append("config.json: turn_budget_s must be a positive integer")
+    if not isinstance(conf.get("craft_review_enabled"), bool):
+        problems.append("config.json: craft_review_enabled must be true or false")
+    caps = conf.get("reinject_cap") or {}
+    if sorted(caps) != sorted(seats) or not all(isinstance(v, int) and v > 0 for v in caps.values()):
+        problems.append("config.json: reinject_cap needs a positive integer for every seat")
+    if not (isinstance(conf.get("defer_cap"), int) and conf["defer_cap"] > 0):
+        problems.append("config.json: defer_cap must be a positive integer")
+    roots = conf.get("kickoff_roots")
+    if roots is not None and not (isinstance(roots, list) and all(isinstance(r, str) and os.path.isabs(r) for r in roots)):
+        problems.append("config.json: kickoff_roots must be a list of absolute paths")
+except (OSError, ValueError) as e:
+    problems.append(f"config.json: {e}")
+for p in problems:
+    print(p)
+sys.exit(1 if problems else 0)
+PY
+}
+
+check_mandate_headers() {
+  local repo="$1" bad=0 f
+  for f in "${repo}"/mandates/*.md; do
+    if [[ "$(head -n 3 "$f")" != $'Harness: OpenCode\nModel: '"${MODEL_ID}"$'\nEffort: default' ]]; then
+      echo "$(basename "$f")"
+      bad=1
+    fi
+  done
+  return "$bad"
+}
+
+cmd_doctor() {
+  local skip_seats=0 repo=""
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --skip-seats) skip_seats=1 ;;
+      *) repo="$1" ;;
+    esac
+    shift
+  done
+  repo="${repo:-${DF_REPO:-$HOME/projects/JOLASA-darkfactory}}"
+  repo="$(cd "$repo" && pwd)"
+  local fails=0
+
+  ok()   { echo "[OK]   $1"; }
+  warn() { echo "[WARN] $1"; }
+  fail() { echo "[FAIL] $1"; fails=$((fails + 1)); }
+
+  echo "=== JOLASA Dark Factory Doctor (repo=${repo}, host=${HOST_DIR}) ==="
+  if [[ -d "${repo}/.git" ]]; then
+    local hp
+    hp="$(git -C "$repo" config --get core.hooksPath || true)"
+    if [[ "$hp" == ".githooks" ]]; then
+      ok "git repo + core.hooksPath=.githooks (HEAD=$(git -C "$repo" rev-parse --short HEAD))"
+    else
+      fail "core.hooksPath='${hp}' (harus .githooks)"
+    fi
+  else
+    fail "${repo} bukan git repo"
+  fi
+
+  if [[ -f "${repo}/FREEZE.md" ]]; then
+    local n_freeze
+    n_freeze="$(grep -cE '^[0-9a-f]{64}  ' "${repo}/FREEZE.md" || true)"
+    if (cd "$repo" && grep -E '^[0-9a-f]{64}  ' FREEZE.md | sha256sum -c --quiet); then
+      ok "FREEZE.md (${n_freeze}/${n_freeze} SHA-256 valid)"
+    else
+      fail "FREEZE.md checksum mismatch!"
+    fi
+  else
+    warn "FREEZE.md tidak ditemukan di ${repo}"
+  fi
+
+  if (cd "$repo" && sha256sum -c --quiet "$MANIFEST"); then
+    ok "manifest.sha256 ($(wc -l < "$MANIFEST") entries valid)"
+  else
+    fail "manifest.sha256 mismatch!"
+  fi
+
+  if [[ -f "${repo}/tools/lint12.py" ]]; then
+    local lint_out n_mandates n_pass
+    n_mandates="$(find "${repo}/mandates" -maxdepth 1 -name '*.md' | wc -l)"
+    if lint_out="$(cd "$repo" && PYTHONDONTWRITEBYTECODE=1 python3 tools/lint12.py mandates/ 2>&1)"; then
+      n_pass="$(printf '%s\n' "$lint_out" | grep -c -- '-> PASS$' || true)"
+      if [[ "$n_pass" -eq "$n_mandates" ]]; then
+        ok "tools/lint12.py mandates/ PASS x${n_pass}"
+      else
+        fail "tools/lint12.py covers ${n_pass} of ${n_mandates} mandates"
+      fi
+    else
+      fail "tools/lint12.py mandates/ gagal"
+    fi
+  fi
+
+  local bad_headers
+  if bad_headers="$(check_mandate_headers "$repo")"; then
+    ok "mandate headers: Harness/Model/Effort on lines 1-3 (Model: ${MODEL_ID})"
+  else
+    fail "mandate headers wrong in: ${bad_headers//$'\n'/ }"
+  fi
+
+  if [[ -f "${repo}/tools/mandate_vocab.py" ]]; then
+    if (cd "$repo" && PYTHONDONTWRITEBYTECODE=1 python3 tools/mandate_vocab.py mandates >/dev/null 2>&1); then
+      ok "tools/mandate_vocab.py: no endpoint-shaped token in mandates"
+    else
+      fail "tools/mandate_vocab.py found endpoint-shaped tokens in mandates"
+    fi
+  fi
+
+  local cfg_out
+  if cfg_out="$(check_host_configs 2>&1)"; then
+    ok "opencode-*.json + config.json follow ADR-008 (small_model pinned, no :exacto entry, craft Near AI only)"
+  else
+    while IFS= read -r line; do fail "config: ${line}"; done <<< "$cfg_out"
+  fi
+
+  if [[ -d "${repo}/host" ]]; then
+    local f drift=()
+    for f in factory-ctl opencode/opencode-lead-architect.json opencode/opencode-core-builder.json \
+             opencode/opencode-gate-verifier.json opencode/opencode-craft-reviewer.json; do
+      local installed="${HOST_DIR}/$(basename "$f")"
+      if [[ ! -f "$installed" ]] || ! cmp -s "${repo}/host/${f}" "$installed"; then
+        drift+=("$(basename "$f")")
+      fi
+    done
+    if [[ "${#drift[@]}" -eq 0 ]]; then
+      ok "installed host files equal repo host/ templates"
+    else
+      warn "installed host files differ from repo host/: ${drift[*]} (jalankan: host/install.sh)"
+    fi
+  fi
+
+  if [[ -x "$EXECD_BIN" && -x "$OC_BIN" && -x "$PY_BIN" ]]; then
+    ok "binaries ready (df-execd, opencode, venv python)"
+  else
+    fail "missing executable among df-execd / opencode / python"
+  fi
+
+  if docker info >/dev/null 2>&1; then
+    local missing_imgs=()
+    for req_img in df-runner:v1 df-faultproxy:v1; do
+      docker image inspect "$req_img" >/dev/null 2>&1 || missing_imgs+=("$req_img")
+    done
+    if [[ -f "$BASE_IMAGES" ]]; then
+      while IFS= read -r line; do
+        [[ -z "$line" || "$line" == \#* || "$line" == "scratch" ]] && continue
+        docker image inspect "$line" >/dev/null 2>&1 || missing_imgs+=("$line")
+      done < "$BASE_IMAGES"
+    else
+      missing_imgs+=("(no ${BASE_IMAGES})")
+    fi
+    if [[ "${#missing_imgs[@]}" -eq 0 ]]; then
+      ok "Docker daemon + all required & allowlisted base images pre-pulled"
+    else
+      fail "Docker missing images: ${missing_imgs[*]}"
+    fi
+    local stale_cnt
+    stale_cnt="$(docker images --format '{{.Repository}}:{{.Tag}}' | grep -cE '^(df-cand|df-pre|df-pre-test):' || true)"
+    if [[ "$stale_cnt" -gt 10 ]]; then
+      warn "stale ephemeral images=${stale_cnt} (jalankan: factory-ctl prune-images)"
+    else
+      ok "ephemeral Docker images count=${stale_cnt}"
+    fi
+  else
+    fail "Docker daemon tidak dapat dijangkau"
+  fi
+
+  if [[ "$skip_seats" -eq 1 ]]; then
+    echo "[SKIP] seats.env checks (--skip-seats: the file is not opened)"
+  elif [[ -f "$SEATS_ENV" ]]; then
+    local perms
+    perms="$(stat -c '%a' "$SEATS_ENV")"
+    if [[ "$perms" == "600" ]]; then
+      ok "seats.env permissions=0600"
+    else
+      warn "seats.env permissions=${perms} (disarankan 600)"
+    fi
+    local cfg_budget env_budget room_id m_arch m_build m_verif
+    cfg_budget="$("$PY_BIN" -c "import json, sys; print(json.load(open(sys.argv[1])).get('turn_budget_s', 1200))" "$CONFIG_JSON")"
+    env_budget="$(grep -E '^DF_TURN_BUDGET_S=' "$SEATS_ENV" | tail -n1 | cut -d= -f2 || true)"
+    room_id="$(grep -E '^DF_ROOM_ID=' "$SEATS_ENV" | tail -n1 | cut -d= -f2 || true)"
+    m_arch="$(grep -E '^OPENCODE_MODEL_ID_LEAD_ARCHITECT=' "$SEATS_ENV" | tail -n1 | cut -d= -f2 || true)"
+    m_build="$(grep -E '^OPENCODE_MODEL_ID_CORE_BUILDER=' "$SEATS_ENV" | tail -n1 | cut -d= -f2 || true)"
+    m_verif="$(grep -E '^OPENCODE_MODEL_ID_GATE_VERIFIER=' "$SEATS_ENV" | tail -n1 | cut -d= -f2 || true)"
+    if [[ -z "$env_budget" || "$env_budget" == "$cfg_budget" ]]; then
+      ok "turn_budget_s synced (env=${env_budget:-default} == config=${cfg_budget}s)"
+    else
+      fail "turn_budget_s mismatch (seats.env=${env_budget}s vs config.json=${cfg_budget}s)"
+    fi
+    local m_craft has_craft_key
+    m_craft="$(grep -E '^OPENCODE_MODEL_ID_CRAFT_REVIEWER=' "$SEATS_ENV" | tail -n1 | cut -d= -f2 || true)"
+    has_craft_key="$(grep -cE '^BAND_API_KEY_CRAFT_REVIEWER=.+' "$SEATS_ENV" || true)"
+    ok "active DF_ROOM_ID=${room_id:-<unset>}"
+    ok "models: arch=${m_arch} | build=${m_build} | verif=${m_verif} | craft=${m_craft:-$m_arch}"
+    local m
+    for m in "$m_arch" "$m_build" "$m_verif" "${m_craft:-$m_arch}"; do
+      [[ -z "$m" || "$m" == "$MODEL_ID" ]] || fail "seat model ${m} is not ${MODEL_ID}"
+    done
+    if [[ "$has_craft_key" -ge 1 ]]; then
+      ok "4th seat (craft-reviewer) BAND credentials configured — Topology D ACTIVE"
+    else
+      warn "4th seat (craft-reviewer) BAND_API_KEY_CRAFT_REVIEWER belum disetel di seats.env (tambahkan untuk aktifkan live 4-seat)"
+    fi
+  else
+    fail "${SEATS_ENV} tidak ditemukan"
+  fi
+
+  local avail_gb
+  avail_gb="$(df -BG --output=avail "$repo" | tail -n1 | tr -dc '0-9')"
+  if [[ "${avail_gb:-0}" -ge 5 ]]; then
+    ok "free disk space=${avail_gb}G"
+  else
+    warn "free disk space rendah (${avail_gb}G)"
+  fi
+
+  if [[ "$fails" -eq 0 ]]; then
+    echo "DOCTOR_RESULT: PASS (0 failures)"
+    return 0
+  else
+    echo "DOCTOR_RESULT: FAIL (${fails} failure(s))"
+    return 1
+  fi
+}
+
+case "${1:-status}" in
+  start)       shift; cmd_start "${1:-}" ;;
+  stop)        cmd_stop ;;
+  status)      cmd_status ;;
+  logs)        shift; cmd_logs "${1:-all}" ;;
+  reset-state) cmd_reset_state ;;
+  switch-room) shift; cmd_switch_room "${1:-}" ;;
+  prune-images) cmd_prune_images ;;
+  doctor)      shift; cmd_doctor "$@" ;;
+  *) echo "Usage: $0 {start [repo]|stop|status|logs [all|adapter-<seat>|opencode-<seat>]|reset-state|switch-room <uuid>|prune-images|doctor [--skip-seats] [repo]}" >&2; exit 2 ;;
+esac

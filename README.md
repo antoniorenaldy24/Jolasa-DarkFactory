@@ -26,6 +26,7 @@ See [FACTORY.md](FACTORY.md) for the full architecture blueprint, seat ownership
 | `verification/` | Gate harness (`gate.sh`, `lib/gate_core.py`, `lib/df_req.py`, `lib/faultproxy/`, `lib/execd/`, `lib/runner/`) |
 | `.githooks/` | Mandatory `pre-commit` and `commit-msg` hooks enforcing seat ownership, frozen stages, and protocol headers |
 | `tools/` | `lint12.py` (mandate invariants), `mandate_vocab.py` (offline gate-4 vocabulary scan), `gen_manifest.py` (host manifest from git), `export_evidence.py` (audit scorecard generator) |
+| `host/` | Templates for `/opt/darkfactory` (OpenCode seat configs, `factory-ctl`, `config.json`, `seats.env.example`) and `install.sh`; see [host/README.md](host/README.md) |
 | `tests/` & `ref/tests/` | Conformance (99 frozen tests) + orchestration, security, Docker gate, and Topology D regression suites |
 | `FREEZE.md`, `STAGE2-INFRASTRUCTURE-CONTRACT.md`, `ref/` | Frozen V1.2.2 baseline specification & conformance kit, reopened once by ADR-008 (`24/24` SHA-256 verified) |
 
@@ -39,8 +40,8 @@ sed -n '/^```$/,/^```$/p' FREEZE.md | grep -v '```' | sha256sum -c
 python3 tools/lint12.py mandates/
 python3 tools/mandate_vocab.py --kickoff <kickoff package>
 
-# 3. Verify offline host readiness & manifest integrity
-/opt/darkfactory/factory-ctl doctor .
+# 3. Verify offline host readiness & manifest integrity (--skip-seats: seats.env is not opened)
+/opt/darkfactory/factory-ctl doctor --skip-seats .
 
 # 4. Run full test suite (unit + conformance + live Docker gate)
 pytest -q ref/tests tests/ --ignore=tests/test_gate_docker.py

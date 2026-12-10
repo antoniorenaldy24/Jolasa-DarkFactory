@@ -1,0 +1,101 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "model": "openrouter/qwen/qwen3.8-27b",
+  "small_model": "openrouter/qwen/qwen3.8-27b",
+  "permission": {
+    "read": {
+      "*": "allow",
+      "verification/**": "deny",
+      "/var/factory/**": "deny",
+      "/opt/darkfactory/**": "deny",
+      "bin/**": "deny",
+      "ref/**": "deny",
+      "history/**": "deny",
+      "repro/**": "deny",
+      "sim/**": "deny",
+      "tools/**": "deny",
+      "tests/**": "deny",
+      "host/**": "deny",
+      ".githooks/**": "deny",
+      "STAGE2-INFRASTRUCTURE-CONTRACT.md": "deny",
+      "V1.2.2-DISPOSITION.md": "deny",
+      "FREEZE.md": "deny",
+      "FACTORY.md": "deny",
+      "ADR-TOPOLOGY-D.md": "deny",
+      "ADR-008-PARADIGM-S.md": "deny",
+      "../**": "deny",
+      "*.env": "deny",
+      "*.env.*": "deny"
+    },
+    "glob": "deny",
+    "grep": "deny",
+    "edit": {
+      "*": "deny",
+      "stage-*/**": "allow"
+    },
+    "write": {
+      "*": "deny",
+      "stage-*/**": "allow"
+    },
+    "bash": {
+      "*": "deny",
+      "bin/run *": "allow",
+      "./bin/run *": "allow"
+    },
+    "task": "deny",
+    "question": "deny",
+    "todowrite": "deny",
+    "skill": "deny",
+    "webfetch": "deny",
+    "websearch": "deny",
+    "band_create_chatroom": "deny",
+    "*create_chatroom*": "deny",
+    "*store_memory*": "deny",
+    "*get_memory*": "deny",
+    "*list_memories*": "deny",
+    "*archive_memory*": "deny",
+    "*supersede_memory*": "deny",
+    "*room_file*": "deny",
+    "*send_event*": "deny",
+    "*add_participant*": "deny",
+    "*remove_participant*": "deny",
+    "*lookup_peers*": "deny",
+    "*get_participants*": "deny",
+    "external_directory": {
+      "*": "deny",
+      "/tmp/**": "allow"
+    }
+  },
+  "provider": {
+    "openrouter": {
+      "models": {
+        "qwen/qwen3.8-27b": {
+          "cost": {
+            "input": 0.04,
+            "output": 1.35,
+            "cache_read": 0.018,
+            "cache_write": 0
+          },
+          "limit": {
+            "context": 262144,
+            "output": 16384
+          },
+          "options": {
+            "provider": {
+              "order": [
+                "Near AI",
+                "Chutes"
+              ],
+              "allow_fallbacks": true,
+              "quantizations": [
+                "fp8",
+                "bf16",
+                "fp16"
+              ]
+            }
+          }
+        }
+      }
+    }
+  }
+}
