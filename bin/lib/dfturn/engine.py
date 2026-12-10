@@ -1032,6 +1032,69 @@ CREDENTIAL_RULE = (
 )
 
 
+SPEC_READ_LINES = 140             # mandate: reads <=150 lines; leaves room for the read tool's line numbers
+_HEADING_RX = re.compile(r"^(#{1,3})\s+(\S.*)$")
+
+
+def _spec_read_plan(text: str, max_lines: int = SPEC_READ_LINES) -> list[tuple[int, int, list[str]]]:
+    """V1.3.4 T9: consecutive line ranges (1-indexed, inclusive) that cover the whole spec, each at
+    most `max_lines` long and starting at a section heading where possible, with the `#`/`##`
+    titles each range holds. Headings inside fenced code blocks are not headings."""
+    lines = (text or "").replace("\r\n", "\n").split("\n")
+    if lines and lines[-1] == "":
+        lines.pop()
+    total = len(lines)
+    if total == 0:
+        return []
+    starts, titles, fenced = [1], {}, False
+    for i, line in enumerate(lines, 1):
+        if line.lstrip().startswith(("```", "~~~")):
+            fenced = not fenced
+            continue
+        m = None if fenced else _HEADING_RX.match(line)
+        if m:
+            if i != 1:
+                starts.append(i)
+            if len(m.group(1)) <= 2:
+                titles[i] = m.group(2).strip().strip("`")
+    sections = [(s, (starts[k + 1] - 1) if k + 1 < len(starts) else total) for k, s in enumerate(starts)]
+    pieces = []                       # sections longer than max_lines are cut into slices
+    for s, e in sections:
+        while e - s + 1 > max_lines:
+            pieces.append((s, s + max_lines - 1))
+            s += max_lines
+        pieces.append((s, e))
+    plan, cur_s, cur_e = [], None, None
+    for s, e in pieces:
+        if cur_s is not None and e - cur_s + 1 <= max_lines:
+            cur_e = e
+            continue
+        if cur_s is not None:
+            plan.append((cur_s, cur_e))
+        cur_s, cur_e = s, e
+    plan.append((cur_s, cur_e))
+    return [(s, e, [t for ln, t in sorted(titles.items()) if s <= ln <= e]) for s, e in plan]
+
+
+def _render_read_plan(plan: list[tuple[int, int, list[str]]], budget: int) -> str:
+    """The read plan as TASK lines; titles are shortened, then dropped, to fit `budget` chars."""
+    for width in (48, 28, 0):
+        rows = []
+        for s, e, ts in plan:
+            names = "; ".join(t if len(t) <= width else t[: width - 1] + "…" for t in ts) if width else ""
+            rows.append(f"  offset={s} limit={e - s + 1} (lines {s}-{e})" + (f": {names}" if names else ""))
+        text = "\n".join(rows)
+        if len(text) <= budget:
+            return text
+    text = "  " + ", ".join(f"{s}-{e}" for s, e, _ in plan)
+    if len(text) <= budget or not plan:
+        return text
+    total = plan[-1][1]
+    reads = -(-total // SPEC_READ_LINES)
+    return (f"  {reads} reads of {SPEC_READ_LINES} lines: offset=1, {1 + SPEC_READ_LINES}, {1 + 2 * SPEC_READ_LINES}, ... "
+            f"up to line {total}")
+
+
 def _prior_stage_test_files(repo: str, stage: int) -> list[str]:
     out: list[str] = []
     for s in range(1, stage):
@@ -1042,23 +1105,22 @@ def _prior_stage_test_files(repo: str, stage: int) -> list[str]:
 
 def _build_task_block(repo: str, case: str, stage: int, st: dict | None, wo: str, attempt: int, extra: dict) -> tuple[str, str]:
     if case == "DISPATCH":
-        raw_body = (extra.get("dispatch_body") or "").strip()
-        if not raw_body and extra.get("dispatch_path") and os.path.isfile(extra["dispatch_path"]):
-            raw_body = open(extra["dispatch_path"], encoding="utf-8", errors="replace").read().strip()
-        if len(raw_body) > DISPATCH_INLINE_MAX:
-            inline_body = (
-                raw_body[:DISPATCH_INLINE_MAX].rstrip()
-                + f"\n...[truncated; read full specification in plan/stage-{stage}/dispatch.md via read tool so zero requirements or data-testid attributes are missed]..."
-            )
-        else:
-            inline_body = raw_body
+        # V1.3.4 T9: a spec is either inlined whole or not at all. A truncated inline copy reads
+        # as complete to the model; above DISPATCH_INLINE_MAX the TASK gives a read plan instead.
+        full = extra.get("dispatch_body") or ""
+        if not full.strip() and extra.get("dispatch_path") and os.path.isfile(extra["dispatch_path"]):
+            full = open(extra["dispatch_path"], encoding="utf-8", errors="replace").read()
+        full = full.replace("\r\n", "\n").rstrip("\n")     # line numbers must match the file
+        raw_body = full.strip()
+        disp_rel = f"plan/stage-{stage}/dispatch.md"
+        inline = len(raw_body) <= DISPATCH_INLINE_MAX
+        n_lines = len(full.split("\n")) if raw_body else 0
         prev_ledger = f"plan/stage-{stage - 1}/ledger.md" if stage > 1 and _read_head_file(repo, f"plan/stage-{stage - 1}/ledger.md") else "none"
         src = extra.get("dispatch_source") or None
         src_line = (f"Dispatch source: SPEC_FILE {os.path.basename(src['path'])} ({src['bytes']} B, sha256 {src['sha256'][:12]}), "
-                    f"materialized by bin/turn as plan/stage-{stage}/dispatch.md\n") if src else ""
-        task = (
-            f"{src_line}"
-            f"Previous ledger: {prev_ledger} | Full dispatch file: plan/stage-{stage}/dispatch.md\n"
+                    f"materialized by bin/turn as {disp_rel}\n") if src else ""
+        rules = (
+            f"Previous ledger: {prev_ledger}\n"
             f"Write plan/stage-{stage}/ledger.md and plan/stage-{stage}/wo.md.\n"
             f"{SHELL_BUDGET_RULE}\n"
             "Ledger grammar:\n"
@@ -1068,12 +1130,22 @@ def _build_task_block(repo: str, case: str, stage: int, st: dict | None, wo: str
             "  ORGANIZER_CHECK: <command> (OMIT unless verbatim in Dispatch)\n"
             "  ASSUMPTION-<xx>: <pin ambiguous API error keys, filter/pagination params, persistence, or missing UI data-testid>\n"
             "  REQ-<xx> | NEW|CHANGED|BASELINE | <observable> | <black-box check> | \"<quote>\"\n"
+            "Coverage: every normative statement of the spec (must/never, tables, error codes, limits, field names, exact example outputs, "
+            "UI data-testid) lands in a REQ row, CONSTRAINT or ASSUMPTION, quoted verbatim. One REQ per rule or endpoint behavior "
+            "with its checks, not one per value. There is no upper bound on REQ or WO count.\n"
             "UI contract: copy EVERY explicit route, param, & `data-testid` from Dispatch verbatim into REQ-<xx>; add ASSUMPTION-UI-<xx> ONLY for unspecified interactive UI controls/stats. Do NOT invent next-stage features (no overshoot).\n"
-            "WO grammar (<=3 REQs/WO, 6-12 cohesive REQs across 2-4 WOs; every NEW/CHANGED REQ in exactly one WO):\n"
-            "  WO-<xx> | REQ-<xx>[, REQ-<yy>] | <goal> | <done-when>\n"
-            "Dispatch:\n"
-            f"{inline_body}"
+            "WO grammar (<=3 REQs and <=5 files per WO, dependency-ordered; every NEW/CHANGED REQ in exactly one WO):\n"
+            "  WO-<xx> | REQ-<xx>[, REQ-<yy>] | <goal> | <done-when>"
         )
+        task = (f"{src_line}Specification: {disp_rel} ({n_lines} lines), inlined in full below.\n"
+                f"{rules}\nDispatch:\n{raw_body}")
+        if not inline or len(task) > 3400:              # _format_work cuts DISPATCH tasks at 3500
+            head = (f"{src_line}Specification: {disp_rel} ({n_lines} lines). "
+                    "It is NOT inlined: read all of it with the read tool, one range at a time, and append the rows "
+                    "each range yields to ledger.md before reading the next (nothing is lost if the session rotates).\n"
+                    "Read plan:\n")
+            budget = 3400 - len(head) - len(rules) - 2
+            task = head + _render_read_plan(_spec_read_plan(full), budget) + "\n" + rules
         return task, "bin/run commit -- bin/turn commit"
 
     ledger_raw = _read_head_file(repo, f"plan/stage-{stage}/ledger.md") or ""

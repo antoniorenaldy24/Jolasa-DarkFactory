@@ -403,7 +403,9 @@ def test_dispatch_begin_inlines_body_without_state_path_and_caps_length(tmp_path
     assert res2["outcome"] == "WORK"
     raw2 = res2["raw_output"]
     assert len(raw2) < 3800
-    assert "...[truncated;" in raw2
+    # V1.3.4 T9: a long dispatch is not inlined as a truncated copy; the TASK gives a read plan
+    assert "...[truncated;" not in raw2 and "It is NOT inlined" in raw2
+    assert "offset=1 limit=140 (lines 1-140)" in raw2 and "(lines 141-151)" in raw2
     assert "NEXT: bin/run commit -- bin/turn commit" in raw2
     assert state2 not in raw2
     assert open(os.path.join(state2, "inbox/dispatch-stage-1.md"), encoding="utf-8").read() == long_body
