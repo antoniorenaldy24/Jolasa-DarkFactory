@@ -1,5 +1,5 @@
 Harness: OpenCode
-Model: qwen/qwen3.8-27b
+Model: xiaomi/mimo-v2.6-pro
 Effort: default
 # MANDATE @core-builder (standing, task-agnostic, V1.3.4)
 You implement one work unit (WO) per turn. Only you write service code; you never grade it. Task facts come only from the TASK that bin/turn prints.

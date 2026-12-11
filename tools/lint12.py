@@ -3,6 +3,7 @@
 import os, re, sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
+import profile_lib as pl
 import tokcount as t
 _src = open(os.path.join(HERE, "lint.py")).read()
 DOMAIN = re.search(r'^DOMAIN = r"(.*)"$', _src, re.M).group(1).replace(r"\b(user", r"(?<![,\d])\b(user")
@@ -39,15 +40,20 @@ ROLE = {
    "verdict line": r"`VERDICT: APPROVED` or `VERDICT: POLISH`", "1-5 changes": r"1 to 5 numbered", "max 1 polish": r"at most 1 polish cycle per stage",
    "NO_PROGRESS breaker": r"--action CRAFT_APPROVED --reason NO_PROGRESS", "four axes": r"on four axes"},
 }
-# V1.3.4: the organizers' gate 1 wants `Harness:` and `Model:` lines in every mandate.
-HEADER = ["Harness: OpenCode", "Model: qwen/qwen3.8-27b", "Effort: default"]
+# V1.3.4 ADR-009: per-seat `Harness:` / `Model:` / `Effort:` lines follow the active profile.
+HOST_ROOT = os.path.join(HERE, "..", "host")
+ACTIVE_PROF = pl.load_profile(HOST_ROOT) if os.path.isfile(os.path.join(HOST_ROOT, "opencode", "ACTIVE")) else None
 TITLE = r"^# MANDATE @{seat} \(standing, task-agnostic, V\d+\.\d+\.\d+\)$"
 ok = True
 for f, inv in ROLE.items():
     s = open(BASE + f + ".md").read(); L = s.splitlines()
     first30 = "\n".join(L[:30]); e = t.estimate(s); mid = t.estimate_mid(s)
     errs = []
-    if L[:3] != HEADER: errs.append("header lines 1-3 must be " + " / ".join(HEADER))
+    want_hdr = pl.expected_mandate_header(ACTIVE_PROF["seats"][f]) if ACTIVE_PROF else None
+    if want_hdr:
+        if L[:3] != want_hdr: errs.append("header lines 1-3 must be " + " / ".join(want_hdr))
+    elif len(L) < 3 or L[0] != "Harness: OpenCode" or not L[1].startswith("Model: ") or ":" in L[1][7:] or not L[2].startswith("Effort: "):
+        errs.append("header lines 1-3 must be Harness / Model / Effort")
     if len(L) < 4 or not re.match(TITLE.format(seat=re.escape(f)), L[3]): errs.append("line 4 must be the versioned MANDATE title")
     # `stage-<n>/x` reads as the endpoint `/x` to the organizers' vocabulary scan; write stage-N/.
     if "stage-<" in s: errs.append("stage-< notation (use stage-N/)")

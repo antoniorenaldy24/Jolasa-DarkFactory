@@ -1,15 +1,16 @@
 #!/usr/bin/env bash
 # V1.3.4: install the repo's host templates into the host directory (default /opt/darkfactory).
 #
-# usage: host/install.sh [--target DIR] [--mirror DIR] [--force] [--dry-run]
+# usage: host/install.sh [--profile NAME] [--target DIR] [--mirror DIR] [--force] [--dry-run]
+#   --profile  profile under host/opencode/profiles/ (default: host/opencode/ACTIVE)
 #   --target   install root (default: $DF_HOST_DIR or /opt/darkfactory)
 #   --mirror   afterwards copy the installed non-secret files to DIR (e.g. an audit copy)
 #   --force    install even while a seat process is alive (default: refuse)
 #   --dry-run  report what would change; write nothing
 #
-# Writes only: factory-ctl, opencode-<seat>.json x4, config.json (merged: installed values win,
-# the template adds missing keys) and manifest.sha256 (tools/gen_manifest.py --rev HEAD, after
-# --check-clean). Every replaced file is first copied to <target>/backup/<UTC time>/.
+# Writes only: factory-ctl, profile.json, opencode-<seat>.json x4, config.json (merged: installed
+# values win, the template adds missing keys) and manifest.sha256 (tools/gen_manifest.py --rev HEAD,
+# after --check-clean). Every replaced file is first copied to <target>/backup/<UTC time>/.
 # Never touches seats.env, handles.json, base-images.txt, df-execd or run/.
 set -euo pipefail
 
@@ -17,6 +18,7 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO="$(cd "${HERE}/.." && pwd)"
 PY="${DF_PYTHON:-python3}"
 TARGET="${DF_HOST_DIR:-/opt/darkfactory}"
+PROFILE=""
 MIRROR=""
 FORCE=0
 DRY=0
@@ -25,15 +27,23 @@ PROTECTED=(seats.env handles.json base-images.txt df-execd run)
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
+    --profile) PROFILE="$2"; shift ;;
     --target) TARGET="$2"; shift ;;
     --mirror) MIRROR="$2"; shift ;;
     --force) FORCE=1 ;;
     --dry-run) DRY=1 ;;
-    -h|--help) sed -n '2,13p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,14p' "$0"; exit 0 ;;
     *) echo "install.sh: unknown argument $1" >&2; exit 2 ;;
   esac
   shift
 done
+
+if [[ -z "$PROFILE" ]]; then
+  [[ -f "${HERE}/opencode/ACTIVE" ]] || { echo "INSTALL_FAIL: host/opencode/ACTIVE missing (pass --profile NAME)" >&2; exit 1; }
+  PROFILE="$(tr -d '[:space:]' < "${HERE}/opencode/ACTIVE")"
+fi
+PDIR="${HERE}/opencode/profiles/${PROFILE}"
+[[ -d "$PDIR" ]] || { echo "INSTALL_FAIL: unknown profile '${PROFILE}' (${PDIR} missing)" >&2; exit 1; }
 
 [[ -d "$TARGET" && -w "$TARGET" ]] || { echo "INSTALL_FAIL: ${TARGET} is not a writable directory" >&2; exit 1; }
 
@@ -55,12 +65,23 @@ if [[ "${#alive[@]}" -gt 0 && "$FORCE" -ne 1 ]]; then
   exit 1
 fi
 
+# 2b. validate target profile and verify committed mandates match it
+if ! PYTHONDONTWRITEBYTECODE=1 "$PY" "${REPO}/tools/profile_lib.py" --host-root "$HERE" --validate-profile "$PROFILE" >&2; then
+  echo "INSTALL_FAIL: profile '${PROFILE}' failed validation" >&2
+  exit 1
+fi
+if ! PYTHONDONTWRITEBYTECODE=1 "$PY" "${REPO}/tools/profile_lib.py" --profile-dir "$PDIR" --mandate-headers "$REPO" >&2; then
+  echo "INSTALL_FAIL: mandates/*.md headers do not match profile '${PROFILE}'; run tools/profile_switch.py ${PROFILE} and commit first" >&2
+  exit 1
+fi
+
 # 3. stage every file to install
 STAGE="$(mktemp -d)"
 trap 'rm -rf "$STAGE"' EXIT
 cp "${HERE}/factory-ctl" "${STAGE}/factory-ctl"
+cp "${PDIR}/profile.json" "${STAGE}/profile.json"
 for seat in "${SEATS[@]}"; do
-  cp "${HERE}/opencode/opencode-${seat}.json" "${STAGE}/opencode-${seat}.json"
+  cp "${PDIR}/opencode-${seat}.json" "${STAGE}/opencode-${seat}.json"
 done
 PYTHONDONTWRITEBYTECODE=1 "$PY" - "${HERE}/config.json" "${TARGET}/config.json" "${STAGE}/config.json" <<'PY'
 import json, os, sys
@@ -80,7 +101,7 @@ with open(out_path, "w", encoding="utf-8", newline="\n") as f:
 PY
 PYTHONDONTWRITEBYTECODE=1 "$PY" "${REPO}/tools/gen_manifest.py" --repo "$REPO" --rev HEAD --out "${STAGE}/manifest.sha256"
 
-FILES=(factory-ctl config.json manifest.sha256)
+FILES=(factory-ctl profile.json config.json manifest.sha256)
 for seat in "${SEATS[@]}"; do FILES+=("opencode-${seat}.json"); done
 for name in "${FILES[@]}"; do
   for p in "${PROTECTED[@]}"; do

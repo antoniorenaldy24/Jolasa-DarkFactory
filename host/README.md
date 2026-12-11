@@ -1,11 +1,11 @@
-# host/ — templates for /opt/darkfactory (V1.3.4, ADR-008)
+# host/ — templates for /opt/darkfactory (V1.3.4, ADR-008 / ADR-009)
 
 These files are the reviewed source of what runs outside the repo. `host/install.sh` copies them
 into the host directory (`/opt/darkfactory`, or `$DF_HOST_DIR`). Seats cannot read `host/**`.
 
 | File | Installed as | Notes |
 |---|---|---|
-| `opencode/opencode-<seat>.json` (4) | `opencode-<seat>.json` | `model` and `small_model` pinned to `openrouter/qwen/qwen3.8-27b`; the model entry keeps only `cost`, `limit` and `options.provider`, so OpenCode's built-in entry (image input, variants) is inherited |
+| `opencode/profiles/<name>/` (`profile.json` + 4 seat JSONs) | `profile.json`, `opencode-<seat>.json` | Switchable multi-model profiles (`c17a-ow` active default, `c17b-hybrid`, `c15-apex`); `small_model == model`, no `:exacto`, paired `limit.context`/`limit.output`, F3/F4 isolation baked in; `tools/profile_switch.py <name>` syncs `ACTIVE`, mandates, and `FREEZE.md` |
 | `factory-ctl` | `factory-ctl` | start/stop/status/logs/doctor; `doctor --skip-seats` never opens `seats.env` |
 | `config.json` | `config.json` | merged: installed values win, the template adds missing keys |
 | `seats.env.example` | — | the 20 variable names, no values; copy to `/opt/darkfactory/seats.env` (mode 0600) by hand |

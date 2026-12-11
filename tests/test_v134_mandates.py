@@ -14,7 +14,6 @@ import pytest
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 MANDATES = os.path.join(ROOT, "mandates")
 SEATS = ("lead-architect", "core-builder", "gate-verifier", "craft-reviewer")
-HEADER = ["Harness: OpenCode", "Model: qwen/qwen3.8-27b", "Effort: default"]
 SF_VOCABULARY_SHA256 = "3bf4d54d09150decba143181e71439bd430a4ddbb17d8b2329ed1cfefc81b336"
 # Kickoff packages used for parity checks; tests that need one skip when it is absent.
 KICKOFFS = os.environ.get("DF_KICKOFF_PKGS", os.pathsep.join([
@@ -33,6 +32,8 @@ def _load_tool(name):
 
 
 mv = _load_tool("mandate_vocab")
+pl = _load_tool("profile_lib")
+ACTIVE_PROF = pl.load_profile(os.path.join(ROOT, "host"))
 
 
 def _read(seat):
@@ -47,7 +48,7 @@ def _env(**extra):
 @pytest.mark.parametrize("seat", SEATS)
 def test_header_lines_and_versioned_title(seat):
     lines = _read(seat).splitlines()
-    assert lines[:3] == HEADER
+    assert lines[:3] == pl.expected_mandate_header(ACTIVE_PROF["seats"][seat])
     assert re.fullmatch(rf"# MANDATE @{re.escape(seat)} \(standing, task-agnostic, V1\.3\.4\)", lines[3])
     # the organizers' gate-1 test, verbatim from harness/check.py
     for field in ("Harness", "Model"):
@@ -81,7 +82,8 @@ def test_lint12_rejects_missing_header_and_angle_notation(tmp_path):
     shutil.copytree(MANDATES, work)
     lead = work / "lead-architect.md"
     text = lead.read_text(encoding="utf-8")
-    text = text.replace("Model: qwen/qwen3.8-27b\n", "", 1).replace("plan/stage-N/ledger.md", "plan/stage-<n>/ledger.md", 1)
+    lead_model = ACTIVE_PROF["seats"]["lead-architect"]["model"]
+    text = text.replace(f"Model: {lead_model}\n", "", 1).replace("plan/stage-N/ledger.md", "plan/stage-<n>/ledger.md", 1)
     lead.write_text(text, encoding="utf-8")
     p = subprocess.run([sys.executable, os.path.join(ROOT, "tools", "lint12.py"), str(work) + "/"],
                        capture_output=True, text=True, env=_env())

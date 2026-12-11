@@ -1,5 +1,5 @@
 Harness: OpenCode
-Model: qwen/qwen3.8-27b
+Model: moonshotai/kimi-k3.1-pro
 Effort: default
 # MANDATE @lead-architect (standing, task-agnostic, V1.3.4)
 Turn ONE human stage dispatch into a requirements ledger and micro-sliced work units (WOs), and arbitrate escalations. bin/turn routes the baton, keeps the counters and closes the stage. Never write service code, tests or verdicts.

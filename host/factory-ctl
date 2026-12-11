@@ -14,7 +14,7 @@ STATE_DIR="${DF_STATE:-/var/factory}"
 LOG_DIR="${STATE_DIR}/logs/factory-ctl"
 PY_BIN="${DF_PYTHON:-/home/wsl/df-spikes/.venv/bin/python3}"
 OC_BIN="${DF_OPENCODE:-/home/wsl/.opencode/bin/opencode}"
-MODEL_ID="qwen/qwen3.8-27b"
+PROFILE_JSON="${HOST_DIR}/profile.json"
 
 SEATS=(lead-architect core-builder gate-verifier craft-reviewer)
 declare -A PORTS=(
@@ -37,6 +37,20 @@ ensure_state_dirs() {
              logs/gate logs/lead-architect logs/core-builder logs/gate-verifier logs/craft-reviewer logs/factory-ctl; do
     mkdir -p "${STATE_DIR}/${sub}"
   done
+}
+
+seat_provider_model() {
+  "$PY_BIN" - "$1" <<'INNER_PY'
+import json, re, sys
+cfg = json.load(open(sys.argv[1], encoding="utf-8"))
+raw = str(cfg.get("model") or "").strip()
+if "/" not in raw:
+    sys.exit("invalid model field in " + sys.argv[1])
+prov, mid = raw.split("/", 1)
+if not prov or ":" in mid or not re.fullmatch(r"[a-z0-9][a-z0-9._-]*/[a-z0-9][a-z0-9._-]*", mid):
+    sys.exit("invalid model id in " + sys.argv[1] + ": " + raw)
+print(prov + "\t" + mid)
+INNER_PY
 }
 
 is_alive() {
@@ -155,10 +169,15 @@ cmd_start() {
     sfx="${sfx//-/_}"
     local key_var="BAND_API_KEY_${sfx}"
     local aid_var="BAND_AGENT_ID_${sfx}"
-    local prov_var="OPENCODE_PROVIDER_ID_${sfx}"
     local mod_var="OPENCODE_MODEL_ID_${sfx}"
-    local prov_val="${!prov_var:-${OPENCODE_PROVIDER_ID_LEAD_ARCHITECT:-openrouter}}"
-    local mod_val="${!mod_var:-${OPENCODE_MODEL_ID_LEAD_ARCHITECT:-$MODEL_ID}}"
+    local cfg_path="${HOST_DIR}/opencode-${seat}.json"
+    local pm prov_val mod_val
+    pm="$(seat_provider_model "$cfg_path")"
+    prov_val="${pm%%$'\t'*}"
+    mod_val="${pm#*$'\t'}"
+    if [[ -n "${!mod_var:-}" && "${!mod_var}" != "$mod_val" ]]; then
+      echo "WARN: ignoring legacy ${mod_var}=${!mod_var} in seats.env (using ${prov_val}/${mod_val} from opencode-${seat}.json per ADR-009)" >&2
+    fi
     local ad_log="${LOG_DIR}/adapter-${seat}.log"
     local ad_pid="${RUN_DIR}/adapter-${seat}.pid"
     local seat_tmp="/tmp/df-${seat}"
@@ -292,78 +311,15 @@ cmd_prune_images() {
   echo "PRUNE_OK: containers_removed=${removed_c} ephemeral_images_removed=${removed_i}"
 }
 
-# V1.3.4: the installed OpenCode configs, config.json and the mandate headers follow ADR-008 §8.
+# V1.3.4 ADR-009: validate installed profile.json, opencode-*.json, config.json and mandate headers.
 check_host_configs() {
-  "$PY_BIN" - "$HOST_DIR" "$MODEL_ID" "${SEATS[@]}" <<'PY'
-import json, os, sys
-host, model, seats = sys.argv[1], sys.argv[2], sys.argv[3:]
-pinned = f"openrouter/{model}"
-problems = []
-for seat in seats:
-    path = os.path.join(host, f"opencode-{seat}.json")
-    try:
-        cfg = json.load(open(path, encoding="utf-8"))
-    except (OSError, ValueError) as e:
-        problems.append(f"{seat}: cannot read {path}: {e}")
-        continue
-    if cfg.get("small_model") != pinned:
-        problems.append(f"{seat}: small_model must be {pinned}")
-    if cfg.get("model", pinned) != pinned:
-        problems.append(f"{seat}: model must be {pinned}")
-    entry = (((cfg.get("provider") or {}).get("openrouter") or {}).get("models") or {}).get(model)
-    if not isinstance(entry, dict):
-        problems.append(f"{seat}: provider.openrouter.models.{model} missing")
-        continue
-    extra = sorted(set(entry) - {"cost", "limit", "options"})
-    if extra:
-        problems.append(f"{seat}: model entry has {extra} (keep only cost, limit, options)")
-    if sorted(entry.get("options") or {}) != ["provider"]:
-        problems.append(f"{seat}: model options must hold only provider")
-    lim = entry.get("limit") or {}
-    if not (isinstance(lim.get("context"), int) and isinstance(lim.get("output"), int)):
-        problems.append(f"{seat}: limit needs both context and output")
-    prov = (entry.get("options") or {}).get("provider") or {}
-    order = prov.get("order") or []
-    if seat == "craft-reviewer":
-        if order != ["Near AI"] or prov.get("allow_fallbacks") is not False:
-            problems.append(f"{seat}: provider must be Near AI only with allow_fallbacks false")
-    elif not order or order[0] != "Near AI":
-        problems.append(f"{seat}: provider order must start with Near AI")
-    reads = ((cfg.get("permission") or {}).get("read") or {})
-    for denied in ("ADR-008-PARADIGM-S.md", "host/**"):
-        if reads.get(denied) != "deny":
-            problems.append(f"{seat}: read permission must deny {denied}")
-try:
-    conf = json.load(open(os.path.join(host, "config.json"), encoding="utf-8"))
-    if not (isinstance(conf.get("turn_budget_s"), int) and conf["turn_budget_s"] > 0):
-        problems.append("config.json: turn_budget_s must be a positive integer")
-    if not isinstance(conf.get("craft_review_enabled"), bool):
-        problems.append("config.json: craft_review_enabled must be true or false")
-    caps = conf.get("reinject_cap") or {}
-    if sorted(caps) != sorted(seats) or not all(isinstance(v, int) and v > 0 for v in caps.values()):
-        problems.append("config.json: reinject_cap needs a positive integer for every seat")
-    if not (isinstance(conf.get("defer_cap"), int) and conf["defer_cap"] > 0):
-        problems.append("config.json: defer_cap must be a positive integer")
-    roots = conf.get("kickoff_roots")
-    if roots is not None and not (isinstance(roots, list) and all(isinstance(r, str) and os.path.isabs(r) for r in roots)):
-        problems.append("config.json: kickoff_roots must be a list of absolute paths")
-except (OSError, ValueError) as e:
-    problems.append(f"config.json: {e}")
-for p in problems:
-    print(p)
-sys.exit(1 if problems else 0)
-PY
+  local repo="$1"
+  PYTHONDONTWRITEBYTECODE=1 "$PY_BIN" "${repo}/tools/profile_lib.py" --validate-installed "$HOST_DIR"
 }
 
 check_mandate_headers() {
-  local repo="$1" bad=0 f
-  for f in "${repo}"/mandates/*.md; do
-    if [[ "$(head -n 3 "$f")" != $'Harness: OpenCode\nModel: '"${MODEL_ID}"$'\nEffort: default' ]]; then
-      echo "$(basename "$f")"
-      bad=1
-    fi
-  done
-  return "$bad"
+  local repo="$1"
+  PYTHONDONTWRITEBYTECODE=1 "$PY_BIN" "${repo}/tools/profile_lib.py" --profile-dir "$HOST_DIR" --mandate-headers "$repo"
 }
 
 cmd_doctor() {
@@ -429,9 +385,14 @@ cmd_doctor() {
     fi
   fi
 
+  local active_prof="<missing>"
+  if [[ -f "$PROFILE_JSON" ]]; then
+    active_prof="$("$PY_BIN" -c "import json, sys; print(json.load(open(sys.argv[1])).get('name', '<unknown>'))" "$PROFILE_JSON" 2>/dev/null || echo "<invalid>")"
+  fi
+
   local bad_headers
-  if bad_headers="$(check_mandate_headers "$repo")"; then
-    ok "mandate headers: Harness/Model/Effort on lines 1-3 (Model: ${MODEL_ID})"
+  if bad_headers="$(check_mandate_headers "$repo" 2>&1)"; then
+    ok "mandate headers: Harness/Model/Effort match installed profile (${active_prof})"
   else
     fail "mandate headers wrong in: ${bad_headers//$'\n'/ }"
   fi
@@ -445,23 +406,34 @@ cmd_doctor() {
   fi
 
   local cfg_out
-  if cfg_out="$(check_host_configs 2>&1)"; then
-    ok "opencode-*.json + config.json follow ADR-008 (small_model pinned, no :exacto entry, craft Near AI only)"
+  if cfg_out="$(check_host_configs "$repo" 2>&1)"; then
+    ok "profile.json + opencode-*.json + config.json follow ADR-009 (profile=${active_prof}, small_model pinned, F3/F4 isolation)"
   else
     while IFS= read -r line; do fail "config: ${line}"; done <<< "$cfg_out"
   fi
 
   if [[ -d "${repo}/host" ]]; then
-    local f drift=()
-    for f in factory-ctl opencode/opencode-lead-architect.json opencode/opencode-core-builder.json \
-             opencode/opencode-gate-verifier.json opencode/opencode-craft-reviewer.json; do
-      local installed="${HOST_DIR}/$(basename "$f")"
-      if [[ ! -f "$installed" ]] || ! cmp -s "${repo}/host/${f}" "$installed"; then
-        drift+=("$(basename "$f")")
+    local repo_prof="" pdir="" drift=()
+    if [[ -f "${repo}/host/opencode/ACTIVE" ]]; then
+      repo_prof="$(tr -d '[:space:]' < "${repo}/host/opencode/ACTIVE")"
+      pdir="${repo}/host/opencode/profiles/${repo_prof}"
+    fi
+    if [[ ! -f "${HOST_DIR}/factory-ctl" ]] || ! cmp -s "${repo}/host/factory-ctl" "${HOST_DIR}/factory-ctl"; then
+      drift+=("factory-ctl")
+    fi
+    if [[ -n "$pdir" && -f "${pdir}/profile.json" ]]; then
+      if [[ ! -f "${HOST_DIR}/profile.json" ]] || ! cmp -s "${pdir}/profile.json" "${HOST_DIR}/profile.json"; then
+        drift+=("profile.json")
       fi
-    done
+      local seat
+      for seat in "${SEATS[@]}"; do
+        if [[ ! -f "${HOST_DIR}/opencode-${seat}.json" ]] || ! cmp -s "${pdir}/opencode-${seat}.json" "${HOST_DIR}/opencode-${seat}.json"; then
+          drift+=("opencode-${seat}.json")
+        fi
+      done
+    fi
     if [[ "${#drift[@]}" -eq 0 ]]; then
-      ok "installed host files equal repo host/ templates"
+      ok "installed host files equal repo host/ templates (profile=${repo_prof})"
     else
       warn "installed host files differ from repo host/: ${drift[*]} (jalankan: host/install.sh)"
     fi
@@ -528,11 +500,14 @@ cmd_doctor() {
     m_craft="$(grep -E '^OPENCODE_MODEL_ID_CRAFT_REVIEWER=' "$SEATS_ENV" | tail -n1 | cut -d= -f2 || true)"
     has_craft_key="$(grep -cE '^BAND_API_KEY_CRAFT_REVIEWER=.+' "$SEATS_ENV" || true)"
     ok "active DF_ROOM_ID=${room_id:-<unset>}"
-    ok "models: arch=${m_arch} | build=${m_build} | verif=${m_verif} | craft=${m_craft:-$m_arch}"
-    local m
-    for m in "$m_arch" "$m_build" "$m_verif" "${m_craft:-$m_arch}"; do
-      [[ -z "$m" || "$m" == "$MODEL_ID" ]] || fail "seat model ${m} is not ${MODEL_ID}"
-    done
+    if [[ -f "$PROFILE_JSON" ]]; then
+      local prof_models
+      prof_models="$("$PY_BIN" -c "import json, sys; s=json.load(open(sys.argv[1]))['seats']; print(' | '.join(f'{k}={s[k][\"model\"]}' for k in ('lead-architect','core-builder','gate-verifier','craft-reviewer')))" "$PROFILE_JSON" 2>/dev/null || true)"
+      ok "profile models (${active_prof}): ${prof_models}"
+    fi
+    if [[ -n "$m_arch$m_build$m_verif$m_craft" ]]; then
+      warn "seats.env contains legacy OPENCODE_MODEL_ID_* entries (ignored by factory-ctl; opencode-<seat>.json is SSOT per ADR-009)"
+    fi
     if [[ "$has_craft_key" -ge 1 ]]; then
       ok "4th seat (craft-reviewer) BAND credentials configured — Topology D ACTIVE"
     else

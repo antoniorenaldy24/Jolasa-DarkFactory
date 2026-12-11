@@ -1,8 +1,8 @@
 # JOLASA Dark Factory — V1.3.4
 
-Autonomous 4-seat Dark Factory (**Topology D: Dual-Gate**, open-weight `<= 32B` `qwen/qwen3.8-27b`) engineered for deterministic black-box verification, multi-stage software evolution (`Stage 1 -> Stage 4`), and auditable engineering craft.
+Autonomous 4-seat Dark Factory (**Topology D: Dual-Gate**, multi-model open-weight profile **`c17a-ow`**: Kimi K3.1 Pro + MiMo-v2.6-Pro + DeepSeek V4.1 Flash) engineered for deterministic black-box verification, multi-stage software evolution (`Stage 1 -> Stage 4`), and auditable engineering craft.
 
-See [FACTORY.md](FACTORY.md) for the full architecture blueprint, seat ownership matrix, security isolation model, and Dual-Gate workflow. [ADR-008](ADR-008-PARADIGM-S.md) records the V1.3.4 changes (Paradigm S, layers L0 and L1).
+See [FACTORY.md](FACTORY.md) for the full architecture blueprint, seat ownership matrix, security isolation model, and Dual-Gate workflow. [ADR-008](ADR-008-PARADIGM-S.md) and [ADR-009](ADR-009-MULTI-MODEL-PROFILES.md) record the V1.3.4 changes (Paradigm S L0/L1, multi-model profiles, and Batch 1 security/correctness hardening).
 
 ## V1.3.4 (ADR-008)
 
@@ -21,11 +21,11 @@ See [FACTORY.md](FACTORY.md) for the full architecture blueprint, seat ownership
 | Path | Contents |
 | :--- | :--- |
 | `FACTORY.md` | Authoritative Topology D 4-seat architecture, invariants, and gate specification |
-| `mandates/` | Frozen seat mandates (`lead-architect.md`, `core-builder.md`, `gate-verifier.md`, `craft-reviewer.md`; V1.3.4 text under ADR-008) |
+| `mandates/` | Frozen seat mandates (`lead-architect.md`, `core-builder.md`, `gate-verifier.md`, `craft-reviewer.md`; V1.3.4 text under ADR-008/ADR-009) |
 | `bin/` | Host control plane (`run`, `turn`, `preturn-hook`, `outbox-hook`, `preflight`, `vendor-fetch`, `lib/dfturn/`, `lib/dfref/`, `lib/airgap.sh`) |
 | `verification/` | Gate harness (`gate.sh`, `lib/gate_core.py`, `lib/df_req.py`, `lib/faultproxy/`, `lib/execd/`, `lib/runner/`) |
 | `.githooks/` | Mandatory `pre-commit` and `commit-msg` hooks enforcing seat ownership, frozen stages, and protocol headers |
-| `tools/` | `lint12.py` (mandate invariants), `mandate_vocab.py` (offline gate-4 vocabulary scan), `gen_manifest.py` (host manifest from git), `export_evidence.py` (audit scorecard generator) |
+| `tools/` | `lint12.py` (mandate invariants), `mandate_vocab.py` (offline gate-4 vocabulary scan), `profile_lib.py` / `profile_switch.py` (ADR-009 multi-model profiles), `gen_manifest.py` (host manifest from git), `export_evidence.py` (audit scorecard generator) |
 | `host/` | Templates for `/opt/darkfactory` (OpenCode seat configs, `factory-ctl`, `config.json`, `seats.env.example`) and `install.sh`; see [host/README.md](host/README.md) |
 | `tests/` & `ref/tests/` | Conformance (99 frozen tests) + orchestration, security, Docker gate, and Topology D regression suites |
 | `FREEZE.md`, `STAGE2-INFRASTRUCTURE-CONTRACT.md`, `ref/` | Frozen V1.2.2 baseline specification & conformance kit, reopened once by ADR-008 (`24/24` SHA-256 verified) |
