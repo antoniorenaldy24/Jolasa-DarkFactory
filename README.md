@@ -7,7 +7,7 @@ See [FACTORY.md](FACTORY.md) for the full architecture blueprint, seat ownership
 ## V1.3.4 (ADR-008)
 
 - **Eligibility firewall (L0):** every mandate opens with `Harness:` / `Model:` / `Effort:` lines and names no endpoint-shaped token, so the organizers' `harness check` reports no gate 1 or gate 4 problem; one FREEZE reopen (24 hashes).
-- **Spec to ledger at scale (L1):** see ADR-008 §4 for the work items and their state on this branch.
+- **Spec to ledger at scale (L1):** a dispatch may be the single line `SPEC_FILE: <path>` (bin/turn copies the file from `kickoff_roots` byte for byte to `plan/stage-<n>/dispatch.md`; check it first with `tools/spec_file_check.py <path>`); long specs get a read plan instead of a truncated inline copy; REQ ids keep their lineage across stages (`NEW`/`CHANGED`/`REMOVED`/`BASELINE`, omitted prior REQs carried forward by bin/turn); receipts and ESCALATE tasks carry a failing-tests map per REQ; previews are viewport JPEGs. Details in ADR-008 §4.
 
 ## Key Capabilities (V1.3.3)
 

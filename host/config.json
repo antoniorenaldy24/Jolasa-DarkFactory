@@ -7,5 +7,9 @@
     "gate-verifier": 3,
     "craft-reviewer": 2
   },
-  "defer_cap": 3
+  "defer_cap": 3,
+  "kickoff_roots": [
+    "/home/wsl/kickoff",
+    "/home/wsl/df-audit-bridge/refs"
+  ]
 }

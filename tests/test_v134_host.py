@@ -59,6 +59,22 @@ def test_templates_differ_only_in_seat_permissions_and_craft_routing():
         assert a == b, seat
 
 
+def test_config_template_kickoff_roots_feed_spec_file(tmp_path, monkeypatch):
+    with open(os.path.join(HOST, "config.json"), encoding="utf-8") as f:
+        conf = json.load(f)
+    roots = conf["kickoff_roots"]
+    assert roots == ["/home/wsl/kickoff", "/home/wsl/df-audit-bridge/refs"] and all(os.path.isabs(r) for r in roots)
+    sys.path.insert(0, os.path.join(ROOT, "bin", "lib"))
+    from dfturn import engine
+    cfg = tmp_path / "config.json"
+    cfg.write_text(json.dumps(conf))
+    monkeypatch.setenv("DF_CONFIG", str(cfg))
+    monkeypatch.delenv("DF_KICKOFF_ROOTS", raising=False)
+    assert engine._kickoff_roots() == roots
+    monkeypatch.setenv("DF_KICKOFF_ROOTS", "/a" + os.pathsep + "/b")
+    assert engine._kickoff_roots() == ["/a", "/b"]
+
+
 def test_seats_env_example_lists_the_twenty_names_without_values():
     with open(os.path.join(HOST, "seats.env.example"), encoding="utf-8") as f:
         rows = [l.rstrip("\n") for l in f if l.strip() and not l.startswith("#")]
@@ -154,6 +170,8 @@ def test_install_backs_up_merges_and_never_touches_protected_files(tmp_path):
     assert os.stat(host / "factory-ctl").st_mode & 0o777 == 0o755
     conf = json.loads((host / "config.json").read_text())
     assert conf["turn_budget_s"] == 900 and conf["defer_cap"] == 3 and "reinject_cap" in conf   # installed wins
+    assert conf["kickoff_roots"] == ["/home/wsl/kickoff", "/home/wsl/df-audit-bridge/refs"]      # T14: added
+    assert "CONFIG_ADD kickoff_roots" in p.stdout
     backups = list((host / "backup").iterdir())
     assert len(backups) == 1 and json.loads((backups[0] / "config.json").read_text())["turn_budget_s"] == 900
     gen = subprocess.run([sys.executable, os.path.join(repo, "tools", "gen_manifest.py"), "--repo", repo, "--rev", "HEAD"],
