@@ -404,6 +404,7 @@ def _reset_seat_work(repo: str, seat: str, stage: int) -> None:
             gitops.restore_dir(repo, f"verification/stage-{stage}", None)
     elif seat == "craft-reviewer":
         _stash_and_reset_file(repo, f"review/stage-{stage}/craft-review.md")
+        _stash_and_reset_file(repo, f"review/stage-{stage}/release-check.json")
 
 
 def _find_last_verify_builder_commit(events: list[dict], st: dict, stage: int, wo: str) -> str | None:
@@ -1406,6 +1407,8 @@ def _build_task_block(repo: str, case: str, stage: int, st: dict | None, wo: str
             f"Stage source files ({len(stage_files)}): {', '.join(stage_files[:20])}\n"
             f"{preview_line}\n"
             f"UI audit JSON (review/stage-{stage}/ui-audit.json):\n{(audit_raw or 'none (CLI or non-HTML)')[:1200]}\n"
+            f"Release check: run `bin/run rel -- bin/release-check {stage}` (while it prints RUNNING, wait/re-run the same command; "
+            f"if OVERSHOOT: true or FAIL, request CRAFT_POLISH; if UNAVAILABLE, continue code/UX audit).\n"
             f"Write review/stage-{stage}/craft-review.md (VERDICT: APPROVED or POLISH + 1-5 concrete file:line items).\n"
             "Verify 375px mobile overflow=0, data-testid fidelity to ledger.md, SQLite WAL/BEGIN IMMEDIATE concurrency/SIGKILL durability, and <300 LOC modular hygiene. "
             "Approve immediately if strong; request CRAFT_POLISH (max 1 cycle) only for concrete UX/security/modularity wins strictly compatible with ledger.md (never request unrequested future-stage features)."
@@ -2386,10 +2389,24 @@ def cmd_commit(argv: list[str]) -> tuple[str, int]:
                     raise RefusedError("CRAFT_POLISH requires 1-5 numbered or bulleted concrete improvements in craft-review.md")
                 if len(items) > 5:
                     raise RefusedError(f"CRAFT_POLISH has {len(items)} items (max 5)")
+            commit_paths = [review_rel]
+            rel_rel = f"review/stage-{n}/release-check.json"
+            rel_full = os.path.join(repo, rel_rel)
+            rel_master = os.path.join(state_dir(), "receipts", f"{n}-release-check.json")
+            if os.path.isfile(rel_full) or os.path.isfile(rel_master):
+                if not os.path.isfile(rel_master):
+                    raise RefusedError(f"{rel_rel} present without master receipt — run `bin/run rel -- bin/release-check {n}`")
+                m_bytes = open(rel_master, "rb").read()
+                if os.path.isfile(rel_full):
+                    if open(rel_full, "rb").read() != m_bytes:
+                        raise RefusedError(f"{rel_rel} was modified after bin/release-check; must be byte-identical to master receipt")
+                else:
+                    _write_repo_file(repo, rel_rel, m_bytes)
+                commit_paths.append(rel_rel)
             highlights = _extract_markdown_highlights(review_text, max_items=5, max_len=150)
             _, target, text = _commit_event(
                 repo, seat, key, in_tag, n, "CRAFT", 1, act, reason,
-                route_for(act), [review_rel],
+                route_for(act), commit_paths,
                 [
                     f"Craft review finished -> {act} ({reason}); report {review_rel}",
                     *highlights,

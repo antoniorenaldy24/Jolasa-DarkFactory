@@ -167,7 +167,7 @@ def check_pre_commit():
             f"plan/stage-{n}/report.md", "plan/frozen"] if turn else []),      # V1.3.4: no gate.env
         "core-builder": [f"stage-{n}/"],
         "gate-verifier": [f"verification/stage-{n}/", "review/VERDICT.md"] + ([f"review/stage-{n}/"] if turn else []),
-        "craft-reviewer": [f"review/stage-{n}/craft-review.md"],
+        "craft-reviewer": [f"review/stage-{n}/craft-review.md"] + ([f"review/stage-{n}/release-check.json"] if turn else []),
     }[author]
     for st, p in changes:
         if any(p.startswith(f) for f in frozen):
@@ -204,6 +204,15 @@ def check_pre_commit():
         for st, p in changes:
             if st == "D" and p.startswith("review/"):
                 errs.append(f"{p}: review history is never deleted")
+            elif st != "D" and p == f"review/stage-{n}/release-check.json":
+                master = os.path.join(state_dir(), "receipts", f"{n}-release-check.json")
+                staged_bytes = subprocess.run(["git", "show", f":{p}"], capture_output=True).stdout
+                try:
+                    same = open(master, "rb").read() == staged_bytes
+                except OSError:
+                    same = False
+                if not same:
+                    errs.append(f"{p}: not byte-identical to master release-check receipt {master}")
     if author == "gate-verifier":
         for st, p in changes:
             if st == "D" and p.startswith("review/"):

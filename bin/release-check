@@ -1,0 +1,437 @@
+#!/usr/bin/env python3
+"""V1.3.4 Batch 2 (A6): Craft-only official harness release check runner.
+
+Usage: bin/run rel -- bin/release-check <stage_n>
+
+Runs the organizers' official `python -m harness run --repo <repo> --track <track>
+--stage <N> --mode isolated --out <fresh_dir>` when an official kickoff package,
+Python 3.12+ harness interpreter (with httpx), and `df-harness-runner` image are
+available. Falls back cleanly to `UNAVAILABLE` (exit 0) on non-official tracks
+(e.g., PulseBoard) or when prerequisites are absent so `STAGE_DONE` is never blocked.
+
+Hard invariants:
+  - Python 3.10.12 compatible (invoked by system `python3`).
+  - NEVER prints raw official harness stdout/stderr or test names.
+  - Immediately deletes Stage N+1 overshoot probe artifacts & temp output dirs.
+  - Cleans up newly spawned `df-svc-*` containers, `df-run-*` networks, and
+    `df-harness/*` images on SIGINT, SIGTERM, timeout, or normal exit.
+  - Writes byte-identical master receipt `$DF_STATE/receipts/<N>-release-check.json`
+    and repo copy `review/stage-<N>/release-check.json` via `secretscan.safe_json_text`.
+"""
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+
+_HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path[:0] = [os.path.join(_HERE, "lib")]
+
+from dfref.atomic import read_json  # noqa: E402
+from dfturn import secretscan  # noqa: E402
+
+REPO = os.environ.get("DF_REPO", os.getcwd())
+STATE = os.environ.get("DF_STATE", "/var/factory")
+RUNNER_IMAGE = os.environ.get("DF_HARNESS_RUNNER_IMAGE", "df-harness-runner")
+TIMEOUT_S = int(os.environ.get("DF_RELEASE_CHECK_TIMEOUT", "1100"))
+
+
+def _read_stage_state(stage: int) -> dict:
+    rel = f"plan/stage-{stage}/state.json"
+    p = subprocess.run(
+        ["git", "-C", REPO, "show", f"HEAD:{rel}"],
+        capture_output=True,
+        text=True,
+    )
+    if p.returncode == 0 and p.stdout.strip():
+        try:
+            doc = json.loads(p.stdout)
+            if isinstance(doc, dict):
+                return doc
+        except ValueError:
+            pass
+    wt = os.path.join(REPO, rel)
+    if os.path.isfile(wt):
+        doc = read_json(wt, {}) or {}
+        if isinstance(doc, dict):
+            return doc
+    return {}
+
+
+def _discover_pkg_and_track(stage: int) -> tuple[str | None, str | None, str | None]:
+    """Return (pkg_root, track, unavailable_reason)."""
+    env_pkg = os.environ.get("DF_HARNESS_PKG", "").strip()
+    env_track = os.environ.get("DF_HARNESS_TRACK", "").strip()
+    if env_pkg and env_track:
+        real_pkg = os.path.realpath(env_pkg)
+        if os.path.isfile(os.path.join(real_pkg, "harness", "cli.py")):
+            return real_pkg, env_track, None
+        return None, None, f"DF_HARNESS_PKG has no harness/cli.py: {env_pkg}"
+
+    spec_path = None
+    for k in range(stage, 0, -1):
+        st = _read_stage_state(k)
+        src = st.get("dispatch_source") if isinstance(st, dict) else None
+        cand = src.get("path") if isinstance(src, dict) else None
+        if cand and isinstance(cand, str):
+            spec_path = cand
+            break
+    if not spec_path or not isinstance(spec_path, str):
+        return None, None, "no official kickoff dispatch_source in stage state"
+
+    real_spec = os.path.realpath(spec_path)
+    cur = os.path.dirname(real_spec)
+    while cur and cur != os.path.dirname(cur):
+        if os.path.isfile(os.path.join(cur, "harness", "cli.py")):
+            rel = os.path.relpath(real_spec, cur).replace("\\", "/")
+            parts = rel.split("/")
+            # TLV / SF layout: challenges/<track>/spec/stage-N.md
+            if len(parts) >= 3 and parts[0] == "challenges":
+                track = parts[1]
+                if os.path.isdir(os.path.join(cur, "challenges", track, "test")):
+                    return cur, track, None
+            # WeAreDevs layout: <track>/spec/stage-N.md
+            if len(parts) >= 2:
+                track = parts[0]
+                if os.path.isdir(os.path.join(cur, track, "test")):
+                    return cur, track, None
+            return None, None, f"kickoff package found at {cur} but track test dir missing for {rel}"
+        cur = os.path.dirname(cur)
+    return None, None, "dispatch_source is not inside an official kickoff package"
+
+
+def _find_harness_python(pkg: str) -> tuple[str | None, str | None]:
+    candidates = []
+    env_py = os.environ.get("DF_HARNESS_PYTHON", "").strip()
+    if env_py:
+        candidates.append(env_py)
+    candidates.extend([
+        os.path.join(pkg, ".venv", "bin", "python3"),
+        "/home/wsl/df-spikes/.venv/bin/python3",
+        shutil.which("python3.12") or "",
+        shutil.which("python3") or "",
+    ])
+    seen = set()
+    for py in candidates:
+        if not py or py in seen or not os.path.isfile(py):
+            continue
+        seen.add(py)
+        p = subprocess.run(
+            [py, "-c", "import sys, httpx; assert sys.version_info >= (3, 12)"],
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        if p.returncode == 0:
+            return py, None
+    return None, "no Python >= 3.12 interpreter with httpx available for official harness"
+
+
+def _runner_image_present() -> bool:
+    try:
+        p = subprocess.run(
+            ["docker", "image", "inspect", RUNNER_IMAGE],
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+        return p.returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def _docker_lines(args: list[str]) -> set[str]:
+    try:
+        p = subprocess.run(["docker", *args], capture_output=True, text=True, timeout=15)
+        if p.returncode != 0:
+            return set()
+        return {ln.strip() for ln in p.stdout.splitlines() if ln.strip()}
+    except (OSError, subprocess.SubprocessError):
+        return set()
+
+
+def _snapshot_docker() -> tuple[set[str], set[str], set[str]]:
+    ctrs = _docker_lines(["ps", "-a", "--filter", "name=^/df-svc-", "--format", "{{.ID}}"])
+    nets = {
+        n for n in _docker_lines(["network", "ls", "--format", "{{.Name}}"])
+        if n.startswith("df-run-")
+    }
+    imgs = _docker_lines(["images", "--filter", "reference=df-harness/*", "--format", "{{.ID}}"])
+    return ctrs, nets, imgs
+
+
+def _cleanup_docker_delta(before: tuple[set[str], set[str], set[str]]) -> None:
+    b_ctrs, b_nets, b_imgs = before
+    a_ctrs, a_nets, a_imgs = _snapshot_docker()
+    for cid in sorted(a_ctrs - b_ctrs):
+        subprocess.run(["docker", "rm", "-f", cid], capture_output=True, timeout=30)
+    for net in sorted(a_nets - b_nets):
+        subprocess.run(["docker", "network", "rm", net], capture_output=True, timeout=30)
+    for iid in sorted(a_imgs - b_imgs):
+        subprocess.run(["docker", "rmi", "-f", iid], capture_output=True, timeout=60)
+
+
+def _purge_next_stage_artifacts(out_dir: str, stage: int) -> None:
+    if not out_dir or not os.path.isdir(out_dir):
+        return
+    next_prefix = f"stage-{stage + 1}."
+    for name in os.listdir(out_dir):
+        if name.startswith(next_prefix) or name.startswith("probe"):
+            full = os.path.join(out_dir, name)
+            try:
+                if os.path.isdir(full) and not os.path.islink(full):
+                    shutil.rmtree(full, ignore_errors=True)
+                else:
+                    os.unlink(full)
+            except OSError:
+                pass
+
+
+def _write_receipt_pair(stage: int, receipt: dict) -> None:
+    raw = json.dumps(receipt, indent=2, sort_keys=True) + "\n"
+    safe = secretscan.safe_json_text(raw)
+    data = safe.encode("utf-8")
+
+    master_dir = os.path.join(STATE, "receipts")
+    os.makedirs(master_dir, exist_ok=True)
+    master_path = os.path.join(master_dir, f"{stage}-release-check.json")
+    tmp_m = f"{master_path}.{os.getpid()}.tmp"
+    with open(tmp_m, "wb") as f:
+        f.write(data)
+    os.replace(tmp_m, master_path)
+
+    repo_dir = os.path.join(REPO, "review", f"stage-{stage}")
+    os.makedirs(repo_dir, exist_ok=True)
+    copy_path = os.path.join(repo_dir, "release-check.json")
+    tmp_c = f"{copy_path}.{os.getpid()}.tmp"
+    with open(tmp_c, "wb") as f:
+        f.write(data)
+    os.replace(tmp_c, copy_path)
+
+
+def _print_summary(receipt: dict) -> None:
+    ov = receipt.get("overshoot")
+    ov_str = "n/a" if ov is None else ("true" if ov else "false")
+    cs = receipt.get("claimed_stage")
+    cs_str = "none" if cs is None else str(cs)
+    lines = [
+        f"RELEASE_CHECK: {receipt['status']}",
+        f"STAGE: {receipt['stage']}",
+    ]
+    if receipt.get("track"):
+        lines.append(f"TRACK: {receipt['track']}")
+    stages = receipt.get("stages") or {}
+    if stages:
+        suites = ", ".join(f"stage-{k}={v}" for k, v in sorted(stages.items(), key=lambda kv: int(kv[0])))
+        lines.append(f"SUITES: {suites}")
+    lines.append(f"OVERSHOOT: {ov_str}")
+    lines.append(f"CLAIMED_STAGE: {cs_str}")
+    if receipt.get("reason"):
+        lines.append(f"REASON: {receipt['reason']}")
+    print("\n".join(lines))
+
+
+def main(argv: list[str]) -> int:
+    if len(argv) != 1 or not argv[0].isdigit() or int(argv[0]) < 1:
+        print("usage: bin/release-check <stage_n>", file=sys.stderr)
+        return 2
+    stage = int(argv[0])
+
+    pkg, track, reason = _discover_pkg_and_track(stage)
+    if not pkg or not track:
+        rec = {
+            "schema": "df.release-check/1",
+            "stage": stage,
+            "track": track,
+            "status": "UNAVAILABLE",
+            "claimed_stage": None,
+            "overshoot": None,
+            "highest_contiguous": None,
+            "stages": {},
+            "reason": reason,
+        }
+        _write_receipt_pair(stage, rec)
+        _print_summary(rec)
+        return 0
+
+    harness_py, py_err = _find_harness_python(pkg)
+    if not harness_py:
+        rec = {
+            "schema": "df.release-check/1",
+            "stage": stage,
+            "track": track,
+            "status": "UNAVAILABLE",
+            "claimed_stage": None,
+            "overshoot": None,
+            "highest_contiguous": None,
+            "stages": {},
+            "reason": py_err,
+        }
+        _write_receipt_pair(stage, rec)
+        _print_summary(rec)
+        return 0
+
+    if not _runner_image_present():
+        rec = {
+            "schema": "df.release-check/1",
+            "stage": stage,
+            "track": track,
+            "status": "UNAVAILABLE",
+            "claimed_stage": None,
+            "overshoot": None,
+            "highest_contiguous": None,
+            "stages": {},
+            "reason": f"Docker image {RUNNER_IMAGE!r} not present locally",
+        }
+        _write_receipt_pair(stage, rec)
+        _print_summary(rec)
+        return 0
+
+    tmp_parent = tempfile.mkdtemp(prefix=f"df-rel-s{stage}-")
+    run_out = os.path.join(tmp_parent, "run")
+    before_docker = _snapshot_docker()
+    proc: subprocess.Popen | None = None
+    interrupted = {"sig": None}
+
+    def _on_signal(signum, _frame):
+        interrupted["sig"] = signum
+        if proc is not None and proc.poll() is None:
+            try:
+                os.killpg(proc.pid, signal.SIGTERM)
+            except ProcessLookupError:
+                pass
+
+    prev_int = signal.signal(signal.SIGINT, _on_signal)
+    prev_term = signal.signal(signal.SIGTERM, _on_signal)
+
+    t0 = time.time()
+    timed_out = False
+    harness_rc = None
+    report = None
+    try:
+        cmd = [
+            harness_py, "-m", "harness", "run",
+            "--repo", os.path.realpath(REPO),
+            "--track", track,
+            "--stage", str(stage),
+            "--mode", "isolated",
+            "--out", run_out,
+        ]
+        child_env = os.environ.copy()
+        child_env["PYTHONDONTWRITEBYTECODE"] = "1"
+        proc = subprocess.Popen(
+            cmd,
+            cwd=pkg,
+            env=child_env,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            start_new_session=True,
+        )
+        try:
+            proc.communicate(timeout=TIMEOUT_S)
+            harness_rc = proc.returncode
+        except subprocess.TimeoutExpired:
+            timed_out = True
+            try:
+                os.killpg(proc.pid, signal.SIGTERM)
+                proc.communicate(timeout=5)
+            except Exception:
+                try:
+                    os.killpg(proc.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                proc.wait()
+            harness_rc = 124
+
+        # Immediately remove Stage N+1 probe artifacts before reading summary
+        _purge_next_stage_artifacts(run_out, stage)
+        rep_path = os.path.join(run_out, "report.json")
+        if os.path.isfile(rep_path):
+            try:
+                loaded = json.loads(open(rep_path, encoding="utf-8").read())
+                if isinstance(loaded, dict):
+                    report = loaded
+            except ValueError:
+                report = None
+    finally:
+        signal.signal(signal.SIGINT, prev_int)
+        signal.signal(signal.SIGTERM, prev_term)
+        _purge_next_stage_artifacts(run_out, stage)
+        shutil.rmtree(tmp_parent, ignore_errors=True)
+        _cleanup_docker_delta(before_docker)
+
+    duration_s = round(time.time() - t0, 2)
+    stages_map: dict[str, str] = {}
+    claimed_stage = None
+    overshoot = None
+    highest_contiguous = None
+    share = None
+
+    if report:
+        raw_stages = report.get("stages") or {}
+        if isinstance(raw_stages, dict):
+            for k, v in raw_stages.items():
+                if str(k).isdigit() and 1 <= int(k) <= stage:
+                    stages_map[str(int(k))] = str(v)
+        cs = report.get("claimed_stage")
+        claimed_stage = int(cs) if isinstance(cs, int) else None
+        hc = report.get("highest_contiguous")
+        highest_contiguous = int(hc) if isinstance(hc, int) else None
+        if isinstance(report.get("share"), (int, float)):
+            share = round(float(report["share"]), 4)
+        if report.get("overshoot"):
+            overshoot = True
+        elif isinstance(report.get("probe"), dict):
+            overshoot = False
+
+    err_reason = None
+    if interrupted["sig"] is not None:
+        status = "ERROR"
+        err_reason = f"interrupted by signal {interrupted['sig']}"
+    elif timed_out:
+        status = "ERROR"
+        err_reason = f"official harness exceeded timeout ({TIMEOUT_S}s)"
+    elif report is None:
+        status = "ERROR"
+        err_reason = f"official harness exited {harness_rc} without report.json"
+    elif overshoot is True:
+        status = "OVERSHOOT"
+        err_reason = f"stage-{stage}/ also passed the next-stage overshoot probe"
+    elif claimed_stage == stage and stages_map and all(
+        stages_map.get(str(k)) == "pass" for k in range(1, stage + 1)
+    ):
+        status = "PASS"
+    elif claimed_stage == stage:
+        status = "CLAIMED_WITH_FAILURES"
+        err_reason = "claimed stage >=50% threshold but not all suites 1..N passed 100%"
+    else:
+        status = "FAIL"
+        err_reason = f"stage {stage} not claimed (highest_contiguous={highest_contiguous})"
+
+    rec = {
+        "schema": "df.release-check/1",
+        "stage": stage,
+        "track": track,
+        "status": status,
+        "claimed_stage": claimed_stage,
+        "overshoot": overshoot,
+        "highest_contiguous": highest_contiguous,
+        "share": share,
+        "stages": stages_map,
+        "harness_rc": harness_rc,
+        "duration_s": duration_s,
+        "reason": err_reason,
+    }
+    _write_receipt_pair(stage, rec)
+    _print_summary(rec)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

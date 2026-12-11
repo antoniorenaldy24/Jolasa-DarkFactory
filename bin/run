@@ -29,7 +29,8 @@ def _budget():
 # allowlisted commands: exact argv prefix -> (seats, timeout, job mode). Never content-scanned.
 ALLOW = [(["bin/turn", "begin"], None, 120, False), (["bin/turn", "commit"], None, 120, False),
          (["bin/preflight"], {"core-builder"}, 300, True), (["bin/vendor-fetch"], {"core-builder"}, 300, True),
-         (["verification/gate.sh", "run"], {"gate-verifier"}, 600, True)]
+         (["verification/gate.sh", "run"], {"gate-verifier"}, 600, True),
+         (["bin/release-check"], {"craft-reviewer"}, 1200, True)]
 GIT_WRITE = {"add", "commit", "reset", "checkout", "restore", "switch", "rebase", "merge", "cherry-pick", "revert",
              "push", "pull", "fetch", "stash", "clean", "rm", "mv", "tag", "update-ref", "update-index", "config",
              "gc", "apply", "am", "worktree", "branch", "notes", "replace", "filter-branch", "read-tree", "write-tree",
@@ -69,10 +70,13 @@ BUILDER_REVIEW_ALLOW_RX = re.compile(
 )
 DENY_SEAT = {
     "core-builder": [(r"\bverification\b", "outside the builder's view"),
+                     (r"\brelease-check\b", "only craft-reviewer may run bin/release-check"),
                      (r"\bdocker\s+(run|create)\b(?![^|;&\n]*--network[ =]none)", "docker run needs --network none")],
     "lead-architect": [(r"\bdocker\b", "use bin/preflight or gate.sh"),
-                       (r"\bverification\b", "outside the architect's view")],
+                       (r"\bverification\b", "outside the architect's view"),
+                       (r"\brelease-check\b", "only craft-reviewer may run bin/release-check")],
     "gate-verifier": [(r"\bdocker\b", "gate.sh runs containers"),
+                      (r"\brelease-check\b", "only craft-reviewer may run bin/release-check"),
                       # V1.3.4 T13: V1.3.3 rooms show the verifier reading df_req.py, gate_core.py and
                       # proxy.py; it runs gate.sh only through the allowlisted `verification/gate.sh run`.
                       (r"verification/+(\./)*(lib\b|gate\.sh)|\b(gate_core|df_req|faultproxy|execd)\b"
@@ -343,11 +347,22 @@ def _check_paths_and_tmp(segs, kickoff_roots):
                 return "cd/pushd outside the repo or seat TMPDIR is off limits"
             cwd = dest_real
             continue
-        # Contain ln targets inside realpath(REPO) or realpath(own_tmp) (closes 1-line ln && cat escapes)
+        # Contain all ln target/dest arguments inside realpath(REPO) or realpath(own_tmp) (closes R3-S1 ln -t escapes)
         if cmd == "ln":
-            ln_args = [a for a in seg[cidx + 1:] if a != "--" and not a.startswith("-")]
-            if ln_args:
-                tgt_raw = _expand_shell_vars(ln_args[0])
+            ln_cands = []
+            for a in seg[cidx + 1:]:
+                if a == "--":
+                    continue
+                if a.startswith("--target-directory="):
+                    ln_cands.append(a.split("=", 1)[1])
+                elif a.startswith("-t") and len(a) > 2:
+                    ln_cands.append(a[2:])
+                elif not a.startswith("-"):
+                    ln_cands.append(a)
+            for raw_arg in ln_cands:
+                tgt_raw = _expand_shell_vars(raw_arg)
+                if not tgt_raw:
+                    continue
                 tgt_abs = os.path.normpath(tgt_raw if os.path.isabs(tgt_raw) else os.path.join(cwd, tgt_raw))
                 tgt_real = os.path.realpath(tgt_abs)
                 if not (_inside_dir(tgt_real, repo_real) or _inside_dir(tgt_real, own_tmp_real)):
@@ -541,7 +556,7 @@ def job_identity(words):
     """Same command + same turn KEY + same inputs -> same job (re-attach); anything else -> new job."""
     key = (read_json(os.path.join(STATE, "turn", f"{SEAT}.json"), {}) or {}).get("key", "")
     head = subprocess.run(["git", "-C", REPO, "rev-parse", "-q", "--verify", "HEAD"], capture_output=True, text=True).stdout.strip()
-    own_output = {"bin/vendor-fetch": ("/vendor/",), "verification/gate.sh": ("review/",)}.get(words[0], ())
+    own_output = {"bin/vendor-fetch": ("/vendor/",), "verification/gate.sh": ("review/",), "bin/release-check": ("review/",)}.get(words[0], ())
     fp = procs.fingerprint(SEAT, REPO, exclude=own_output)   # a job never changes its own identity (M3)
     return hashlib.sha256("\0".join([SEAT, key, head, fp, *words]).encode()).hexdigest()[:16]
 
