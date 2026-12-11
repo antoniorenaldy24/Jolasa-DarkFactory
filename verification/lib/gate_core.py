@@ -23,6 +23,7 @@ from dfref.atomic import read_json, write_json
 from dfturn import secretscan
 from dfref.paths import INFRA_PREFIXES, SEATS, state_dir
 from dfturn.plan import (
+    base_wo_id,
     extract_defects_section,
     parse_ledger,
     render_verdict_frontmatter,
@@ -206,6 +207,37 @@ def _check_dockerfile_allowlist(dockerfile: str, allowfile: str) -> list[str]:
     if count == 0:
         errs.append("Dockerfile has no FROM instruction")
     return errs
+
+
+def _norm_test_id(test_id: str) -> str:
+    """JUnit `stage-1.test_a::test_x` and pytest `stage-1/test_a.py::test_x` to one dotted form."""
+    s = test_id.replace("\\", "/")
+    s = re.sub(r"\.py(?=::|$)", "", s)
+    return s.replace("/", ".").replace("::", ".")
+
+
+def _failing_req_map(failing_ids: list[str], node_reqs: dict, missing: list[str]) -> tuple[list[str], dict[str, list[str]]]:
+    """V1.3.4 T11: the REQs whose tests failed (plus scope REQs with no collected test) and, per
+    REQ, up to 5 failing pytest node ids; the node id carries the stage folder of the test."""
+    nodes = [(_norm_test_id(nid), nid, list(reqs or [])) for nid, reqs in (node_reqs or {}).items()]
+    by_req: dict[str, set[str]] = {}
+    for fid in failing_ids:
+        key = _norm_test_id(fid)
+        for nkey, nid, reqs in nodes:
+            if nkey == key or nkey.endswith("." + key) or key.endswith("." + nkey):
+                for r in reqs:
+                    by_req.setdefault(r, set()).add(nid)
+                break
+    for r in missing:
+        by_req.setdefault(r, set())
+    return sorted(by_req), {r: sorted(v)[:5] for r, v in sorted(by_req.items())}
+
+
+def _prev_signature(rev_st: dict, wo: str) -> dict:
+    """V1.3.4 T11: the WO's own last REJECT signature; for a child WO's first run (re-slice, clarify,
+    retest) its lineage's last one, so a plan fix that changes nothing escalates (SIGNATURE)."""
+    sigs = rev_st.get("signatures") or {}
+    return sigs.get(wo) or sigs.get(f"lineage:{base_wo_id(wo)}") or {}
 
 
 def _compute_signature(failed_step: str, failing_ids: list[str], first_class: str) -> str:
@@ -934,6 +966,8 @@ def _execute_gate_once(run_id: str) -> tuple[dict, str, dict | None, bytes | Non
         "tests_total": 0,
         "tests_failed": 0,
         "failing_ids": [],
+        "failing_reqs": [],
+        "failing_tests_by_req": {},
         "requests_seen": 0,
         "mutants": {},
         "mutation": "ok",
@@ -976,7 +1010,7 @@ def _execute_gate_once(run_id: str) -> tuple[dict, str, dict | None, bytes | Non
         exit_codes[step] = 1
         logs.append(f"[{step} FAIL] {msg}")
         sig = _compute_signature(step, failing_ids, first_class)
-        prev = (rev_st.get("signatures") or {}).get(wo) or {}
+        prev = _prev_signature(rev_st, wo)
         n_failed = max(1, len(failing_ids))
         metrics["tests_failed"] = max(metrics["tests_failed"], n_failed)
         if not metrics["failing_ids"]:
@@ -1135,6 +1169,8 @@ def _execute_gate_once(run_id: str) -> tuple[dict, str, dict | None, bytes | Non
                 fids.append("organizer_check")
             if not fids:
                 fids = [f"pytest_rc_{pb['rc']}"]
+            metrics["failing_reqs"], metrics["failing_tests_by_req"] = _failing_req_map(
+                list(pb["failing_ids"]), (pb["report"] or {}).get("node_reqs") or {}, missing_scope)
             msg = pb["output"][-3500:] + ("\n" + pb["organizer_output"] if pb["organizer_output"] else "")
             if missing_scope:
                 msg += f"\nMissing collected tests for scope REQs: {', '.join(missing_scope)}"

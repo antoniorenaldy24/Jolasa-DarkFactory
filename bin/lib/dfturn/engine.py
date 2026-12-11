@@ -408,6 +408,46 @@ def _find_last_verify_builder_commit(events: list[dict], st: dict, stage: int, w
     return None
 
 
+def _latest_lineage_receipt(repo: str, n: int, wo: str) -> dict | None:
+    """V1.3.4 T11: the newest committed gate receipt of `wo`'s lineage (the WO and its .r children)."""
+    base = base_wo_id(wo)
+    mine = [rc for rc in _stage_receipts_from_head(repo, n) if base_wo_id(str(rc.get("work_order", ""))) == base]
+    return mine[-1] if mine else None
+
+
+def _test_stage(node_id: str) -> int | None:
+    m = re.match(r"^(?:.*/)?stage-(\d+)/", node_id)
+    return int(m.group(1)) if m else None
+
+
+def _failing_tests_map(rc: dict | None, ledger: dict | None, stage: int, limit: int = 1200) -> str:
+    """V1.3.4 T11: the ESCALATE task's failing-tests map: per failing REQ its status in this
+    stage's ledger, the failing tests (with their stage) and the plan fix that usually fits."""
+    metrics = (rc or {}).get("metrics") or {}
+    by_req = metrics.get("failing_tests_by_req")
+    if not rc or by_req is None:
+        return "Failing tests by REQ: no gate receipt with a failing-tests map for this WO\n"
+    if not by_req:
+        return (f"Failing tests by REQ ({rc.get('work_order')}-a{rc.get('attempt')}, {rc.get('verdict')}): none "
+                f"(failed step: {', '.join(k for k, v in (rc.get('exit_codes') or {}).items() if v) or 'none'})\n")
+    reqs = (ledger or {}).get("reqs") or {}
+    lines = [f"Failing tests by REQ ({rc.get('work_order')}-a{rc.get('attempt')}, {rc.get('verdict')}):"]
+    for rid, tests in by_req.items():
+        status = (reqs.get(rid) or {}).get("status", "not in ledger")
+        stages = sorted({s for s in (_test_stage(t) for t in tests) if s})
+        shown = ", ".join(t.rsplit("/", 1)[-1] for t in tests[:2]) or "no collected test"
+        if stages and max(stages) < stage and status == "BASELINE":
+            fix = (f"an earlier stage's test pins {rid}: if this dispatch changed that behavior Clarify it as CHANGED "
+                   "(REMOVED if dropped); otherwise the code regressed: Re-slice")
+        elif not tests:
+            fix = "no collected test: Retest so tests get written"
+        else:
+            fix = "Re-slice or Clarify the row; Retest only if these tests contradict the ledger"
+        lines.append(f"  {rid} ({status}; tests from stage {','.join(map(str, stages)) or '?'}): {shown} -> {fix}")
+    text = "\n".join(lines) + "\n"
+    return text if len(text) <= limit else text[: limit - 20].rsplit("\n", 1)[0] + "\n  ...\n"
+
+
 def _prior_live_reqs(repo: str, n: int) -> tuple[dict[str, dict], set[str]]:
     """V1.3.4 T10: REQs in force before stage n (latest row each) and every id stages 1..n-1 used."""
     ledgers = []
@@ -1337,11 +1377,14 @@ def _build_task_block(repo: str, case: str, stage: int, st: dict | None, wo: str
             f"repairs {rev_st.get('repairs_sent', 0)}/{rev_st.get('cap', 6)}\n"
             f"Last verdicts: {', '.join(verdicts) or 'none'}\n"
             f"Signature: {json.dumps(sig) if sig else 'none'}\n"
+            f"{_failing_tests_map(_latest_lineage_receipt(repo, stage, wo), parsed_ledger, stage)}"
             f"Builder/verifier note: {note}\n"
             "Allowed plan fixes (pick exactly ONE):\n"
             f"  1. Re-slice: replace {wo} in plan/stage-{stage}/wo.md with 1-3 rows <base>.r<i>a/b/c\n"
-            f"  2. Clarify: edit REQ rows in plan/stage-{stage}/ledger.md only\n"
-            "  3. Retest: no file edits, run bin/run commit -- bin/turn commit --retest REQ-a,REQ-b"
+            f"  2. Clarify: edit REQ rows in plan/stage-{stage}/ledger.md only (a BASELINE row set to CHANGED joins the "
+            "child WO and gets new tests; set to REMOVED it leaves the scope)\n"
+            "  3. Retest: no file edits, run bin/run commit -- bin/turn commit --retest REQ-a,REQ-b "
+            "(only REQs whose tests failed above, when those tests are wrong)"
         )
         return task, "bin/run commit -- bin/turn commit"
 
@@ -2022,6 +2065,14 @@ def cmd_commit(argv: list[str]) -> tuple[str, int]:
                 raise RefusedError("strengthen-only failed: " + "; ".join(s_errs))
 
             tests_sha = hash_file_map(wt_files)
+            if (wo.startswith("TESTS.r") and st.get("retest_reqs") and head_files
+                    and tests_sha == hash_file_map(head_files)):
+                # V1.3.4 T11: a retest exists to rewrite wrong tests; V1.3.3 stage 4 looped through
+                # TESTS.r8-r10 with byte-identical tests. (After a Clarify, unchanged tests may be right.)
+                raise RefusedError(
+                    f"TESTS_UNCHANGED: verification/stage-{n}/ is identical to HEAD; rewrite the tests of "
+                    f"{', '.join(listed) or 'the listed REQs'} as the TASK asks, or if they are already right run "
+                    "`bin/run commit -- bin/turn commit --action ESCALATE --reason NO_PROGRESS`")
             rev_rel = f"review/stage-{n}/state.json"
             rev_raw = _read_head_file(repo, rev_rel)
             if rev_raw:
@@ -2159,11 +2210,14 @@ def cmd_commit(argv: list[str]) -> tuple[str, int]:
                     "tests": rc.get("tests_sha256"),
                     "scope": rc.get("scope_hash"),
                 })
-                rev_st.setdefault("signatures", {})[wo] = {
+                sig_rec = {
                     "k": k,
                     "sig": rc.get("signature"),
                     "n_failed": (rc.get("metrics") or {}).get("tests_failed", 0),
                 }
+                rev_st.setdefault("signatures", {})[wo] = sig_rec
+                # V1.3.4 T11: the lineage keeps the latest signature for the gate's child-WO lookup
+                rev_st["signatures"][f"lineage:{base_wo_id(wo)}"] = dict(sig_rec, wo=wo)
             if rc["route"] == "REPAIR":
                 rev_st["repairs_sent"] = rev_st.get("repairs_sent", 0) + 1
             if archive_rel not in rev_st.setdefault("verdicts", []):
@@ -2260,6 +2314,29 @@ def cmd_commit(argv: list[str]) -> tuple[str, int]:
                 unknown = [r for r in retest_ids if r not in parsed_ledger["reqs"]]
                 if not retest_ids or unknown:
                     raise RefusedError(f"invalid --retest REQ IDs: {unknown or 'empty'}")
+                removed = [r for r in retest_ids if parsed_ledger["reqs"][r]["status"] == "REMOVED"]
+                if removed:
+                    raise RefusedError(f"--retest {', '.join(removed)}: REMOVED REQs have no tests to rewrite")
+                # V1.3.4 T11: a retest rewrites tests that failed. When the latest gate run of this WO
+                # failed in the suite, only REQs whose tests failed there may be retested.
+                last_rc = _latest_lineage_receipt(repo, n, cur)
+                lm = (last_rc or {}).get("metrics") or {}
+                if (last_rc and last_rc.get("verdict") == "REJECT" and (last_rc.get("exit_codes") or {}).get("isolated_suite")
+                        and lm.get("failing_reqs")):
+                    not_failing = [r for r in retest_ids if r not in lm["failing_reqs"]]
+                    if not_failing:
+                        raise RefusedError(
+                            f"--retest {', '.join(not_failing)}: no test of {'it' if len(not_failing) == 1 else 'them'} failed in "
+                            f"{last_rc.get('work_order')}-a{last_rc.get('attempt')} (failing: {', '.join(lm['failing_reqs'])}); "
+                            "retest only rewrites tests that are wrong; for code defects Re-slice, for a changed rule Clarify")
+                    by_req = lm.get("failing_tests_by_req") or {}
+                    earlier_only = [r for r in retest_ids if by_req.get(r)
+                                    and all((_test_stage(t) or n) < n for t in by_req[r])]
+                    if earlier_only:
+                        raise RefusedError(
+                            f"--retest {', '.join(earlier_only)}: the failing tests are from an earlier stage, which this stage "
+                            "cannot rewrite; if this dispatch changed that behavior Clarify the row as CHANGED (the earlier "
+                            "tests are retired and new ones written) or REMOVED")
                 child_id = f"{base}.r{rev}a"
                 old_wo = st_new["wo"][cur]
                 old_wo["status"] = "SUPERSEDED"
@@ -2319,8 +2396,13 @@ def cmd_commit(argv: list[str]) -> tuple[str, int]:
                 child_id = f"{base}.r{rev}a"
                 old_wo = st_new["wo"][cur]
                 old_wo["status"] = "SUPERSEDED"
+                # V1.3.4 T11: a prior REQ this clarify turns CHANGED is not held by any WO yet; it joins
+                # the child so the builder is told to implement it (baseline_reqs is not pruned).
+                held = {r for w in st_new["wo"].values() if w.get("status") != "SUPERSEDED" for r in w.get("reqs", [])}
+                attached = [rid for rid in changed
+                            if new_ledger["reqs"][rid]["status"] == "CHANGED" and rid not in held and rid not in old_wo["reqs"]]
                 st_new["wo"][child_id] = {
-                    "reqs": list(old_wo["reqs"]),
+                    "reqs": list(old_wo["reqs"]) + attached,
                     "status": "PENDING",
                     "restore": "keep",
                     "accepted_sha": None,
@@ -2353,7 +2435,8 @@ def cmd_commit(argv: list[str]) -> tuple[str, int]:
                 _, target, text = _commit_event(
                     repo, seat, key, in_tag, n, f"TESTS.r{t_rev}", 1, "WRITE_TESTS", "NONE",
                     route_for("WRITE_TESTS"), [ledger_rel, state_rel],
-                    [f"Clarified {', '.join(changed)}; auto child {child_id} -> TESTS.r{t_rev}"],
+                    [f"Clarified {', '.join(changed)}; auto child {child_id} -> TESTS.r{t_rev}"
+                     + (f"; {', '.join(attached)} joins {child_id}" if attached else "")],
                 )
                 return _format_send(target, text), 0
 

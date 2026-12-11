@@ -124,10 +124,12 @@ def _open_stage(ctx, n, ledger, wo, tests_rel, tests):
     return 0, out, res_b
 
 
-def _build_and_accept(ctx, n, build_msg, scope):
+def _build_and_accept(ctx, n, build_msg, scope, tag="", on_build=None):
     from test_topology_d import _commit, _confirm, _extract_msg, _preturn, _stamp_preflight, _write, _write_accept_receipt
     repo, state, cfg = ctx
-    _preturn(repo, state, cfg, "core-builder", "@lead-architect", f"m-b{n}", build_msg)
+    res_bw = _preturn(repo, state, cfg, "core-builder", "@lead-architect", f"m-b{n}{tag}", build_msg)
+    if on_build:
+        on_build(res_bw)
     _write(repo, f"stage-{n}/app.py", f"print('stage {n}')\n")
     _stamp_preflight(repo, state, n)
     rc, out = _commit(repo, state, cfg, "core-builder", "--action", "VERIFY")
@@ -135,13 +137,13 @@ def _build_and_accept(ctx, n, build_msg, scope):
     msg_v = _extract_msg(out)
     hdr = parse_header(msg_v)
     _confirm(repo, state, cfg, "core-builder", hdr["commit_sha"])
-    _preturn(repo, state, cfg, "gate-verifier", "@core-builder", f"m-v{n}", msg_v)
+    _preturn(repo, state, cfg, "gate-verifier", "@core-builder", f"m-v{n}{tag}", msg_v)
     _write_accept_receipt(repo, state, n, hdr["wo"], hdr["attempt"], hdr["commit_sha"], scope)
     rc, out = _commit(repo, state, cfg, "gate-verifier")
     assert rc == 0, out
     msg_acc = _extract_msg(out)
     _confirm(repo, state, cfg, "gate-verifier", parse_header(msg_acc)["commit_sha"])
-    res = _preturn(repo, state, cfg, "lead-architect", "@gate-verifier", f"m-acc{n}", msg_acc)
+    res = _preturn(repo, state, cfg, "lead-architect", "@gate-verifier", f"m-acc{n}{tag}", msg_acc)
     _confirm(repo, state, cfg, "lead-architect", res["commit"])
     return res
 
