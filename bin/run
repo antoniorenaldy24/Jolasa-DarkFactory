@@ -347,18 +347,39 @@ def _check_paths_and_tmp(segs, kickoff_roots):
                 return "cd/pushd outside the repo or seat TMPDIR is off limits"
             cwd = dest_real
             continue
-        # Contain all ln target/dest arguments inside realpath(REPO) or realpath(own_tmp) (closes R3-S1 ln -t escapes)
+        # Contain all ln target/dest arguments inside realpath(REPO) or realpath(own_tmp)
+        # (handles -t DIR, -tDIR, -sftDIR, --target-directory=DIR, --target-directory DIR, and -- operands)
         if cmd == "ln":
             ln_cands = []
+            after_dd = False
+            expect_arg = False
             for a in seg[cidx + 1:]:
+                if after_dd:
+                    ln_cands.append(a)
+                    continue
+                if expect_arg:
+                    ln_cands.append(a)
+                    expect_arg = False
+                    continue
                 if a == "--":
+                    after_dd = True
+                    continue
+                if a == "--target-directory":
+                    expect_arg = True
                     continue
                 if a.startswith("--target-directory="):
                     ln_cands.append(a.split("=", 1)[1])
-                elif a.startswith("-t") and len(a) > 2:
-                    ln_cands.append(a[2:])
-                elif not a.startswith("-"):
-                    ln_cands.append(a)
+                    continue
+                if a.startswith("-") and not a.startswith("--") and len(a) > 1:
+                    flags = a[1:]
+                    if "t" in flags:
+                        rest = flags.split("t", 1)[1]
+                        if rest:
+                            ln_cands.append(rest)
+                        else:
+                            expect_arg = True
+                    continue
+                ln_cands.append(a)
             for raw_arg in ln_cands:
                 tgt_raw = _expand_shell_vars(raw_arg)
                 if not tgt_raw:
@@ -412,6 +433,31 @@ def check_deny(words, pipeline):
         why = _check_builder_review(segs)
         if why:
             return why
+    # MODERATE-1: block non-craft invocation of bin/release-check even via globs, cd, or quote-concatenation
+    if SEAT != "craft-reviewer":
+        rel_check_real = os.path.realpath(os.path.join(REPO, "bin", "release-check"))
+        rel_dir_real = os.path.dirname(rel_check_real)
+        rc_cwd = os.path.realpath(REPO)
+        for seg in segs:
+            rc_cmd, rc_cidx = _unwrap_cmd(seg)
+            if rc_cmd in ("cd", "pushd"):
+                _, rc_cwd = _resolve_cd_target(seg, rc_cidx, rc_cwd)
+                continue
+            for _idx, raw in _candidate_strings(seg):
+                s = _expand_shell_vars(raw).strip()
+                if not s:
+                    continue
+                if "release-check" in s:
+                    return "only craft-reviewer may run bin/release-check"
+                cand = os.path.normpath(s if os.path.isabs(s) else os.path.join(rc_cwd, s))
+                if os.path.realpath(cand) == rel_check_real:
+                    return "only craft-reviewer may run bin/release-check"
+                if any(ch in s for ch in "*?["):
+                    if os.path.realpath(os.path.dirname(cand)) == rel_dir_real and fnmatch.fnmatch("release-check", os.path.basename(cand)):
+                        return "only craft-reviewer may run bin/release-check"
+                    for hit in _glob.glob(cand, recursive=True):
+                        if os.path.realpath(hit) == rel_check_real:
+                            return "only craft-reviewer may run bin/release-check"
     why = _check_paths_and_tmp(segs, _kickoff_roots())
     if why:
         return why

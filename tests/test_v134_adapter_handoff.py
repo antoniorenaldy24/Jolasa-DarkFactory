@@ -145,3 +145,59 @@ def test_tool_call_recorder_still_rejects_forged_sha_action_mentions_and_double_
     with pytest.raises(BandToolError):
         asyncio.run(rec.send_message(full_msg[:400], ["@core-builder"]))
     assert len(inner.sent) == 1
+
+
+def test_tool_call_recorder_survives_real_bin_run_900_2900_midline_header_cut(tmp_path, monkeypatch):
+    """MODERATE-2: bin/run truncates as head[:900] + '\\n…[N chars cut]…\\n' + tail[-2900:].
+    Even when tail[-2900:] slices right after '| ' in '| STAGE: 99', ToolCallRecorder must
+    accept the intact head header and deliver the full verbatim slot['message'].
+    """
+    state = str(tmp_path / "state")
+    os.makedirs(os.path.join(state, "outbox"), exist_ok=True)
+    monkeypatch.setenv("DF_STATE", state)
+
+    sha = "d" * 40
+    turn_key = "S1/WO-01/A1/BUILD"
+    base = format_message(
+        to="@core-builder",
+        stage=1,
+        wo="WO-01",
+        attempt=1,
+        commit_sha=sha,
+        artifacts="plan/stage-1/ledger.md",
+        action="BUILD",
+        reason="NONE",
+        summary_lines=["Dispatch WO-01"],
+    )
+    # Place escaped `| STAGE: 99` so tail[-2900:] starts right at `\nSTAGE: 99\n`
+    tail_pad = "B" * 2888
+    mid_pad = "A" * 6000
+    # Construct proper escaped line where `| ` precedes `STAGE: 99` on the same line
+    full_msg = f"{base}\n\n== HANDOFF BUILD S1/WO-01 ==\n{mid_pad}\n| STAGE: 99\n{tail_pad}"
+    assert parse_header(full_msg) is not None
+    # Exact bin/run:482 truncation formula
+    truncated = full_msg[:900] + f"\n…[{len(full_msg) - 3800} chars cut]…\n" + full_msg[-2900:]
+    # Adjust padding so full_msg[-2900:] starts right on "STAGE: 99"
+    idx_stage = full_msg.index("STAGE: 99")
+    delta = (len(full_msg) - 2900) - idx_stage
+    if delta < 0:
+        full_msg = full_msg + ("C" * (-delta))
+    elif delta > 0:
+        full_msg = full_msg[:-delta]
+    assert full_msg[-2900:].startswith("STAGE: 99")
+    truncated = full_msg[:900] + f"\n…[{len(full_msg) - 3800} chars cut]…\n" + full_msg[-2900:]
+    # Raw parse_header fails on this mid-line cut, proving we exercise the MODERATE-2 path!
+    assert parse_header(truncated) is None
+
+    outbox.set_slot("lead-architect", turn_key, "SEND", to="@core-builder", message=full_msg, commit=sha)
+    inner = RecordingInnerTools()
+    rec = ToolCallRecorder(inner, seat="lead-architect", turn_key=turn_key)
+    asyncio.run(rec.send_message(truncated, ["@core-builder"]))
+    assert inner.sent[0][0] == full_msg
+
+    # Forged SHA in truncated head is STILL rejected
+    forged = truncated.replace(sha, "e" * 40)
+    inner2 = RecordingInnerTools()
+    rec2 = ToolCallRecorder(inner2, seat="lead-architect", turn_key=turn_key)
+    with pytest.raises(BandToolError):
+        asyncio.run(rec2.send_message(forged, ["@core-builder"]))

@@ -326,6 +326,12 @@ def matches_slot(
         return False
     want_hdr = parse_header(slot["message"])
     got_hdr = parse_header(sent_body)
+    if not got_hdr and sent_body:
+        # V1.3.4 A9: bin/run truncates >3900-char stdout as `head[:900] + "\n…[N chars cut]…\n" + tail[-2900:]`.
+        # If the tail cut starts mid-line at an escaped header key, validate the intact pre-marker head block.
+        m_cut = re.search(r"\n…\[\d+ chars cut\]…\n", sent_body)
+        if m_cut:
+            got_hdr = parse_header(sent_body[:m_cut.start()])
     if not want_hdr or not got_hdr:
         return False
     if got_hdr["commit_sha"] != want_hdr["commit_sha"] or got_hdr["action"] != want_hdr["action"]:

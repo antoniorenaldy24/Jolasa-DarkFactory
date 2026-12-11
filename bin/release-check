@@ -121,12 +121,15 @@ def _find_harness_python(pkg: str) -> tuple[str | None, str | None]:
         if not py or py in seen or not os.path.isfile(py):
             continue
         seen.add(py)
-        p = subprocess.run(
-            [py, "-c", "import sys, httpx; assert sys.version_info >= (3, 12)"],
-            capture_output=True,
-            text=True,
-            timeout=10,
-        )
+        try:
+            p = subprocess.run(
+                [py, "-c", "import sys, httpx; assert sys.version_info >= (3, 12)"],
+                capture_output=True,
+                text=True,
+                timeout=10,
+            )
+        except (OSError, subprocess.SubprocessError):
+            continue
         if p.returncode == 0:
             return py, None
     return None, "no Python >= 3.12 interpreter with httpx available for official harness"
@@ -156,7 +159,9 @@ def _docker_lines(args: list[str]) -> set[str]:
 
 
 def _snapshot_docker() -> tuple[set[str], set[str], set[str]]:
-    ctrs = _docker_lines(["ps", "-a", "--filter", "name=^/df-svc-", "--format", "{{.ID}}"])
+    svc_ctrs = _docker_lines(["ps", "-a", "--filter", "name=^/df-svc-", "--format", "{{.ID}}"])
+    run_ctrs = _docker_lines(["ps", "-a", "--filter", f"ancestor={RUNNER_IMAGE}", "--format", "{{.ID}}"])
+    ctrs = svc_ctrs | run_ctrs
     nets = {
         n for n in _docker_lines(["network", "ls", "--format", "{{.Name}}"])
         if n.startswith("df-run-")
@@ -169,11 +174,20 @@ def _cleanup_docker_delta(before: tuple[set[str], set[str], set[str]]) -> None:
     b_ctrs, b_nets, b_imgs = before
     a_ctrs, a_nets, a_imgs = _snapshot_docker()
     for cid in sorted(a_ctrs - b_ctrs):
-        subprocess.run(["docker", "rm", "-f", cid], capture_output=True, timeout=30)
+        try:
+            subprocess.run(["docker", "rm", "-f", cid], capture_output=True, timeout=30)
+        except (OSError, subprocess.SubprocessError):
+            pass
     for net in sorted(a_nets - b_nets):
-        subprocess.run(["docker", "network", "rm", net], capture_output=True, timeout=30)
+        try:
+            subprocess.run(["docker", "network", "rm", net], capture_output=True, timeout=30)
+        except (OSError, subprocess.SubprocessError):
+            pass
     for iid in sorted(a_imgs - b_imgs):
-        subprocess.run(["docker", "rmi", "-f", iid], capture_output=True, timeout=60)
+        try:
+            subprocess.run(["docker", "rmi", "-f", iid], capture_output=True, timeout=60)
+        except (OSError, subprocess.SubprocessError):
+            pass
 
 
 def _purge_next_stage_artifacts(out_dir: str, stage: int) -> None:
@@ -236,7 +250,51 @@ def _print_summary(receipt: dict) -> None:
     print("\n".join(lines))
 
 
+class _Interrupted(BaseException):
+    def __init__(self, signum: int) -> None:
+        self.signum = signum
+
+
+def _parse_stage_int(val) -> int | None:
+    """Parse stage numbers emitted by official harnesses (JSON str '1'..'4' or non-bool int)."""
+    if isinstance(val, bool) or val is None:
+        return None
+    if isinstance(val, int):
+        return val
+    if isinstance(val, str):
+        s = val.strip()
+        if s.isdigit():
+            return int(s)
+    return None
+
+
+def _kill_proc_group(proc: subprocess.Popen | None, grace_s: float = 2.0) -> None:
+    if proc is None or proc.poll() is not None:
+        return
+    try:
+        os.killpg(proc.pid, signal.SIGTERM)
+    except ProcessLookupError:
+        return
+    try:
+        proc.wait(timeout=grace_s)
+        return
+    except subprocess.TimeoutExpired:
+        pass
+    try:
+        os.killpg(proc.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+    try:
+        proc.wait(timeout=2.0)
+    except subprocess.TimeoutExpired:
+        pass
+
+
 def main(argv: list[str]) -> int:
+    seat = os.environ.get("DF_SEAT", "").strip()
+    if seat and seat not in ("craft-reviewer", "operator", "factory-bot"):
+        print(f"DENIED: only craft-reviewer may run bin/release-check (DF_SEAT={seat})", file=sys.stderr)
+        return 126
     if len(argv) != 1 or not argv[0].isdigit() or int(argv[0]) < 1:
         print("usage: bin/release-check <stage_n>", file=sys.stderr)
         return 2
@@ -300,11 +358,7 @@ def main(argv: list[str]) -> int:
 
     def _on_signal(signum, _frame):
         interrupted["sig"] = signum
-        if proc is not None and proc.poll() is None:
-            try:
-                os.killpg(proc.pid, signal.SIGTERM)
-            except ProcessLookupError:
-                pass
+        raise _Interrupted(signum)
 
     prev_int = signal.signal(signal.SIGINT, _on_signal)
     prev_term = signal.signal(signal.SIGTERM, _on_signal)
@@ -338,16 +392,12 @@ def main(argv: list[str]) -> int:
             harness_rc = proc.returncode
         except subprocess.TimeoutExpired:
             timed_out = True
-            try:
-                os.killpg(proc.pid, signal.SIGTERM)
-                proc.communicate(timeout=5)
-            except Exception:
-                try:
-                    os.killpg(proc.pid, signal.SIGKILL)
-                except ProcessLookupError:
-                    pass
-                proc.wait()
+            _kill_proc_group(proc, grace_s=2.0)
             harness_rc = 124
+        except _Interrupted as exc:
+            interrupted["sig"] = exc.signum
+            _kill_proc_group(proc, grace_s=2.0)
+            harness_rc = 128 + exc.signum
 
         # Immediately remove Stage N+1 probe artifacts before reading summary
         _purge_next_stage_artifacts(run_out, stage)
@@ -359,9 +409,14 @@ def main(argv: list[str]) -> int:
                     report = loaded
             except ValueError:
                 report = None
+    except _Interrupted as exc:
+        interrupted["sig"] = exc.signum
+        _kill_proc_group(proc, grace_s=2.0)
+        harness_rc = 128 + exc.signum
     finally:
         signal.signal(signal.SIGINT, prev_int)
         signal.signal(signal.SIGTERM, prev_term)
+        _kill_proc_group(proc, grace_s=1.0)
         _purge_next_stage_artifacts(run_out, stage)
         shutil.rmtree(tmp_parent, ignore_errors=True)
         _cleanup_docker_delta(before_docker)
@@ -379,10 +434,8 @@ def main(argv: list[str]) -> int:
             for k, v in raw_stages.items():
                 if str(k).isdigit() and 1 <= int(k) <= stage:
                     stages_map[str(int(k))] = str(v)
-        cs = report.get("claimed_stage")
-        claimed_stage = int(cs) if isinstance(cs, int) else None
-        hc = report.get("highest_contiguous")
-        highest_contiguous = int(hc) if isinstance(hc, int) else None
+        claimed_stage = _parse_stage_int(report.get("claimed_stage"))
+        highest_contiguous = _parse_stage_int(report.get("highest_contiguous"))
         if isinstance(report.get("share"), (int, float)):
             share = round(float(report["share"]), 4)
         if report.get("overshoot"):
