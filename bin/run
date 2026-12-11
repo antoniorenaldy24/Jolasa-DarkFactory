@@ -67,6 +67,12 @@ DENY_SEAT = {
     "lead-architect": [(r"\bdocker\b", "use bin/preflight or gate.sh"),
                        (r"\bverification\b", "outside the architect's view")],
     "gate-verifier": [(r"\bdocker\b", "gate.sh runs containers"),
+                      # V1.3.4 T13: V1.3.3 rooms show the verifier reading df_req.py, gate_core.py and
+                      # proxy.py; it runs gate.sh only through the allowlisted `verification/gate.sh run`.
+                      (r"verification/+(\./)*(lib\b|gate\.sh)|\b(gate_core|df_req|faultproxy|execd)\b"
+                       r"|verification/+(?!stage-\d+/)[^\s'\";|&]*[*?\[]"            # globs outside stage-N/
+                       r"|^(?!\s*ls\b).*(?<![\w/.-])verification/?(?=$|[\s'\";|&)])",  # the bare dir (grep -r, cd)
+                       "black-box isolation: the gate's own code is unreadable by gate-verifier"),
                       (r"(>|\btee\b)\s*\S*stage-\d", "never write service code"),
                       (r"(?<![A-Za-z0-9_-])(?<!plan/)(?<!verification/)(?<!review/)stage-\d+\b", "black-box isolation: stage-*/ is unreadable by gate-verifier")],
     "craft-reviewer": [(r"\bdocker\b", "gate.sh runs containers; read review/stage-*/ui-audit.json and stage-*/ source"),

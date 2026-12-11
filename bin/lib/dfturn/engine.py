@@ -1,4 +1,5 @@
 import ast
+import builtins
 import hashlib
 import json
 import os
@@ -1088,6 +1089,17 @@ SHELL_BUDGET_RULE = (
     "Shell rule: NEVER place pipes/chains (|, &&, ;, ||) outside quotes — always use "
     "`bin/run <id> -- <cmd>` or `bin/run <id> -c '<pipeline>'`. Keep reasoning concise and write modular files one tool call at a time."
 )
+# V1.3.4 T13: the exact runner fixtures (verification/lib/df_req.py) and image, so tests are not
+# written against guessed signatures. df-runner:v1 ships pytest 9.0.2, requests 2.32.3, playwright 1.50.0.
+FIXTURE_CONTRACT = (
+    "Runner fixtures (the only ones; there is no conftest.py):\n"
+    "  base_url -> str such as 'http://sut:8080' (no trailing slash)\n"
+    "  http -> requests.Session with a 10 s timeout on every call: http.get(base_url + '/x'), http.post(base_url + '/x', json={...})\n"
+    "  page -> Playwright sync Page (1280x720, fresh context per test); the test FAILS on any console error, page error "
+    "or request to another host\n"
+    "  run_cli(args: list[str], stdin: str | None = None, timeout: int = 20) -> (exit_code: int, stdout: str, stderr: str)\n"
+    "Runner image: pytest 9.0.2, requests 2.32.3, playwright 1.50.0 (no httpx); import every module you use."
+)
 # V1.3.4 T3: the organizers scan the repo and the room log for credential shapes.
 CREDENTIAL_RULE = (
     "Credential rule: never write a credential-shaped literal (a Bearer value, an sk- key, a cloud or git token, "
@@ -1258,7 +1270,7 @@ def _build_task_block(repo: str, case: str, stage: int, st: dict | None, wo: str
         task = (
             f"Test dir: verification/stage-{stage}/ (files test_*.py, each test needs @pytest.mark.req('REQ-xx'); prefer 1 REQ per test fn so future CHANGED REQs supersede cleanly)\n"
             f"{prior_line}"
-            f"Fixtures: base_url, http, page, run_cli\n"
+            f"{FIXTURE_CONTRACT}\n"
             f"{SHELL_BUDGET_RULE}\n"
             "No-host-server rule: NEVER start mock servers or run pytest on the WSL host in WRITE_TESTS — author tests from plan/stage-"
             f"{stage}/{{ledger.md,dispatch.md}} and commit via `bin/run commit -- bin/turn commit`; gate.sh executes them in Docker during VERIFY.\n"
@@ -1268,7 +1280,9 @@ def _build_task_block(repo: str, case: str, stage: int, st: dict | None, wo: str
             "(e.g., assert all(t['done'] is True for t in tasks) and {id1, id2}.issubset(ids) and id3 not in ids).\n"
             "UI selector & Playwright rule: target `[data-testid=\"...\"]` pinned in ledger.md (`REQ-<xx>` and `ASSUMPTION-UI-<xx>`) at container level "
             "(do not assume label and number share a single leaf <span>); on UI assertion failure include visible `[data-testid]` values + `page.locator('body').inner_text()[:400]`. "
-            "page.wait_for_load_state(...) returns None (never wrap in assert); pass `arg=` keyword + JS arrow `(a) => ...` to wait_for_function (CSP blocks eval strings).\n"
+            "page.wait_for_load_state(...) returns None (never wrap in assert). Wait with page.wait_for_selector(...) or by "
+            "polling a locator's text_content(); never page.wait_for_function (the mandated CSP has no 'unsafe-eval', so it "
+            "always throws; bin/turn commit refuses it).\n"
             "Quality coverage note: include boundary/malformed inputs (whitespace-only strings, invalid IDs/params), "
             "XSS escaping checks when HTML renders user strings, concurrent writes if specified, and Playwright UI flows when UI routes exist.\n"
             f"{CREDENTIAL_RULE}\n"
@@ -1835,6 +1849,56 @@ def _is_len_subscript(expr: ast.AST) -> bool:
     )
 
 
+_BUILTIN_NAMES = frozenset(dir(builtins)) | {"__file__", "__name__", "__doc__", "__spec__", "__loader__",
+                                              "__package__", "__builtins__", "__path__"}
+
+
+def _undefined_names(tree: ast.AST) -> list[tuple[str, int]]:
+    """V1.3.4 T13: names a test module loads but never binds anywhere (import, def, class, argument,
+    assignment, except/with/for/match target, global) and that are not builtins: a NameError when
+    the test runs. Scope-insensitive on purpose (no false positives from scoping rules); a star
+    import disables the check; annotations are skipped (they may be postponed)."""
+    bound: set[str] = set()
+    skip: set[int] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.Import, ast.ImportFrom)):
+            for a in node.names:
+                if a.name == "*":
+                    return []
+                bound.add((a.asname or a.name).split(".")[0])
+        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            bound.add(node.name)
+            for ann in ([node.returns] if not isinstance(node, ast.ClassDef) else []):
+                if ann is not None:
+                    skip.update(id(n) for n in ast.walk(ann))
+        elif isinstance(node, ast.arg):
+            bound.add(node.arg)
+            if node.annotation is not None:
+                skip.update(id(n) for n in ast.walk(node.annotation))
+        elif isinstance(node, ast.AnnAssign):
+            skip.update(id(n) for n in ast.walk(node.annotation))
+        elif isinstance(node, ast.Name) and isinstance(node.ctx, (ast.Store, ast.Del)):
+            bound.add(node.id)
+        elif isinstance(node, ast.ExceptHandler) and node.name:
+            bound.add(node.name)
+        elif isinstance(node, (ast.Global, ast.Nonlocal)):
+            bound.update(node.names)
+        elif type(node).__name__ in ("MatchAs", "MatchStar") and getattr(node, "name", None):
+            bound.add(node.name)
+        elif type(node).__name__ == "MatchMapping" and getattr(node, "rest", None):
+            bound.add(node.rest)
+    loads = sorted(((node.lineno, node.col_offset, node.id) for node in ast.walk(tree)
+                    if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load) and id(node) not in skip
+                    and node.id not in bound and node.id not in _BUILTIN_NAMES))
+    out: list[tuple[str, int]] = []
+    seen: set[str] = set()
+    for lineno, _col, name in loads:
+        if name not in seen:
+            seen.add(name)
+            out.append((name, lineno))
+    return out
+
+
 def _check_verifier_test_ast(
     wt_py: dict[str, str],
     interface: str = "",
@@ -1849,7 +1913,15 @@ def _check_verifier_test_ast(
         except SyntaxError as exc:
             errs.append(f"{rel}:{exc.lineno or 0}: syntax error: {exc.msg}")
             continue
+        for name, lineno in _undefined_names(tree):
+            errs.append(f"{rel}:{lineno}: name '{name}' is never defined or imported (NameError when the test runs)")
         for node in ast.walk(tree):
+            if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+                    and node.func.attr == "wait_for_function"):
+                errs.append(
+                    f"{rel}:{node.lineno}: page.wait_for_function always throws under the mandated CSP (no 'unsafe-eval'); "
+                    "use page.wait_for_selector(...) or poll a locator's text_content()"
+                )
             if isinstance(node, ast.Assert) and isinstance(node.test, ast.Call):
                 func = node.test.func
                 if isinstance(func, ast.Attribute) and func.attr in PLAYWRIGHT_VOID_METHODS:
@@ -2188,6 +2260,12 @@ def cmd_commit(argv: list[str]) -> tuple[str, int]:
                 s_errs = guards.strengthen_only(head_py, wt_py, retest=set())
                 if s_errs:
                     raise RefusedError("strengthen-only failed during VERIFY: " + "; ".join(s_errs))
+                # V1.3.4 T13: a NameError or wait_for_function in a strengthened test is a test bug,
+                # not a builder defect; refuse it here instead of routing a REPAIR.
+                bug_errs = [e for e in _check_verifier_test_ast(wt_py, interface=str(st.get("interface") or ""))
+                            if "is never defined or imported" in e or "wait_for_function" in e]
+                if bug_errs:
+                    raise RefusedError("test bug during VERIFY (fix the test, rerun gate.sh): " + "; ".join(bug_errs))
                 if hash_file_map(wt_files) != rc.get("tests_sha256"):
                     raise RefusedError("working-tree tests hash differs from gate receipt — rerun gate.sh")
             else:
