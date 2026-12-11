@@ -22,6 +22,8 @@ Bukti: `tools/lint12.py` PASS ×4, `tools/mandate_vocab.py` 0 temuan, dan `harne
 
 Setelah pengumuman resmi Starfield Labs (10 Des 2026) menghapus kategori small-model `<= 32B`, [ADR-009](ADR-009-MULTI-MODEL-PROFILES.md) memisahkan konfigurasi model ke profil multi-model (`c17a-ow` aktif default; `c17b-hybrid`, `c15-apex` tersedia). Hanya baris 2-3 (`Model:` / `Effort:`) keempat mandat yang diperbarui lewat `tools/profile_switch.py c17a-ow` — isi aturan mandat, `STAGE2-INFRASTRUCTURE-CONTRACT.md`, dan seluruh `ref/**` tidak berubah (`24/24` SHA-256 tetap utuh).
 
+Pada Batch 2 (`A6`), `mandates/craft-reviewer.md` diperbarui menjadi Release Reviewer (menjalankan `bin/run rel -- bin/release-check <N>`, memblokir `CRAFT_APPROVED` saat `OVERSHOOT` / gagal suite resmi, dan inspeksi VLM mendalam pada `ui-preview*` JPEG); 23 file lainnya tetap identik (`24/24` SHA-256 utuh).
+
 Cek: `sha256sum -c` dengan baris-baris di blok bawah (jalankan dari root paket).
 
 ```
@@ -48,5 +50,5 @@ e46a9c5342f9ba7438a75d20c11d40cfb3f1aaced95246a71fe2eaeec4295576  ref/tests/test
 d9d6a4f8d79b49b7982bbb565ef9c874a613eb3f3880343fe2e08a605b290601  ref/tests/test_run_inbox.py
 23a69daaf5051243f28a00424905cc4b97470d1a161d209542662d7f368d9690  ref/tests/test_v121_regressions.py
 2b828ad91b232c598efc9c0af7997540f73dd9cc5337f3a06fa9e4523948ce6a  ref/tests/test_v122_regressions.py
-def749d5cc39f72e167443d566b5aee3b735aa71fcdf2b5acf9e7c42e8fed04e  mandates/craft-reviewer.md
+534803fcf6c225352f49f69b8794b04501f9728916e7595350c0314ebfe8d85e  mandates/craft-reviewer.md
 ```

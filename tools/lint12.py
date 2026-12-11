@@ -38,7 +38,8 @@ ROLE = {
  "craft-reviewer": {"write only craft-review": r"WRITE ONLY review/stage-N/craft-review\.md", "never verification": r"Never read verification/",
    "no docker": r"run docker", "screenshots": r"ui-preview\*", "ui-audit": r"ui-audit\.json",
    "verdict line": r"`VERDICT: APPROVED` or `VERDICT: POLISH`", "1-5 changes": r"1 to 5 numbered", "max 1 polish": r"at most 1 polish cycle per stage",
-   "NO_PROGRESS breaker": r"--action CRAFT_APPROVED --reason NO_PROGRESS", "four axes": r"on four axes"},
+   "NO_PROGRESS breaker": r"--action CRAFT_APPROVED --reason NO_PROGRESS", "four axes": r"on four axes",
+   "release check": r"bin/run rel -- bin/release-check"},
 }
 # V1.3.4 ADR-009: per-seat `Harness:` / `Model:` / `Effort:` lines follow the target repo's active
 # profile when present, or fall back to strict structural validation for standalone mandate dirs.

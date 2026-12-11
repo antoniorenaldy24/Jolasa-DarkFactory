@@ -44,3 +44,9 @@ Key invariants enforced by `tools/profile_lib.py`, `tools/lint12.py`, `host/inst
 - **F5 & F6 (`engine.py`):** `BUILD`/`REPAIR` filters `target_ids` out of `keep_ids`; Clarify excludes `REMOVED` IDs from `changed_reqs`; DISPATCH summary reports `(+N more WOs)` when `len(wos) > 4`.
 - **A6-sec (`bin/run`):** Non-allowlisted seat commands referencing configured `kickoff_roots` are denied (`bin/turn begin` stays allowlisted for `SPEC_FILE`).
 - **ADR read-deny:** Every seat JSON denies `ADR-009-MULTI-MODEL-PROFILES.md` alongside `ADR-008-PARADIGM-S.md`.
+
+
+## 5. Batch 2 Championship Multipliers (A9 & A6)
+
+- **A9 (`bin/lib/dfturn/handoff.py`, `engine.py`, `adapter.py`):** Deterministic commit-tree `== HANDOFF ==` reconstruction for live and REPLAY messages (credential-redacted, `@`-neutralized, header-escaped, 24,000-char cap) paired with verbatim `slot["message"]` delivery in `ToolCallRecorder` so `bin/run` stdout truncation never strips WO-scoped handoffs in BAND chat logs.
+- **A6 (`bin/release-check`, `bin/run`, `hookcheck.py`, `engine.py`, `mandates/craft-reviewer.md`):** Evolves Seat #4 into a Release Reviewer running the official isolated harness (`bin/run rel -- bin/release-check <N>`) with immediate Stage `N+1` probe deletion, zero raw stdout leakage, SIGINT/SIGTERM Docker delta cleanup, graceful `UNAVAILABLE` fallback, and hook-enforced byte-identical `review/stage-N/release-check.json` receipts (separate from `craft-review.md`'s 1-5 polish-item cap). `FREEZE.md` hash for `mandates/craft-reviewer.md` updated (`24/24` valid).

@@ -7,6 +7,7 @@ See [FACTORY.md](FACTORY.md) for the full architecture blueprint, seat ownership
 ## V1.3.4 (ADR-008)
 
 - **Eligibility firewall (L0):** every mandate opens with `Harness:` / `Model:` / `Effort:` lines and names no endpoint-shaped token, so the organizers' `harness check` reports no gate 1 or gate 4 problem; one FREEZE reopen (24 hashes).
+- **Multi-model profiles, complete handoffs & Release Reviewer (ADR-009 / A9 / A6):** switchable seat profiles under `host/opencode/profiles/` (`c17a-ow` active default, `c17b-hybrid`, `c15-apex`); deterministic commit-tree `== HANDOFF ==` sections delivered verbatim to BAND (`handoff.py` + `ToolCallRecorder`); craft-only `bin/release-check` running the official isolated harness with overshoot hygiene and separate byte-identical `release-check.json` receipts.
 - **Spec to ledger at scale (L1):** a dispatch may be the single line `SPEC_FILE: <path>` (bin/turn copies the file from `kickoff_roots` byte for byte to `plan/stage-<n>/dispatch.md`; check it first with `tools/spec_file_check.py <path>`); long specs get a read plan instead of a truncated inline copy; REQ ids keep their lineage across stages (`NEW`/`CHANGED`/`REMOVED`/`BASELINE`, omitted prior REQs carried forward by bin/turn); receipts and ESCALATE tasks carry a failing-tests map per REQ; previews are viewport JPEGs. Details in ADR-008 §4.
 
 ## Key Capabilities (V1.3.3)
@@ -22,7 +23,7 @@ See [FACTORY.md](FACTORY.md) for the full architecture blueprint, seat ownership
 | :--- | :--- |
 | `FACTORY.md` | Authoritative Topology D 4-seat architecture, invariants, and gate specification |
 | `mandates/` | Frozen seat mandates (`lead-architect.md`, `core-builder.md`, `gate-verifier.md`, `craft-reviewer.md`; V1.3.4 text under ADR-008/ADR-009) |
-| `bin/` | Host control plane (`run`, `turn`, `preturn-hook`, `outbox-hook`, `preflight`, `vendor-fetch`, `lib/dfturn/`, `lib/dfref/`, `lib/airgap.sh`) |
+| `bin/` | Host control plane (`run`, `turn`, `preturn-hook`, `outbox-hook`, `preflight`, `vendor-fetch`, `release-check`, `lib/dfturn/`, `lib/dfref/`, `lib/airgap.sh`) |
 | `verification/` | Gate harness (`gate.sh`, `lib/gate_core.py`, `lib/df_req.py`, `lib/faultproxy/`, `lib/execd/`, `lib/runner/`) |
 | `.githooks/` | Mandatory `pre-commit` and `commit-msg` hooks enforcing seat ownership, frozen stages, and protocol headers |
 | `tools/` | `lint12.py` (mandate invariants), `mandate_vocab.py` (offline gate-4 vocabulary scan), `profile_lib.py` / `profile_switch.py` (ADR-009 multi-model profiles), `gen_manifest.py` (host manifest from git), `export_evidence.py` (audit scorecard generator) |
