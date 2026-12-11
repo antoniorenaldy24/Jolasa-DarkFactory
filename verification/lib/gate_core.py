@@ -415,7 +415,7 @@ try:
                 const fields = Array.from(document.querySelectorAll('input:not([type="hidden"]):not([type="submit"]):not([type="button"]), textarea, select'));
                 let unlabeled = 0;
                 for (const el of fields) {
-                    const hasAria = !!(el.getAttribute('aria-label') || el.getAttribute('aria-labelledby') || el.getAttribute('placeholder'));
+                    const hasAria = !!(el.getAttribute('aria-label') || el.getAttribute('aria-labelledby'));
                     const hasFor = el.id ? !!document.querySelector(`label[for="${CSS.escape(el.id)}"]`) : false;
                     const inLabel = !!el.closest('label');
                     if (!hasAria && !hasFor && !inLabel) unlabeled += 1;
@@ -437,11 +437,22 @@ try:
             audit["interactive_controls"] = int(info["total_controls"])
             audit["unlabeled_inputs"] = int(info["unlabeled_inputs"])
             audit["text_length"] = int(info["text_length"])
-            page.screenshot(path="/df-out/ui-preview.png", full_page=True)
+            # V1.3.4 T12: viewport-bounded JPEG previews (V1.3.3's full-page PNG reached 1,996,764 B on a
+            # test-polluted page, 100 KB under the 2 MiB pre-commit cap); each must stay <= 1 MiB.
+            import os
+            def _shot(path):
+                for q in (70, 45, 25):
+                    page.screenshot(path=path, type="jpeg", quality=q, full_page=False)
+                    if os.path.getsize(path) <= 1048576:
+                        return os.path.getsize(path)
+                os.unlink(path)
+                return None
+            audit["previews"] = {"ui-preview.jpg": _shot("/df-out/ui-preview.jpg")}
             page.set_viewport_size({"width": 375, "height": 812})
             page.wait_for_timeout(150)
             ov = page.evaluate("() => Math.max(0, document.documentElement.scrollWidth - document.documentElement.clientWidth)")
             audit["mobile_overflow_px"] = int(ov or 0)
+            audit["previews"]["ui-preview-mobile.jpg"] = _shot("/df-out/ui-preview-mobile.jpg")
         browser.close()
 except Exception as exc:
     audit["probe_error"] = str(exc)[:200]
@@ -451,7 +462,11 @@ with open("/df-out/ui-audit.json", "w", encoding="utf-8") as f:
 '''
 
 
-def _capture_ui_audit(run_id: str, net_name: str, out_dir: str) -> tuple[dict | None, bytes | None]:
+UI_PREVIEWS = ("ui-preview.jpg", "ui-preview-mobile.jpg")       # 1280x800 and 375x812 viewports
+UI_PREVIEW_MAX_BYTES = 1024 * 1024
+
+
+def _capture_ui_audit(run_id: str, net_name: str, out_dir: str) -> tuple[dict | None, dict[str, bytes]]:
     try:
         subprocess.run(
             [
@@ -468,12 +483,18 @@ def _capture_ui_audit(run_id: str, net_name: str, out_dir: str) -> tuple[dict | 
             timeout=25,
         )
     except Exception:
-        return None, None
+        return None, {}
     audit_path = os.path.join(out_dir, "ui-audit.json")
-    png_path = os.path.join(out_dir, "ui-preview.png")
     audit = read_json(audit_path) if os.path.isfile(audit_path) else None
-    png = open(png_path, "rb").read() if os.path.isfile(png_path) else None
-    return audit, png
+    previews: dict[str, bytes] = {}
+    for name in UI_PREVIEWS:
+        path = os.path.join(out_dir, name)
+        if os.path.isfile(path) and 0 < os.path.getsize(path) <= UI_PREVIEW_MAX_BYTES:
+            with open(path, "rb") as f:
+                data = f.read()
+            if data[:3] == b"\xff\xd8\xff":                  # JPEG, nothing else is committed
+                previews[name] = data
+    return audit, previews
 
 
 def _extract_image_rootfs(cand_image: str, dst_dir: str) -> None:
@@ -795,9 +816,9 @@ def _run_suite_pair(
         stats = read_json(os.path.join(stats_dir, "proxy.json"), {"requests_seen": 0, "mutant_applied": 0, "by_test": {}}) or {}
         total, failed, failing_ids, first_class = _parse_junit(os.path.join(out_dir, "junit.xml"))
         ui_audit = None
-        ui_preview_bytes = None
+        ui_previews: dict[str, bytes] = {}
         if pair_tag == "pb" and iface == "http" and rc == 0 and failed == 0 and org_ok:
-            ui_audit, ui_preview_bytes = _capture_ui_audit(run_id, net_name, out_dir)
+            ui_audit, ui_previews = _capture_ui_audit(run_id, net_name, out_dir)
         return {
             "rc": rc,
             "output": output,
@@ -810,7 +831,7 @@ def _run_suite_pair(
             "organizer_checks_ok": org_ok,
             "organizer_output": org_out,
             "ui_audit": ui_audit,
-            "ui_preview_bytes": ui_preview_bytes,
+            "ui_previews": ui_previews,
         }
     finally:
         for cname in (proxy_name, cand_name):
@@ -840,7 +861,7 @@ def _write_outputs(
     details: str,
     *,
     ui_audit: dict | None = None,
-    ui_preview_bytes: bytes | None = None,
+    ui_previews: dict[str, bytes] | None = None,
 ) -> tuple[str, str]:
     n = receipt["stage"]
     wo = receipt["work_order"]
@@ -872,12 +893,15 @@ def _write_outputs(
         if receipt.get("verdict") == "ACCEPT":
             with open(os.path.join(repo, f"review/stage-{n}/ui-audit.json"), "wb") as f:
                 f.write(audit_bytes)
-    if ui_preview_bytes:
-        with open(os.path.join(master_dir, f"{n}-{wo}-a{k}-ui-preview.png"), "wb") as f:
-            f.write(ui_preview_bytes)
+    for name, data in sorted((ui_previews or {}).items()):
+        if name not in UI_PREVIEWS or not data or len(data) > UI_PREVIEW_MAX_BYTES:
+            continue
+        with open(os.path.join(master_dir, f"{n}-{wo}-a{k}-{name}"), "wb") as f:
+            f.write(data)
         if receipt.get("verdict") == "ACCEPT":
-            with open(os.path.join(repo, f"review/stage-{n}/ui-preview.png"), "wb") as f:
-                f.write(ui_preview_bytes)
+            os.makedirs(os.path.join(repo, f"review/stage-{n}"), exist_ok=True)
+            with open(os.path.join(repo, f"review/stage-{n}/{name}"), "wb") as f:
+                f.write(data)
 
     fm = render_verdict_frontmatter(receipt, copy_rel)
     verdict_full = os.path.join(repo, "review", "VERDICT.md")
@@ -1185,7 +1209,7 @@ def _execute_gate_once(run_id: str) -> tuple[dict, str, dict | None, bytes | Non
         else:
             wo_reqs_seen = int((pb["stats"] or {}).get("requests_seen", 0))
         ui_audit = pb.get("ui_audit")
-        ui_preview_bytes = pb.get("ui_preview_bytes")
+        ui_previews = pb.get("ui_previews") or {}
         if isinstance(ui_audit, dict):
             metrics["ui_audit"] = {
                 "status": ui_audit.get("status"),
@@ -1256,7 +1280,7 @@ def _execute_gate_once(run_id: str) -> tuple[dict, str, dict | None, bytes | Non
         exit_codes["mutation_smoke"] = 0 if verdict == "ACCEPT" else 1
         logs.append(f"[mutation_smoke {verdict}] mutants={mutant_status} flag={mut_flag}")
 
-        return make_receipt(verdict, route_val, reason_val, tree_sha, tests_sha), "\n".join(logs), ui_audit, ui_preview_bytes
+        return make_receipt(verdict, route_val, reason_val, tree_sha, tests_sha), "\n".join(logs), ui_audit, ui_previews
     finally:
         _sweep_run(run_id)
         shutil.rmtree(tmp_root, ignore_errors=True)
@@ -1275,12 +1299,12 @@ def main(argv: list[str]) -> int:
     receipt = None
     details = ""
     ui_audit = None
-    ui_preview_bytes = None
+    ui_previews = None
     for attempt in range(2):
         sub_run = f"{run_id}-t{attempt + 1}"
         _sweep_run(sub_run)
         try:
-            receipt, details, ui_audit, ui_preview_bytes = _execute_gate_once(sub_run)
+            receipt, details, ui_audit, ui_previews = _execute_gate_once(sub_run)
             break
         except InfraError as exc:
             last_err = str(exc)
@@ -1312,7 +1336,7 @@ def main(argv: list[str]) -> int:
             }
             details = f"[INFRA after retry] {last_err}"
 
-    master_path, log_path = _write_outputs(repo, receipt, details, ui_audit=ui_audit, ui_preview_bytes=ui_preview_bytes)
+    master_path, log_path = _write_outputs(repo, receipt, details, ui_audit=ui_audit, ui_previews=ui_previews)
     print(f"VERDICT: {receipt['verdict']}")
     print(f"ROUTE: {receipt['route']}")
     print(f"REASON: {receipt['reason']}")

@@ -408,6 +408,20 @@ def _find_last_verify_builder_commit(events: list[dict], st: dict, stage: int, w
     return None
 
 
+# V1.3.4 T12: the gate writes viewport JPEGs; ui-preview.png is the V1.3.3 full-page capture.
+UI_PREVIEW_FILES = ("ui-preview.jpg", "ui-preview-mobile.jpg", "ui-preview.png")
+
+
+def _stage_previews(repo: str, n: int) -> list[str]:
+    """Screenshot files of stage n that are committed or waiting in the working tree."""
+    out = []
+    for name in UI_PREVIEW_FILES:
+        rel = f"review/stage-{n}/{name}"
+        if _head_file_exists(repo, rel) or os.path.isfile(os.path.join(repo, rel)):
+            out.append(rel)
+    return out
+
+
 def _latest_lineage_receipt(repo: str, n: int, wo: str) -> dict | None:
     """V1.3.4 T11: the newest committed gate receipt of `wo`'s lineage (the WO and its .r children)."""
     base = base_wo_id(wo)
@@ -801,12 +815,8 @@ def _close_stage_done(
     report_rel = f"plan/stage-{n}/report.md"
     receipts = _stage_receipts_from_head(repo, n)
     craft_md = _read_head_file(repo, f"review/stage-{n}/craft-review.md")
-    ui_preview_rel = (
-        f"review/stage-{n}/ui-preview.png"
-        if _head_file_exists(repo, f"review/stage-{n}/ui-preview.png")
-        or os.path.isfile(os.path.join(repo, f"review/stage-{n}/ui-preview.png"))
-        else None
-    )
+    previews = _stage_previews(repo, n)
+    ui_preview_rel = ", ".join(previews) if previews else None
     _write_repo_file(repo, state_rel, json.dumps(st_new, indent=2) + "\n")
     _write_repo_file(
         repo,
@@ -1351,12 +1361,15 @@ def _build_task_block(repo: str, case: str, stage: int, st: dict | None, wo: str
             p for p in _read_head_tree_files(repo, f"stage-{stage}/").keys()
             if "/vendor/" not in f"/{p}"
         )
+        previews = _stage_previews(repo, stage)
+        preview_line = (f"UI previews (open them with the read tool to see the page): {', '.join(previews)}"
+                        if previews else "UI previews: none (CLI or non-HTML)")
         task = (
             f"Audit stage-{stage}/ (functional gate PASSED; last accepted {st.get('last_accepted_sha', '')[:12]})\n"
             f"{SHELL_BUDGET_RULE}\n"
             f"Ledger: plan/stage-{stage}/ledger.md\n"
             f"Stage source files ({len(stage_files)}): {', '.join(stage_files[:20])}\n"
-            f"UI preview screenshot: review/stage-{stage}/ui-preview.png\n"
+            f"{preview_line}\n"
             f"UI audit JSON (review/stage-{stage}/ui-audit.json):\n{(audit_raw or 'none (CLI or non-HTML)')[:1200]}\n"
             f"Write review/stage-{stage}/craft-review.md (VERDICT: APPROVED or POLISH + 1-5 concrete file:line items).\n"
             "Verify 375px mobile overflow=0, data-testid fidelity to ledger.md, SQLite WAL/BEGIN IMMEDIATE concurrency/SIGKILL durability, and <300 LOC modular hygiene. "
@@ -2226,7 +2239,7 @@ def cmd_commit(argv: list[str]) -> tuple[str, int]:
 
             paths = ["review/VERDICT.md", archive_rel, receipt_copy_rel, rev_rel]
             if rc["verdict"] == "ACCEPT":
-                for aux_rel in (f"review/stage-{n}/ui-audit.json", f"review/stage-{n}/ui-preview.png"):
+                for aux_rel in (f"review/stage-{n}/ui-audit.json", *(f"review/stage-{n}/{p}" for p in UI_PREVIEW_FILES)):
                     if os.path.isfile(os.path.join(repo, aux_rel)):
                         paths.append(aux_rel)
             if tests_changed:

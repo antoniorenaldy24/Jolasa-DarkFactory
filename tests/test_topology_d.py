@@ -499,18 +499,21 @@ HTTPServer(("0.0.0.0", 8080), H).serve_forever()
     assert ui["console_errors"] == 0 and ui["external_requests"] == 0
     assert ui["has_csp"] is True and ui["has_nosniff"] is True
 
-    png_path = os.path.join(repo, "review/stage-1/ui-preview.png")
-    assert os.path.isfile(png_path)
-    assert open(png_path, "rb").read(8) == b"\x89PNG\r\n\x1a\n"
+    # V1.3.4 T12: viewport-bounded JPEG previews (desktop + mobile) replace the full-page PNG
+    for name in ("ui-preview.jpg", "ui-preview-mobile.jpg"):
+        jpg_path = os.path.join(repo, "review/stage-1", name)
+        assert os.path.isfile(jpg_path), name
+        assert open(jpg_path, "rb").read(3) == b"\xff\xd8\xff" and os.path.getsize(jpg_path) <= 1024 * 1024
+    assert not os.path.exists(os.path.join(repo, "review/stage-1/ui-preview.png"))
 
-    # Committing VERIFY also stages and commits ui-audit.json + ui-preview.png cleanly through pre-commit hook!
+    # Committing VERIFY also stages and commits ui-audit.json + the previews cleanly through pre-commit hook!
     rc, out = _commit(repo, state, cfg, "gate-verifier")
     assert rc == 0, out
     msg_acc = _extract_msg(out)
     assert "UI audit: controls=" in msg_acc
     ls_rev = gitops.git(repo, "ls-tree", "-r", "--name-only", "HEAD", "review/stage-1/").stdout
     assert "review/stage-1/ui-audit.json" in ls_rev
-    assert "review/stage-1/ui-preview.png" in ls_rev
+    assert "review/stage-1/ui-preview.jpg" in ls_rev and "review/stage-1/ui-preview-mobile.jpg" in ls_rev
 
 
 def test_df_req_playwright_sync_fetch_with_time_sleep_and_external_block(tmp_path):
