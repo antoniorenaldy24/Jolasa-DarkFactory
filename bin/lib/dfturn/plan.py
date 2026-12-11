@@ -381,6 +381,14 @@ def base_wo_id(wo_id: str) -> str:
     return re.sub(r"\.r\d+[a-c]$", "", wo_id)
 
 
+def _verdict_safe_metrics(metrics):
+    """Strip verifier test-path identifiers from review/VERDICT.md frontmatter (core-builder reads
+    VERDICT.md on REPAIR; full failing_ids and failing_tests_by_req stay in receipts/*.json)."""
+    if not isinstance(metrics, dict):
+        return metrics
+    return {k: v for k, v in metrics.items() if k not in ("failing_ids", "failing_tests_by_req")}
+
+
 def render_verdict_frontmatter(receipt: dict, receipt_copy_rel: str) -> str:
     def yaml_val(v) -> str:
         if v is None:
@@ -404,7 +412,7 @@ def render_verdict_frontmatter(receipt: dict, receipt_copy_rel: str) -> str:
         f"reason: {yaml_val(receipt.get('reason'))}",
         f"tests_sha256: {yaml_val(receipt.get('tests_sha256'))}",
         f"exit_codes: {yaml_val(receipt.get('exit_codes', {}))}",
-        f"metrics: {yaml_val(receipt.get('metrics', {}))}",
+        f"metrics: {yaml_val(_verdict_safe_metrics(receipt.get('metrics', {})))}",
         f"receipt: {receipt_copy_rel}",
         "---",
     ]

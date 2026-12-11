@@ -199,7 +199,7 @@ def test_bin_run_gives_children_a_tmpdir(tmp_path):
     repo, state, cfg = _setup_repo(tmp_path)
     r = _bin_run(repo, state, cfg, "core-builder", "t1", 'printf "TMP=%s\\n" "$TMPDIR"')
     assert r.returncode == 0, r.stdout + r.stderr
-    assert "TMP=/tmp" in r.stdout.splitlines()
+    assert "TMP=/tmp/df-core-builder" in r.stdout.splitlines()
 
     own = tmp_path / "own-tmp"
     own.mkdir()

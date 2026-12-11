@@ -59,10 +59,20 @@ DENY_ALL = [(r"--no-verify", "hooks are mandatory"), (GIT_WRITE_TEXT, "git write
             (r"\b(curl|wget|nc|ncat|telnet)\b(?![^|;&\n]*\b(localhost|127\.0\.0\.1)\b)", "no network except localhost"),
             (re.escape(STATE), "$DF_STATE is bin/turn's; use bin/* tools"),
             (r"\bbin/turn\s+(emergency|sweep)\b", "hook-only subcommand"),
+            (r"/tmp/df-[^\s'\";|&]*[*?\[]", "cross-seat temp wildcard forbidden"),
             (r"\b(pkill|killall)\b", "pkill/killall forbidden on shared host (bin/run manages timeouts and process groups)"),
             (r"\bkill\s+(?:-[A-Za-z0-9]+\s+)*-1\b", "broadcast kill forbidden")]
+SEATS = ("lead-architect", "core-builder", "gate-verifier", "craft-reviewer")
 DENY_SEAT = {
     "core-builder": [(r"\bverification\b", "outside the builder's view"),
+                     # V1.3.4 P0 F3: block gate receipts and review state.json under review/ without
+                     # blocking an app's own stage-*/receipts.py or /receipts route.
+                     (r"\breview\b[\s\S]*?(?:\breceipts\b|\bstate\.json\b)", "outside the builder's view"),
+                     (r"(?:\breceipts\b|\bstate\.json\b)[\s\S]*?\breview\b", "outside the builder's view"),
+                     (r"\bcd\s+\S*review\b", "outside the builder's view"),
+                     (r"review/+(?!stage-\d+/(?:WO-|TESTS|craft-review|ui-audit|ui-preview)|VERDICT\.md)[^\s'\";|&]*[*?\[]",
+                      "outside the builder's view"),
+                     (r"^(?!\s*ls\b).*(?<![\w/.-])review/?(?=$|[\s'\";|&)])", "outside the builder's view"),
                      (r"\bdocker\s+(run|create)\b(?![^|;&\n]*--network[ =]none)", "docker run needs --network none")],
     "lead-architect": [(r"\bdocker\b", "use bin/preflight or gate.sh"),
                        (r"\bverification\b", "outside the architect's view")],
@@ -152,11 +162,45 @@ def git_sub(words):
     return (i, words[i] if i < len(words) else "", opts, wrapped)
 
 
+def _kickoff_roots():
+    """Directories holding kickoff specs (V1.3.4 P0 A6-sec): seats must never read them directly."""
+    env_v = os.environ.get("DF_KICKOFF_ROOTS")
+    if env_v is not None:
+        raw = [r.strip() for r in env_v.split(os.pathsep) if r.strip()]
+    else:
+        cfg_path = os.environ.get("DF_CONFIG", "/opt/darkfactory/config.json")
+        roots = (read_json(cfg_path, {}) or {}).get("kickoff_roots") or []
+        raw = [r.strip() for r in roots if isinstance(r, str) and r.strip()]
+    repo_real = os.path.realpath(REPO)
+    out_roots = []
+    for r in raw:
+        if not os.path.isabs(r):
+            continue
+        for cand in (os.path.normpath(r), os.path.realpath(r)):
+            if not cand or cand == "/":
+                continue
+            if repo_real == cand or repo_real.startswith(cand + "/"):
+                continue
+            if cand not in out_roots:
+                out_roots.append(cand)
+    return out_roots
+
+
+def _other_seat_tmp_rules():
+    if SEAT not in SEATS:
+        return []
+    others = "|".join(re.escape(s) for s in SEATS if s != SEAT)
+    return [(rf"/tmp/df-(?:{others})(?=$|[\s/'\":;|&)])", "other seats' temp directories are off limits")]
+
+
 def check_deny(words, pipeline):
     text = pipeline if pipeline is not None else " ".join(words)
-    for rx, why in DENY_ALL + DENY_SEAT.get(SEAT, []):
+    for rx, why in DENY_ALL + DENY_SEAT.get(SEAT, []) + _other_seat_tmp_rules():
         if re.search(rx, text):
             return why
+    for root in _kickoff_roots():
+        if re.search(re.escape(root) + r"(?=$|[\s/'\":;|&)])", text):
+            return "kickoff specs are off limits (lead receives dispatches via bin/turn)"
     for seg in (segments(pipeline) if pipeline is not None else [words]):
         g = git_sub(seg)
         if not g:
@@ -184,7 +228,7 @@ def rewrite_git_for_builder(words):
     g = git_sub(words)
     if SEAT != "core-builder" or not g or g[1] not in GIT_READ_HISTORY or g[1] == "blame":
         return words                                 # blame takes exactly one file, no pathspec list
-    return words + ([] if "--" in words else ["--"]) + [":(exclude)verification", ":(exclude)review/stage-*/receipts"]
+    return words + ([] if "--" in words else ["--"]) + [":(exclude)verification", ":(exclude)review/stage-*/receipts", ":(exclude)review/stage-*/state.json"]
 
 
 def allow_entry(words, pipeline):
@@ -238,7 +282,14 @@ def _child_env():
     env = {k: v for k, v in os.environ.items() if k in ENV_KEEP or k.startswith(ENV_KEEP_PREFIXES)}
     env = secretscan.without_secret_names(env)
     env["PYTHONDONTWRITEBYTECODE"] = "1"
-    env["TMPDIR"] = os.environ.get("TMPDIR") or "/tmp"
+    td = os.environ.get("TMPDIR") or ""
+    if not td or os.path.normpath(td) == "/tmp":
+        if SEAT in SEATS:
+            td = f"/tmp/df-{SEAT}"
+            os.makedirs(td, mode=0o700, exist_ok=True)
+        else:
+            td = "/tmp"
+    env["TMPDIR"] = td
     return env
 
 

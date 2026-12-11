@@ -116,9 +116,12 @@ cmd_start() {
     local handle="${HANDLES[$seat]}"
     local oc_log="${LOG_DIR}/opencode-${seat}.log"
     local oc_pid="${RUN_DIR}/opencode-${seat}.pid"
+    local seat_tmp="/tmp/df-${seat}"
+    mkdir -p -m 0700 "$seat_tmp"
     (
       cd "$repo"
       unset BAND_API_KEY BAND_API_KEY_LEAD_ARCHITECT BAND_API_KEY_CORE_BUILDER BAND_API_KEY_GATE_VERIFIER BAND_API_KEY_CRAFT_REVIEWER
+      export TMPDIR="$seat_tmp"
       export DF_SEAT="$seat"
       export DF_HANDLE="$handle"
       export DF_REPO="$repo"
@@ -158,8 +161,11 @@ cmd_start() {
     local mod_val="${!mod_var:-${OPENCODE_MODEL_ID_LEAD_ARCHITECT:-$MODEL_ID}}"
     local ad_log="${LOG_DIR}/adapter-${seat}.log"
     local ad_pid="${RUN_DIR}/adapter-${seat}.pid"
+    local seat_tmp="/tmp/df-${seat}"
+    mkdir -p -m 0700 "$seat_tmp"
     (
       cd "$repo"
+      export TMPDIR="$seat_tmp"
       export DF_SEAT="$seat"
       export DF_HANDLE="$handle"
       export DF_REPO="$repo"
