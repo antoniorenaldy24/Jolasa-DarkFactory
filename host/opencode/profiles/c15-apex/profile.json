@@ -1,0 +1,31 @@
+{
+  "schema": "df.profile/1",
+  "name": "c15-apex",
+  "description": "Proprietary frontier fallback (Opus + Sonnet + Gemini Hydrogen/Neon; ~$40-$48 / 4 stages)",
+  "seats": {
+    "lead-architect": {
+      "provider": "openrouter",
+      "model": "anthropic/claude-opus-5.5",
+      "effort": "default",
+      "routing": "proprietary"
+    },
+    "core-builder": {
+      "provider": "openrouter",
+      "model": "anthropic/claude-sonnet-5.5",
+      "effort": "default",
+      "routing": "proprietary"
+    },
+    "gate-verifier": {
+      "provider": "openrouter",
+      "model": "google/gemini-4-hydrogen",
+      "effort": "default",
+      "routing": "proprietary"
+    },
+    "craft-reviewer": {
+      "provider": "openrouter",
+      "model": "google/gemini-4-neon",
+      "effort": "default",
+      "routing": "proprietary"
+    }
+  }
+}

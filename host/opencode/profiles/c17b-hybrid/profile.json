@@ -1,0 +1,39 @@
+{
+  "schema": "df.profile/1",
+  "name": "c17b-hybrid",
+  "description": "Hybrid control plane (Opus lead + Gemini Hydrogen craft) with open-weight muscle ($3.39-$6.16 / 4 stages)",
+  "seats": {
+    "lead-architect": {
+      "provider": "openrouter",
+      "model": "anthropic/claude-opus-5.5",
+      "effort": "default",
+      "routing": "proprietary"
+    },
+    "core-builder": {
+      "provider": "openrouter",
+      "model": "xiaomi/mimo-v2.6-pro",
+      "effort": "default",
+      "routing": "open-weight",
+      "order": [
+        "DeepInfra",
+        "Xiaomi"
+      ]
+    },
+    "gate-verifier": {
+      "provider": "openrouter",
+      "model": "deepseek/deepseek-v4.1-flash-1017",
+      "effort": "default",
+      "routing": "open-weight",
+      "order": [
+        "DeepInfra",
+        "Cohere"
+      ]
+    },
+    "craft-reviewer": {
+      "provider": "openrouter",
+      "model": "google/gemini-4-hydrogen",
+      "effort": "default",
+      "routing": "proprietary"
+    }
+  }
+}

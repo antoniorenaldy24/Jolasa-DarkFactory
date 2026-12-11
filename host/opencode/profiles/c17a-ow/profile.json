@@ -1,0 +1,47 @@
+{
+  "schema": "df.profile/1",
+  "name": "c17a-ow",
+  "description": "100% open-weight API stack verified in Spike-Model Tier A-E ($1.92-$3.49 / 4 stages)",
+  "seats": {
+    "lead-architect": {
+      "provider": "openrouter",
+      "model": "moonshotai/kimi-k3.1-pro",
+      "effort": "default",
+      "routing": "open-weight",
+      "order": [
+        "Fireworks",
+        "DeepInfra"
+      ]
+    },
+    "core-builder": {
+      "provider": "openrouter",
+      "model": "xiaomi/mimo-v2.6-pro",
+      "effort": "default",
+      "routing": "open-weight",
+      "order": [
+        "DeepInfra",
+        "Xiaomi"
+      ]
+    },
+    "gate-verifier": {
+      "provider": "openrouter",
+      "model": "deepseek/deepseek-v4.1-flash-1017",
+      "effort": "default",
+      "routing": "open-weight",
+      "order": [
+        "DeepInfra",
+        "Cohere"
+      ]
+    },
+    "craft-reviewer": {
+      "provider": "openrouter",
+      "model": "moonshotai/kimi-k3.1-pro",
+      "effort": "default",
+      "routing": "open-weight",
+      "order": [
+        "Fireworks",
+        "DeepInfra"
+      ]
+    }
+  }
+}
