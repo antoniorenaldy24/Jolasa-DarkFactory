@@ -239,13 +239,26 @@ def validate_req_lineage(ledger: dict, live: dict[str, dict], seen: set[str]) ->
     id no earlier stage used (V1.3.4 T10). The V1.3.3 stage-4 deadlock came from new CHANGED ids."""
     errs: list[str] = []
     hint = f"prior REQs in force: {compress_req_ids(live) or 'none'}; next free id {next_free_req_id(seen)}"
+    def _ws(s: str) -> str:
+        return " ".join((s or "").split())
+
     for rid in ledger["req_order"]:
-        status = ledger["reqs"][rid]["status"]
+        info = ledger["reqs"][rid]
+        status = info["status"]
         if status in ("CHANGED", "REMOVED", "BASELINE") and rid not in live:
             if rid in seen:
                 errs.append(f"{status} {rid}: that REQ was REMOVED in an earlier stage; a returning behavior is NEW under a fresh id ({hint})")
             else:
                 errs.append(f"{status} {rid} is not a prior-stage REQ id; CHANGED, REMOVED and BASELINE reuse the original id ({hint})")
+        elif status == "BASELINE" and rid in live:
+            prior = live[rid]
+            drifted = [f for f in ("observable", "check") if _ws(info[f]) != _ws(prior[f])]
+            if drifted:
+                errs.append(
+                    f"BASELINE {rid} drifted on {' and '.join(drifted)} vs prior stage; "
+                    f"keep prior observable/check verbatim (or omit the row so bin/turn carries it forward) "
+                    f"or mark {rid} CHANGED if the dispatch changed it"
+                )
         elif status == "NEW" and rid in seen:
             errs.append(f"NEW {rid} reuses a prior-stage id; mark it CHANGED, BASELINE or REMOVED, or give the new behavior a fresh id ({hint})")
     return errs

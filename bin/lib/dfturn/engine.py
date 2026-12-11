@@ -1296,10 +1296,14 @@ def _build_task_block(repo: str, case: str, stage: int, st: dict | None, wo: str
     if case in ("BUILD", "REPAIR"):
         wo_info = (st or {}).get("wo", {}).get(wo, {})
         target_ids = wo_info.get("reqs", [])
-        keep_ids = list(dict.fromkeys(
-            (st.get("baseline_reqs") or [])
-            + [r for wid, winfo in st.get("wo", {}).items() if winfo.get("status") == "ACCEPTED" for r in winfo.get("reqs", [])]
-        ))
+        target_set = set(target_ids)
+        keep_ids = [
+            r for r in dict.fromkeys(
+                (st.get("baseline_reqs") or [])
+                + [r for wid, winfo in st.get("wo", {}).items() if winfo.get("status") == "ACCEPTED" for r in winfo.get("reqs", [])]
+            )
+            if r not in target_set
+        ]
         target_rows = [reqs_map[r]["raw"] for r in target_ids if r in reqs_map]
         base_img_file = "/opt/darkfactory/base-images.txt"
         base_imgs = open(base_img_file, encoding="utf-8").read().strip() if os.path.isfile(base_img_file) else "see /opt/darkfactory/base-images.txt"
@@ -2084,6 +2088,8 @@ def cmd_commit(argv: list[str]) -> tuple[str, int]:
             _write_repo_file(repo, state_rel, json.dumps(new_state, indent=2) + "\n")
             paths = [ledger_rel, wo_rel, disp_rel, state_rel]
             wo_plan_lines = [f"  - {w['id']}: {', '.join(w['reqs'])} ({w['goal'][:80]})" for w in wos[:4]]
+            if len(wos) > 4:
+                wo_plan_lines.append(f"  - (+{len(wos) - 4} more WOs)")
             assump_lines = [f"  - {ak}: {av[:100]}" for ak, av in list((ledger.get("assumptions") or {}).items())[:3]]
             src = turn.get("dispatch_source") or None
             by_status = {s: [r for r in ledger["req_order"] if ledger["reqs"][r]["status"] == s]
@@ -2501,9 +2507,10 @@ def cmd_commit(argv: list[str]) -> tuple[str, int]:
                 }
                 idx = st_new["wo_order"].index(cur)
                 st_new["wo_order"].insert(idx + 1, child_id)
+                removed_set = set(st_new.get("removed_reqs") or [])
                 st_new["changed_reqs"] = list(dict.fromkeys(
                     [rid for rid in new_ledger["req_order"] if new_ledger["reqs"][rid]["status"] == "CHANGED"]
-                    + list(changed)
+                    + [rid for rid in changed if new_ledger["reqs"][rid]["status"] != "REMOVED" and rid not in removed_set]
                 ))
                 st_new["clarified_reqs"] = list(changed)
                 st_new["retest_reqs"] = []

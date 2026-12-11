@@ -57,7 +57,7 @@ def test_live_prior_reqs_removed_ends_and_omitted_stays():
 def test_lineage_rules_and_actionable_hint():
     live, seen = live_prior_reqs([S1])
     ok = _led('REQ-02 | CHANGED | notes 2000 | 2001 -> 400 | "notes <= 2000"\n'
-              'REQ-03 | REMOVED | gone | none | "drop"\nREQ-01 | BASELINE | h | h | "h"\nREQ-04 | NEW | x | x | "x"\n')
+              'REQ-03 | REMOVED | gone | none | "drop"\nREQ-01 | BASELINE | GET /health 200 | status 200 | "health"\nREQ-04 | NEW | x | x | "x"\n')
     assert validate_req_lineage(ok, live, seen) == []
     # the V1.3.3 stage-4 deadlock: a fresh id marked CHANGED instead of reusing REQ-02
     bad = _led('REQ-34 | CHANGED | notes 2000 | 2001 -> 400 | "notes <= 2000"\nREQ-02 | NEW | again | x | "x"\n')
