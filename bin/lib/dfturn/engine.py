@@ -11,7 +11,7 @@ import time
 from dfref import gitops, guards, inbox, outbox, procs
 from dfref.atomic import read_json, write_json
 from dfref.paths import SEATS, state_dir
-from dfturn import secretscan, specfile
+from dfturn import handoff, secretscan, specfile
 from dfturn.plan import (
     CARRY_FORWARD_HEADER,
     base_wo_id,
@@ -265,7 +265,12 @@ def _max_attempt_for_wo(events: list[dict], stage: int, wo: str) -> int:
     return mx
 
 
-def _event_to_message(ev: dict, to: str | None = None, via: str | None = None) -> tuple[str, str]:
+def _event_to_message(
+    ev: dict,
+    to: str | None = None,
+    via: str | None = None,
+    repo: str | None = None,
+) -> tuple[str, str]:
     target = to or ev["out_to"] or route_for(ev["out_action"])
     summary = [s.strip() for s in (ev["summary"] or "").split("|") if s.strip()]
     if ev.get("note"):
@@ -282,6 +287,16 @@ def _event_to_message(ev: dict, to: str | None = None, via: str | None = None) -
         summary_lines=summary or [f"{ev['out_action']} committed"],
         via=via,
     )
+    if repo and ev.get("sha"):
+        ho = handoff.build_handoff(
+            repo,
+            ev["sha"],
+            ev["out_stage"],
+            ev["out_wo"],
+            ev["out_action"],
+            ev["out_reason"],
+        )
+        msg = handoff.attach_handoff(msg, ho)
     return target, msg
 
 
@@ -551,6 +566,8 @@ def _commit_event(
         reason=out_reason,
         summary_lines=summary_lines + ([note] if note else []),
     )
+    ho = handoff.build_handoff(repo, sha, out_stage, out_wo, out_action, out_reason)
+    msg = handoff.attach_handoff(msg, ho)
     outbox.set_slot(seat, in_key, "SEND", to=to, message=msg, commit=sha)
     return sha, to, msg
 
@@ -1469,7 +1486,7 @@ def _malformed_baton_locate(repo: str, seat: str, msg: dict, stages: dict[int, d
     if nudge_key not in nudged:
         nudged[nudge_key] = time.time()
         write_json(_nudged_path(), nudged)
-        target, text = _event_to_message(baton, to=to, via=f"NUDGE {baton['sha'][:7]}")
+        target, text = _event_to_message(baton, to=to, via=f"NUDGE {baton['sha'][:7]}", repo=repo)
         outbox.set_slot(seat, pkey, "SEND", to=target, message=text, commit=None)
         return _format_send(target, text), {"key": pkey, "mode": "SEND", "to": target}
 
@@ -1480,7 +1497,7 @@ def _malformed_baton_locate(repo: str, seat: str, msg: dict, stages: dict[int, d
     if pkey in answered:
         ev = answered[pkey]
         if ev["author"] == seat and not outbox.is_confirmed(seat, ev["sha"]):
-            target, text = _event_to_message(ev, via=f"REPLAY {ev['sha'][:7]}")
+            target, text = _event_to_message(ev, via=f"REPLAY {ev['sha'][:7]}", repo=repo)
             outbox.set_slot(seat, pkey, "SEND", to=target, message=text, commit=ev["sha"])
             return _format_send(target, text), {"key": pkey, "mode": "SEND", "commit": ev["sha"]}
         outbox.set_slot(seat, pkey, "NO_REPLY")
@@ -1527,7 +1544,7 @@ def _process_valid_header(
         ev = answered[key]
         if ev["author"] == seat and not outbox.is_confirmed(seat, ev["sha"]):
             via = None if (prev_turn.get("message_id") == msg_id and prev_turn.get("commit") == ev["sha"]) else f"REPLAY {ev['sha'][:7]}"
-            target, text = _event_to_message(ev, via=via)
+            target, text = _event_to_message(ev, via=via, repo=repo)
             outbox.set_slot(seat, key, "SEND", to=target, message=text, commit=ev["sha"])
             return _format_send(target, text), {"key": key, "mode": "SEND", "commit": ev["sha"], "message_id": msg_id}
         outbox.set_slot(seat, key, "NO_REPLY")
@@ -1543,7 +1560,7 @@ def _process_valid_header(
         if seat == "lead-architect":
             target = route_for(hdr["action"], st.get("dispatch_author"))
             if term_ev:
-                target, text = _event_to_message(term_ev, to=target)
+                target, text = _event_to_message(term_ev, to=target, repo=repo)
             else:
                 text = format_message(target, hdr["stage"], hdr["wo"], 1, term_sha, hdr["artifacts"], hdr["action"], hdr["reason"], ["Terminal stage notice"])
             outbox.set_slot(seat, key, "SEND", to=target, message=text, commit=term_sha)
@@ -1671,7 +1688,7 @@ def cmd_begin() -> tuple[str, int]:
                 ev = answered.get(dkey)
                 if ev and ev["author"] == seat and not outbox.is_confirmed(seat, ev["sha"]):
                     via = None if (prev_turn.get("message_id") == msg_id and prev_turn.get("commit") == ev["sha"]) else f"REPLAY {ev['sha'][:7]}"
-                    target, text = _event_to_message(ev, via=via)
+                    target, text = _event_to_message(ev, via=via, repo=repo)
                     outbox.set_slot(seat, dkey, "SEND", to=target, message=text, commit=ev["sha"])
                     _record_turn(seat, {"seat": seat, "key": dkey, "mode": "SEND", "commit": ev["sha"], "message_id": msg_id, "began": time.time()})
                     return _format_send(target, text), 0
@@ -1685,7 +1702,7 @@ def cmd_begin() -> tuple[str, int]:
                 if dkey in answered:
                     ev = answered[dkey]
                     if ev["author"] == seat and not outbox.is_confirmed(seat, ev["sha"]):
-                        target, text = _event_to_message(ev, via=f"REPLAY {ev['sha'][:7]}")
+                        target, text = _event_to_message(ev, via=f"REPLAY {ev['sha'][:7]}", repo=repo)
                         outbox.set_slot(seat, dkey, "SEND", to=target, message=text, commit=ev["sha"])
                         _record_turn(seat, {"seat": seat, "key": dkey, "mode": "SEND", "commit": ev["sha"], "message_id": msg_id, "began": time.time()})
                         return _format_send(target, text), 0
@@ -1990,7 +2007,7 @@ def cmd_commit(argv: list[str]) -> tuple[str, int]:
         answered = _answered_map(events)
         if key in answered:
             ev = answered[key]
-            target, text = _event_to_message(ev)
+            target, text = _event_to_message(ev, repo=repo)
             outbox.set_slot(seat, key, "SEND", to=target, message=text, commit=ev["sha"])
             return _format_send(target, text), 0
 
@@ -2606,7 +2623,7 @@ def cmd_emergency() -> tuple[str, int]:
         answered = _answered_map(events)
         if key in answered:
             ev = answered[key]
-            target, text = _event_to_message(ev)
+            target, text = _event_to_message(ev, repo=repo)
             outbox.set_slot(seat, key, "SEND", to=target, message=text, commit=ev["sha"])
             return _format_send(target, text), 0
 

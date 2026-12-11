@@ -1,0 +1,424 @@
+"""V1.3.4 Batch 2 (A9): Deterministic WO-scoped handoff builder for BAND messages.
+
+Reads exclusively from a committed git tree (`git show <sha>:<path>`) so live
+`_commit_event` and REPLAY `_event_to_message` produce byte-identical handoff
+sections. Guarantees:
+  1. Zero credential-shaped literals (`secretscan.redact(..., config=True)`).
+  2. Zero raw `@` characters inside the handoff body (`@` -> fullwidth `\uff20`).
+  3. Zero header-key collisions (`parse_header` always parses exactly one block).
+  4. Hard cap at 24,000 chars with explicit truncation marker.
+  5. Never emits `VIA: AUTO`.
+"""
+from __future__ import annotations
+
+import json
+import re
+import subprocess
+from typing import Any
+
+from dfturn import plan, protocol, secretscan
+
+MAX_HANDOFF_CHARS = 24000
+TRUNC_NOTICE = "\n...[handoff truncated at 24000 chars; full artifacts in repo]"
+_HEADER_KEY_SET = set(protocol.HEADER_KEYS) | {"VIA"}
+
+HANDOFF_ACTIONS = {
+    "WRITE_TESTS",
+    "BUILD",
+    "REPAIR",
+    "VERIFY",
+    "ESCALATE",
+    "CRAFT_REVIEW",
+    "CRAFT_POLISH",
+    "CRAFT_APPROVED",
+    "STAGE_DONE",
+}
+
+
+def _git_show_file(repo: str, sha: str, rel: str) -> str | None:
+    if not repo or not sha:
+        return None
+    p = subprocess.run(
+        ["git", "show", f"{sha}:{rel}"],
+        cwd=repo,
+        capture_output=True,
+        text=True,
+    )
+    if p.returncode != 0:
+        return None
+    return p.stdout
+
+
+def _git_changed_files(repo: str, sha: str, cap: int = 30) -> list[str]:
+    if not repo or not sha:
+        return []
+    p = subprocess.run(
+        ["git", "diff-tree", "--no-commit-id", "--name-only", "-r", sha],
+        cwd=repo,
+        capture_output=True,
+        text=True,
+    )
+    if p.returncode != 0:
+        return []
+    files = [
+        line.strip()
+        for line in p.stdout.splitlines()
+        if line.strip() and "/vendor/" not in f"/{line.strip()}"
+    ]
+    return files[:cap]
+
+
+def _git_tree_files(repo: str, sha: str, prefix: str, cap: int = 40) -> list[str]:
+    if not repo or not sha:
+        return []
+    p = subprocess.run(
+        ["git", "ls-tree", "-r", "--name-only", sha, prefix],
+        cwd=repo,
+        capture_output=True,
+        text=True,
+    )
+    if p.returncode != 0:
+        return []
+    files = [
+        line.strip()
+        for line in p.stdout.splitlines()
+        if line.strip() and "/vendor/" not in f"/{line.strip()}"
+    ]
+    return files[:cap]
+
+
+def _strip_frontmatter(md_text: str) -> str:
+    text = (md_text or "").replace("\r\n", "\n").replace("\r", "\n").strip()
+    if text.startswith("---\n"):
+        if "\n---\n" in text:
+            return text.split("\n---\n", 1)[1].strip()
+        if text.endswith("\n---"):
+            return ""
+    return text
+
+
+def _load_json(repo: str, sha: str, rel: str) -> dict[str, Any]:
+    raw = _git_show_file(repo, sha, rel)
+    if not raw:
+        return {}
+    try:
+        doc = json.loads(raw)
+        return doc if isinstance(doc, dict) else {}
+    except ValueError:
+        return {}
+
+
+def _parse_ledger_soft(raw: str | None) -> dict[str, Any]:
+    """Parse ledger cleanly, falling back to raw line extraction if partial."""
+    if not raw:
+        return {
+            "interface": None,
+            "health": None,
+            "constraints": [],
+            "assumptions": {},
+            "reqs": {},
+            "req_order": [],
+        }
+    parsed, _ = plan.parse_ledger(raw)
+    if parsed is not None:
+        return parsed
+    out: dict[str, Any] = {
+        "interface": None,
+        "health": None,
+        "constraints": [],
+        "assumptions": {},
+        "reqs": {},
+        "req_order": [],
+    }
+    for line in raw.replace("\r\n", "\n").splitlines():
+        s = line.strip()
+        if not s or s.startswith("#"):
+            continue
+        if s.startswith("INTERFACE:"):
+            out["interface"] = s.split(":", 1)[1].strip()
+        elif s.startswith("HEALTH:"):
+            out["health"] = s.split(":", 1)[1].strip()
+        elif s.startswith("CONSTRAINT:"):
+            out["constraints"].append(s.split(":", 1)[1].strip())
+        elif s.startswith("ASSUMPTION-"):
+            m = plan.ASSUMP_RX.match(s)
+            if m:
+                out["assumptions"][m.group(1)] = m.group(2).strip()
+        elif s.startswith("REQ-"):
+            m = plan.REQ_ROW_RX.match(s)
+            if m:
+                rid, status, obs, chk, quote = m.groups()
+                out["reqs"][rid] = {
+                    "id": rid,
+                    "status": status,
+                    "observable": obs.strip(),
+                    "check": chk.strip(),
+                    "quote": quote,
+                    "raw": s,
+                }
+                out["req_order"].append(rid)
+    return out
+
+
+def _wo_row_map(wo_raw: str | None) -> dict[str, str]:
+    rows: dict[str, str] = {}
+    if not wo_raw:
+        return rows
+    for line in wo_raw.replace("\r\n", "\n").splitlines():
+        s = line.strip()
+        if not s or s.startswith("#"):
+            continue
+        m = plan.WO_ROW_RX.match(s)
+        if m:
+            rows[m.group(1)] = s
+    return rows
+
+
+def _wo_target_and_keep_reqs(
+    ledger: dict[str, Any],
+    st: dict[str, Any],
+    wo: str,
+) -> tuple[list[str], list[str]]:
+    wo_meta = (st.get("wo") or {}).get(wo) or {}
+    targets = list(wo_meta.get("reqs") or [])
+    if not targets and wo == "WO-POLISH":
+        targets = [
+            rid for rid in ledger["req_order"]
+            if ledger["reqs"][rid]["status"] != "REMOVED"
+        ]
+    target_set = set(targets)
+    keep = [
+        rid for rid in ledger["req_order"]
+        if rid not in target_set and ledger["reqs"][rid]["status"] != "REMOVED"
+    ]
+    return targets, keep
+
+
+def _append_contract_header(lines: list[str], ledger: dict[str, Any]) -> None:
+    if ledger.get("interface") or ledger.get("health"):
+        lines.append(
+            f"Contract: interface={ledger.get('interface') or 'unspecified'}, "
+            f"health={ledger.get('health') or 'unspecified'}"
+        )
+    for c in ledger.get("constraints") or []:
+        lines.append(f"- Constraint: {c}")
+    for k, v in (ledger.get("assumptions") or {}).items():
+        lines.append(f"- {k}: {v}")
+
+
+def _append_req_rows(lines: list[str], title: str, ledger: dict[str, Any], req_ids: list[str]) -> None:
+    rows = [ledger["reqs"][rid]["raw"] for rid in req_ids if rid in ledger["reqs"]]
+    if not rows:
+        return
+    lines.append(title)
+    for row in rows:
+        lines.append(f"  {row}")
+
+
+def _release_check_summary(repo: str, sha: str, stage: int) -> list[str]:
+    rc = _load_json(repo, sha, f"review/stage-{stage}/release-check.json")
+    if not rc:
+        return []
+    out = [
+        f"Release check: status={rc.get('status', 'UNKNOWN')}, "
+        f"claimed_stage={rc.get('claimed_stage')}, overshoot={rc.get('overshoot')}"
+    ]
+    if rc.get("reason"):
+        out.append(f"  reason: {rc['reason']}")
+    stages = rc.get("stages")
+    if isinstance(stages, dict) and stages:
+        parts = [f"stage-{k}={v}" for k, v in sorted(stages.items(), key=lambda kv: str(kv[0]))]
+        out.append("  suites: " + ", ".join(parts))
+    return out
+
+
+def sanitize_handoff(text: str) -> str:
+    """Apply all A9 safety invariants to a raw handoff block."""
+    if not text:
+        return ""
+    # 1. Redact credentials FIRST while literal '@' is still intact for url-credentials.
+    clean = secretscan.redact(text.replace("\r\n", "\n").replace("\r", "\n"), config=True)
+    # 2. Neutralize every '@' so BAND / matches_slot never sees spurious mentions.
+    clean = clean.replace("@", "\uff20")
+    # 3. Escape any line whose prefix before ':' could be read by protocol.parse_header().
+    safe_lines: list[str] = []
+    for line in clean.splitlines():
+        if ":" in line:
+            k = line.split(":", 1)[0].strip().lstrip("@\uff20").upper()
+            if k in _HEADER_KEY_SET:
+                line = f"| {line}"
+        safe_lines.append(line)
+    clean = "\n".join(safe_lines).strip()
+    # 4. Belt-and-suspenders second scan after transformations.
+    if secretscan.scan(clean, config=True):
+        clean = secretscan.redact(clean, config=True).replace("@", "\uff20")
+    # 5. Enforce 24,000-char cap cleanly.
+    if len(clean) > MAX_HANDOFF_CHARS:
+        limit = MAX_HANDOFF_CHARS - len(TRUNC_NOTICE)
+        cut = clean[:limit]
+        if "\n" in cut:
+            cut = cut.rsplit("\n", 1)[0]
+        clean = cut + TRUNC_NOTICE
+    return clean
+
+
+def build_handoff(
+    repo: str,
+    sha: str,
+    stage: int,
+    wo: str,
+    action: str,
+    reason: str = "NONE",
+) -> str:
+    """Build deterministic `== HANDOFF ... ==` block from commit `sha`'s git tree."""
+    act = (action or "").upper()
+    if act not in HANDOFF_ACTIONS or not repo or not sha:
+        return ""
+
+    ledger_raw = _git_show_file(repo, sha, f"plan/stage-{stage}/ledger.md")
+    wo_raw = _git_show_file(repo, sha, f"plan/stage-{stage}/wo.md")
+    st = _load_json(repo, sha, f"plan/stage-{stage}/state.json")
+    ledger = _parse_ledger_soft(ledger_raw)
+    wo_map = _wo_row_map(wo_raw)
+
+    lines: list[str] = [f"== HANDOFF {act} S{stage}/{wo} =="]
+
+    if act == "WRITE_TESTS":
+        _append_contract_header(lines, ledger)
+        changed_reqs = list(st.get("changed_reqs") or [])
+        if wo.startswith("TESTS.r") and changed_reqs:
+            _append_req_rows(lines, "Retest target REQs:", ledger, changed_reqs)
+        else:
+            active_non_base = [
+                rid for rid in ledger["req_order"]
+                if ledger["reqs"][rid]["status"] in ("NEW", "CHANGED", "REMOVED")
+            ]
+            baseline = [
+                rid for rid in ledger["req_order"]
+                if ledger["reqs"][rid]["status"] == "BASELINE"
+            ]
+            _append_req_rows(lines, "Stage REQs (NEW/CHANGED/REMOVED):", ledger, active_non_base)
+            if baseline:
+                lines.append("Carried-forward BASELINE REQs: " + ", ".join(baseline))
+        if wo_map:
+            lines.append("Work-order decomposition:")
+            for wid, row in wo_map.items():
+                lines.append(f"  {row}")
+
+    elif act == "BUILD":
+        _append_contract_header(lines, ledger)
+        if wo in wo_map:
+            lines.append(f"Work order: {wo_map[wo]}")
+        elif wo == "WO-POLISH":
+            lines.append("Work order: WO-POLISH (bounded craft polish cycle)")
+        targets, keep = _wo_target_and_keep_reqs(ledger, st, wo)
+        _append_req_rows(lines, "Target REQs:", ledger, targets)
+        if keep:
+            lines.append("Must-keep REQs: " + ", ".join(keep))
+        if wo == "WO-POLISH":
+            craft_md = _git_show_file(repo, sha, f"review/stage-{stage}/craft-review.md")
+            if craft_md and craft_md.strip():
+                lines.append("Craft review items:")
+                lines.append(craft_md.strip())
+
+    elif act == "REPAIR":
+        _append_contract_header(lines, ledger)
+        if wo in wo_map:
+            lines.append(f"Work order: {wo_map[wo]}")
+        targets, keep = _wo_target_and_keep_reqs(ledger, st, wo)
+        _append_req_rows(lines, "Target REQs:", ledger, targets)
+        if keep:
+            lines.append("Must-keep REQs: " + ", ".join(keep))
+        verdict_body = _strip_frontmatter(_git_show_file(repo, sha, "review/VERDICT.md") or "")
+        if verdict_body:
+            lines.append("Gate verdict defects:")
+            lines.append(verdict_body)
+
+    elif act == "VERIFY":
+        _append_contract_header(lines, ledger)
+        if wo in wo_map:
+            lines.append(f"Work order: {wo_map[wo]}")
+        targets, keep = _wo_target_and_keep_reqs(ledger, st, wo)
+        _append_req_rows(lines, "Target REQs:", ledger, targets)
+        if keep:
+            lines.append("Must-keep REQs: " + ", ".join(keep))
+        changed = _git_changed_files(repo, sha, cap=30)
+        if changed:
+            lines.append("Committed files: " + ", ".join(changed))
+
+    elif act == "ESCALATE":
+        lines.append(f"Escalation reason: {reason or 'NONE'}")
+        if wo in wo_map:
+            lines.append(f"Work order: {wo_map[wo]}")
+        targets, _ = _wo_target_and_keep_reqs(ledger, st, wo)
+        _append_req_rows(lines, "Target REQs:", ledger, targets)
+        rev_st = _load_json(repo, sha, f"review/stage-{stage}/state.json")
+        if rev_st:
+            verdicts = (rev_st.get("verdicts") or [])[-4:]
+            lines.append(
+                f"Review state: repairs={rev_st.get('repairs_sent', 0)}/{rev_st.get('cap', 6)}, "
+                f"recent_verdicts={', '.join(verdicts) or 'none'}"
+            )
+        verdict_body = _strip_frontmatter(_git_show_file(repo, sha, "review/VERDICT.md") or "")
+        if verdict_body:
+            lines.append("Latest verdict body:")
+            lines.append(verdict_body)
+
+    elif act == "CRAFT_REVIEW":
+        _append_contract_header(lines, ledger)
+        active = [
+            rid for rid in ledger["req_order"]
+            if ledger["reqs"][rid]["status"] != "REMOVED"
+        ]
+        _append_req_rows(lines, "Active stage REQs:", ledger, active)
+        stage_files = _git_tree_files(repo, sha, f"stage-{stage}/", cap=40)
+        if stage_files:
+            lines.append(f"Stage-{stage} files ({len(stage_files)} shown): " + ", ".join(stage_files))
+        ui_audit = _load_json(repo, sha, f"review/stage-{stage}/ui-audit.json")
+        if ui_audit:
+            lines.append(
+                "UI audit summary: "
+                + json.dumps(
+                    {k: ui_audit[k] for k in ("is_html", "http_status", "has_csp", "has_nosniff", "has_viewport", "interactive_controls", "unlabeled_inputs", "mobile_overflow_px", "console_errors", "page_errors", "external_hosts", "previews") if k in ui_audit},
+                    sort_keys=True,
+                )
+            )
+
+    elif act in ("CRAFT_POLISH", "CRAFT_APPROVED"):
+        craft_md = _git_show_file(repo, sha, f"review/stage-{stage}/craft-review.md")
+        if craft_md and craft_md.strip():
+            lines.append("Craft review report:")
+            lines.append(craft_md.strip())
+        lines.extend(_release_check_summary(repo, sha, stage))
+
+    elif act == "STAGE_DONE":
+        _append_contract_header(lines, ledger)
+        active = [
+            rid for rid in ledger["req_order"]
+            if ledger["reqs"][rid]["status"] != "REMOVED"
+        ]
+        lines.append(f"Active REQs ({len(active)}): " + (", ".join(active) if active else "none"))
+        wo_order = list(st.get("wo_order") or [])
+        if wo_order:
+            lines.append("Work orders: " + ", ".join(wo_order))
+        lines.extend(_release_check_summary(repo, sha, stage))
+        report_md = _git_show_file(repo, sha, f"plan/stage-{stage}/report.md")
+        if report_md and report_md.strip():
+            lines.append("Stage report:")
+            lines.append(report_md.strip())
+
+    # If nothing substantive beyond the banner was found (e.g. minimal unit-test repo), still return clean banner
+    return sanitize_handoff("\n".join(lines))
+
+
+def attach_handoff(base_message: str, handoff_block: str) -> str:
+    """Attach sanitized handoff block to a protocol message while preserving exact 1-block header validity."""
+    if not handoff_block:
+        return base_message
+    base_hdr = protocol.parse_header(base_message)
+    combined = f"{base_message}\n\n{handoff_block}"
+    new_hdr = protocol.parse_header(combined)
+    if base_hdr is not None and new_hdr != base_hdr:
+        # Fail-safe: never break protocol header parsing.
+        return base_message
+    return combined
