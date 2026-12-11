@@ -256,6 +256,15 @@ def test_f1_factory_ctl_uses_seat_json_and_ignores_seats_env_model_override(tmp_
     assert pr.stdout.strip() == f"openrouter/{PROF['seats']['lead-architect']['model']}"
     assert "WARN: ignoring legacy OPENCODE_MODEL_ID_LEAD_ARCHITECT=qwen/qwen3.8-27b" in pr.stderr
 
+    # Also verify real `factory-ctl doctor` (without --skip-seats) warns on legacy OPENCODE_MODEL_ID_* and still passes
+    if os.access(OPENCODE, os.X_OK) and shutil.which("docker") and _docker_images_present():
+        env_doc = dict(os.environ, DF_HOST_DIR=str(host), DF_STATE=str(tmp_path / "doc-state"),
+                       DF_PYTHON=sys.executable, DF_OPENCODE=OPENCODE, PYTHONDONTWRITEBYTECODE="1")
+        doc = subprocess.run([str(host / "factory-ctl"), "doctor", repo], capture_output=True, text=True, env=env_doc)
+        dout = doc.stdout + doc.stderr
+        assert doc.returncode == 0 and "DOCTOR_RESULT: PASS" in dout, dout
+        assert "[WARN] seats.env contains legacy OPENCODE_MODEL_ID_* entries" in dout
+
 
 def _docker_images_present():
     return all(subprocess.run(["docker", "image", "inspect", img], capture_output=True).returncode == 0

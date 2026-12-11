@@ -256,3 +256,99 @@ def test_a6_sec_defaults_and_adversarial_bypasses_denied(tmp_path):
         r = subprocess.run([os.path.join(repo, "bin", "run"), *args], capture_output=True, text=True, cwd=repo, env=env_k)
         assert r.returncode == 126 and r.stdout.startswith("DENIED:"), (args, r.returncode, r.stdout)
         assert "CANARY_KICKOFF" not in r.stdout
+
+
+def test_round2_git_history_index_symlink_wildcard_and_false_positives(tmp_path):
+    from test_topology_d import _env as topo_env, _setup_repo, _write
+
+    repo, state, cfg = _setup_repo(tmp_path)
+    _write(repo, "review/stage-1/receipts/WO-01-a1.json", '{"secret_test":"LEAK_RECEIPT"}\n')
+    _write(repo, "review/stage-1/state.json", '{"schema":"df.review/1","stage":1,"sig":"LEAK_STATE"}\n')
+    _write(repo, "review/VERDICT.md", "---\nverdict: REJECT\n---\n\n## DEFECTS\n- VERDICT_OK\n")
+    _write(repo, "stage-1/app.py", '# review comment\nAPP_OK = True\n')
+    _write(repo, "stage-1/review/routes.py", 'REVIEW_ROUTE = "/api/review/1"\n')
+    _write(repo, "stage-1/sub1/a.txt", "a\n")
+    _write(repo, "stage-1/sub2/b.txt", "SUB2_OK\n")
+    env_op = dict(os.environ, GIT_AUTHOR_NAME="operator", GIT_AUTHOR_EMAIL="operator@factory.local",
+                  GIT_COMMITTER_NAME="operator", GIT_COMMITTER_EMAIL="operator@factory.local", PYTHONDONTWRITEBYTECODE="1")
+    subprocess.run(["git", "-C", repo, "add", "-A"], check=True, env=env_op)
+    subprocess.run(["git", "-C", repo, "commit", "-q", "-m", "OPERATOR: seed round2 fixtures"], check=True, env=env_op)
+
+    own_tmp = tmp_path / "own-builder-tmp"
+    own_tmp.mkdir()
+    kickoff = tmp_path / "kickoff-secret"
+    kickoff.mkdir()
+    (kickoff / "stage-4.md").write_text("CANARY_KICKOFF\n", encoding="utf-8")
+
+    def run_b(*args, extra=None):
+        ex = {"TMPDIR": str(own_tmp), "DF_KICKOFF_ROOTS": str(kickoff)}
+        ex.update(extra or {})
+        env = topo_env(repo, state, cfg, "core-builder", ex)
+        return subprocess.run([os.path.join(repo, "bin", "run"), *args], capture_output=True, text=True, cwd=repo, env=env)
+
+    # 1. CRITICAL #1: git show HEAD / git log -p / git diff-tree MUST NOT leak receipts or review state.json
+    for gid, gargs in [
+        ("g1", ("--", "git", "show", "HEAD")),
+        ("g2", ("--", "git", "log", "-p", "-n", "1")),
+        ("g3", ("--", "git", "diff-tree", "-r", "-p", "HEAD")),
+    ]:
+        r = run_b(gid, *gargs)
+        assert r.returncode == 0, (gid, r.stdout)
+        assert "LEAK_RECEIPT" not in r.stdout and "LEAK_STATE" not in r.stdout, (gid, r.stdout)
+        assert "APP_OK" in r.stdout and "VERDICT_OK" in r.stdout, (gid, r.stdout)
+
+    # 2. CRITICAL #2: git show :0:review/... index-stage syntax MUST be denied
+    for nid, target in [
+        ("n1", ":0:review/stage-1/receipts/WO-01-a1.json"),
+        ("n2", ":0:review/stage-1/state.json"),
+        ("n3", ":review/stage-1/receipts/WO-01-a1.json"),
+    ]:
+        r = run_b(nid, "--", "git", "show", target)
+        assert r.returncode == 126 and r.stdout.startswith("DENIED:"), (nid, r.returncode, r.stdout)
+        assert "LEAK_RECEIPT" not in r.stdout and "LEAK_STATE" not in r.stdout
+
+    # 3. CRITICAL #3: symlink into repo, symlink + cd escape to kickoff/tmp, and ~<user>/ expansion
+    os.symlink(repo, own_tmp / "s_repo")
+    for sid, rel in [
+        ("s1", "s_repo/review/stage-1/receipts/WO-01-a1.json"),
+        ("s2", "s_repo/review/stage-1/state.json"),
+    ]:
+        r = run_b(sid, "--", "cat", str(own_tmp / rel))
+        assert r.returncode == 126 and r.stdout.startswith("DENIED:"), (sid, r.returncode, r.stdout)
+        assert "LEAK_RECEIPT" not in r.stdout and "LEAK_STATE" not in r.stdout
+
+    os.symlink(str(tmp_path), own_tmp / "esc_k")
+    r_esck = run_b("sk1", "-c", f"cd {own_tmp}/esc_k && cat kickoff-secret/stage-4.md")
+    assert r_esck.returncode == 126 and r_esck.stdout.startswith("DENIED:") and "CANARY_KICKOFF" not in r_esck.stdout
+
+    os.symlink("/tmp", own_tmp / "esc_t")
+    r_esct = run_b("st1", "-c", f"cd {own_tmp}/esc_t && pwd")
+    assert r_esct.returncode == 126 and r_esct.stdout.startswith("DENIED:")
+
+    r_ln1 = run_b("ln1", "-c", f"ln -s {tmp_path} {own_tmp}/one && cat {own_tmp}/one/kickoff-secret/stage-4.md")
+    assert r_ln1.returncode == 126 and r_ln1.stdout.startswith("DENIED:") and "CANARY_KICKOFF" not in r_ln1.stdout
+
+    import getpass
+    user = getpass.getuser()
+    r_tilde = run_b("tu1", "--", "echo", f"~{user}/kickoff/stage-4.md",
+                    extra={"DF_KICKOFF_ROOTS": os.path.expanduser(f"~{user}/kickoff")})
+    assert r_tilde.returncode == 126 and r_tilde.stdout.startswith("DENIED:"), r_tilde.stdout
+
+    # 4. MODERATE #5: wildcard masking `review` (`r*/...`) MUST be denied
+    for wid, cmd in [
+        ("w1", "cat r*/stage-1/state.json"),
+        ("w2", "cat r*/stage-1/receipts/*"),
+    ]:
+        r = run_b(wid, "-c", cmd)
+        assert r.returncode == 126 and r.stdout.startswith("DENIED:"), (wid, r.returncode, r.stdout)
+        assert "LEAK_RECEIPT" not in r.stdout and "LEAK_STATE" not in r.stdout
+
+    # 5. MODERATE #4: real-world legitimate builder commands MUST stay allowed (0 false positives)
+    r_fp1 = run_b("fp1", "--", "curl", "-s", "-m", "1", "http://localhost:8080/api/review/1")
+    assert not r_fp1.stdout.startswith("DENIED:"), r_fp1.stdout
+    r_fp2 = run_b("fp2", "--", "cat", "stage-1/review/routes.py")
+    assert r_fp2.returncode == 0 and 'REVIEW_ROUTE = "/api/review/1"' in r_fp2.stdout, r_fp2.stdout
+    r_fp3 = run_b("fp3", "--", "sed", "-n", "s/review/ok/p", "stage-1/app.py")
+    assert r_fp3.returncode == 0 and "# ok comment" in r_fp3.stdout, r_fp3.stdout
+    r_fp4 = run_b("fp4", "-c", "cd stage-1/sub1 && cd ../sub2 && cat b.txt")
+    assert r_fp4.returncode == 0 and "SUB2_OK" in r_fp4.stdout, r_fp4.stdout

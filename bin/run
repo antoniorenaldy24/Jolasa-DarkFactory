@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Reference bin/run (contract §6, V1.2.1).
 usage: bin/run <id> [--timeout N] -- <cmd> [args...] | bin/run <id> [--timeout N] -c '<pipeline>'"""
-import hashlib, json, os, re, shlex, signal, subprocess, sys, time
+import fnmatch, glob as _glob, hashlib, json, os, re, shlex, signal, subprocess, sys, time
 
 if os.name != "posix":
     print("bin/run needs Linux/WSL2 (setsid, process groups)")
@@ -197,8 +197,8 @@ def _expand_shell_vars(tok):
     home = os.environ.get("HOME", "")
     tmpdir = _own_tmpdir()
     out = tok
-    if out == "~" or out.startswith("~/"):
-        out = home + out[1:]
+    if out.startswith("~"):
+        out = os.path.expanduser(out)
     for k, v in (("${HOME}", home), ("$HOME", home), ("${TMPDIR}", tmpdir), ("$TMPDIR", tmpdir)):
         if v:
             out = out.replace(k, v)
@@ -228,7 +228,11 @@ def _candidate_strings(seg):
         if "=" in tok and not tok.startswith("="):
             yield idx, tok.split("=", 1)[1]
         if ":" in tok and not tok.startswith(("http://", "https://")):
-            yield idx, tok.split(":", 1)[1]
+            rhs1 = tok.split(":", 1)[1]
+            rhs2 = tok.rsplit(":", 1)[1]
+            yield idx, rhs1
+            if rhs2 != rhs1:
+                yield idx, rhs2
         for m in re.finditer(r"['\"]([^'\"\n]+)['\"]", tok):
             yield idx, m.group(1)
 
@@ -239,104 +243,139 @@ def _inside_dir(path, root):
     return p == r or p.startswith(r.rstrip("/") + "/")
 
 
+def _resolve_cd_target(seg, cidx, cwd):
+    targets = [a for a in seg[cidx + 1:] if a != "--" and not a.startswith("-")]
+    dest_raw = _expand_shell_vars(targets[0]) if targets else os.environ.get("HOME", "")
+    dest_abs = os.path.normpath(dest_raw if os.path.isabs(dest_raw) else os.path.join(cwd, dest_raw))
+    return dest_abs, os.path.realpath(dest_abs)
+
+
 def _check_builder_review(segs):
-    """Segment-aware, shell-unquoted builder isolation for review/ (F3 Layer 2).
+    """Segment-aware, cwd-tracking, symlink-safe builder isolation for review/ (F3 Layer 2).
     Allows only VERDICT.md, WO-*/TESTS* archives, craft-review.md, ui-audit.json, ui-preview*,
-    non-recursive `ls review[/stage-N]`, and the word `review` as a grep/rg search pattern."""
+    non-recursive `ls review[/stage-N]`, HTTP URLs, builder app subdirs like stage-1/review/,
+    and `review` as the pattern/script operand of grep/rg/awk/sed."""
     repo_real = os.path.realpath(REPO)
     review_abs = os.path.normpath(os.path.join(repo_real, "review"))
     pattern_cmds = {"grep", "egrep", "fgrep", "rg", "awk", "sed"}
+    cwd = repo_real
+
     for seg in segs:
         cmd, cidx = _unwrap_cmd(seg)
         args = seg[cidx + 1:]
         non_flag_indices = [i for i in range(cidx + 1, len(seg)) if not seg[i].startswith("-")]
         first_non_flag = non_flag_indices[0] if non_flag_indices else -1
-        has_recursive = any(a in ("-R", "-r", "--recursive") or (a.startswith("-") and not a.startswith("--") and ("R" in a or "r" in a)) for a in args)
+        has_recursive = any(
+            a in ("-R", "-r", "--recursive") or (a.startswith("-") and not a.startswith("--") and ("R" in a or "r" in a))
+            for a in args
+        )
+
+        # Always check cd/pushd before updating cwd
+        if cmd in ("cd", "pushd"):
+            dest_abs, dest_real = _resolve_cd_target(seg, cidx, cwd)
+            if _inside_dir(dest_abs, review_abs) or _inside_dir(dest_real, review_abs):
+                return "outside the builder's view"
+            cwd = dest_real
+            continue
+
         for idx, raw in _candidate_strings(seg):
             if idx == cidx:
                 continue
             s = _expand_shell_vars(raw).strip()
-            if not s:
+            if not s or s.startswith(("http://", "https://")):
                 continue
-            # Check both repo-relative and absolute normalized paths
-            rel_norm = None
-            if os.path.isabs(s):
-                norm_abs = os.path.normpath(s)
-                if _inside_dir(norm_abs, review_abs):
-                    rel = os.path.relpath(norm_abs, repo_real).replace("\\", "/")
-                    rel_norm = rel
-            else:
-                norm = os.path.normpath(s).replace("\\", "/")
-                if norm == "review" or norm.startswith("review/"):
-                    rel_norm = norm
-                elif "/review" in norm:
-                    m = re.search(r"(?:^|/)(review(?:/.*)?)$", norm)
-                    if m:
-                        rel_norm = m.group(1)
-            if rel_norm is None:
+            # Exempt pattern/script operand of grep/rg/awk/sed when explicit target files follow
+            if cmd in pattern_cmds and idx == first_non_flag and len(non_flag_indices) >= 2:
                 continue
-            # Always block cd/pushd/ln targeting review
-            if cmd in ("cd", "pushd", "ln"):
+
+            # Resolve both logical (normpath) and symlink-resolved (realpath) paths against current cwd
+            cand_abs = os.path.normpath(s if os.path.isabs(s) else os.path.join(cwd, s))
+            cand_real = os.path.realpath(cand_abs)
+            in_review = None
+            for cp in (cand_abs, cand_real):
+                if _inside_dir(cp, review_abs):
+                    in_review = os.path.relpath(cp, repo_real).replace("\\", "/")
+                    break
+
+            # Block wildcards that could match `review` or forbidden files inside `review/` (e.g. r*/stage-1/state.json)
+            if in_review is None and any(ch in s for ch in "*?["):
+                pat_abs = os.path.normpath(s if os.path.isabs(s) else os.path.join(cwd, s))
+                if _inside_dir(pat_abs, repo_real):
+                    rel_pat = os.path.relpath(pat_abs, repo_real).replace("\\", "/")
+                    first_part = rel_pat.split("/", 1)[0]
+                    if first_part != "review" and fnmatch.fnmatch("review", first_part):
+                        return "outside the builder's view"
+                for hit in _glob.glob(pat_abs, recursive=True):
+                    hit_real = os.path.realpath(hit)
+                    if _inside_dir(hit_real, review_abs):
+                        rel_hit = os.path.relpath(hit_real, repo_real).replace("\\", "/")
+                        if not BUILDER_REVIEW_ALLOW_RX.fullmatch(rel_hit):
+                            return "outside the builder's view"
+                continue
+
+            if in_review is None:
+                continue
+
+            if cmd == "ln":
                 return "outside the builder's view"
-            # Allow `grep review stage-1/app.py` (bare word "review" as search pattern with explicit file args)
-            if rel_norm == "review" and raw == "review" and cmd in pattern_cmds and idx == first_non_flag and len(non_flag_indices) >= 2:
+            if cmd == "ls" and not has_recursive and re.fullmatch(r"review(?:/stage-\d+)?", in_review):
                 continue
-            # Allow non-recursive `ls review` or `ls review/stage-N` (listing filenames only)
-            if cmd == "ls" and not has_recursive and re.fullmatch(r"review(?:/stage-\d+)?", rel_norm):
-                continue
-            # Otherwise ONLY exact allowlisted readable files with no wildcards
-            if any(ch in s for ch in "*?[") or not BUILDER_REVIEW_ALLOW_RX.fullmatch(rel_norm):
+            if any(ch in s for ch in "*?[") or not BUILDER_REVIEW_ALLOW_RX.fullmatch(in_review):
                 return "outside the builder's view"
     return None
 
 
 def _check_paths_and_tmp(segs, kickoff_roots):
-    """Enforce F4 (cross-seat /tmp/df-* and /tmp globs) and A6-sec (kickoff_roots & cd containment)."""
+    """Enforce F4 (cross-seat /tmp/df-* and /tmp globs) and A6-sec (kickoff_roots & realpath cd containment)."""
     repo_real = os.path.realpath(REPO)
     own_tmp = _own_tmpdir()
     own_tmp_real = os.path.realpath(own_tmp)
     other_seats = [s for s in SEATS if s != SEAT] if SEAT in SEATS else []
     other_tmp_rx = re.compile(rf"(?<![\w-])df-(?:{'|'.join(re.escape(s) for s in other_seats)})(?=$|[\s/'\":;|&)])") if other_seats else None
+    cwd = repo_real
 
     for seg in segs:
         cmd, cidx = _unwrap_cmd(seg)
-        # Contain cd/pushd strictly within REPO or the seat's own TMPDIR (prevents `cd /tmp` or `cd <parent>`)
+        # Contain cd/pushd strictly inside realpath(REPO) or realpath(own_tmp) — blocks symlink escapes!
         if cmd in ("cd", "pushd"):
-            targets = [a for a in seg[cidx + 1:] if a != "--" and not a.startswith("-")]
-            dest_raw = _expand_shell_vars(targets[0]) if targets else os.environ.get("HOME", "")
-            dest_abs = os.path.normpath(dest_raw if os.path.isabs(dest_raw) else os.path.join(repo_real, dest_raw))
-            dest_real = os.path.realpath(dest_abs)
-            if not (_inside_dir(dest_abs, repo_real) or _inside_dir(dest_real, repo_real)
-                    or _inside_dir(dest_abs, own_tmp) or _inside_dir(dest_real, own_tmp_real)):
+            _dest_abs, dest_real = _resolve_cd_target(seg, cidx, cwd)
+            if not (_inside_dir(dest_real, repo_real) or _inside_dir(dest_real, own_tmp_real)):
                 return "cd/pushd outside the repo or seat TMPDIR is off limits"
+            cwd = dest_real
+            continue
+        # Contain ln targets inside realpath(REPO) or realpath(own_tmp) (closes 1-line ln && cat escapes)
+        if cmd == "ln":
+            ln_args = [a for a in seg[cidx + 1:] if a != "--" and not a.startswith("-")]
+            if ln_args:
+                tgt_raw = _expand_shell_vars(ln_args[0])
+                tgt_abs = os.path.normpath(tgt_raw if os.path.isabs(tgt_raw) else os.path.join(cwd, tgt_raw))
+                tgt_real = os.path.realpath(tgt_abs)
+                if not (_inside_dir(tgt_real, repo_real) or _inside_dir(tgt_real, own_tmp_real)):
+                    return "symlinks targeting outside the repo or seat TMPDIR are off limits"
 
         for idx, raw in _candidate_strings(seg):
             s = _expand_shell_vars(raw).strip()
             if not s:
                 continue
-            # Cross-seat df-<other> name anywhere (catches /tmp//df-other, $TMPDIR/../df-other, cd /tmp)
             if other_tmp_rx and other_tmp_rx.search(s):
                 return "other seats' temp directories are off limits"
-            # Block /tmp globs outside the seat's own TMPDIR (catches /tmp/d*/x and /tmp/df-*/*)
             norm_s = os.path.normpath(s) if s.startswith("/") else s
             if norm_s.startswith("/tmp/") and any(ch in s for ch in "*?["):
                 if not norm_s.startswith(own_tmp.rstrip("/") + "/"):
                     return "cross-seat temp wildcard forbidden"
-            # Resolve path candidates against REPO and match against kickoff_roots
             if kickoff_roots and ("/" in s or ".." in s or s.startswith("~")):
                 cands = []
                 if os.path.isabs(s):
                     cands.append(os.path.normpath(s))
                     cands.append(os.path.realpath(s))
                 else:
-                    joined = os.path.normpath(os.path.join(repo_real, s))
+                    joined = os.path.normpath(os.path.join(cwd, s))
                     cands.append(joined)
                     cands.append(os.path.realpath(joined))
                 for cand in cands:
                     for root in kickoff_roots:
                         if _inside_dir(cand, root):
                             return "kickoff specs are off limits (lead receives dispatches via bin/turn)"
-            # Also catch raw string mentions of kickoff_roots (even without leading / in weird flags)
             for root in kickoff_roots:
                 if re.search(re.escape(root) + r"(?=$|[\s/'\":;|&)])", s):
                     return "kickoff specs are off limits (lead receives dispatches via bin/turn)"
@@ -380,8 +419,10 @@ def check_deny(words, pipeline):
                     if arg.startswith("-"):
                         continue
                     if ":" in arg:
-                        rhs = arg.split(":", 1)[1].lstrip("/")
-                        if rhs.startswith("verification") or (rhs.startswith("review/") and not BUILDER_REVIEW_ALLOW_RX.fullmatch(os.path.normpath(rhs))):
+                        rhs = os.path.normpath(arg.rsplit(":", 1)[1].lstrip("/")).replace("\\", "/")
+                        if rhs == "verification" or rhs.startswith("verification/") or (
+                            (rhs == "review" or rhs.startswith("review/")) and not BUILDER_REVIEW_ALLOW_RX.fullmatch(rhs)
+                        ):
                             return "outside the builder's view"
                     elif _git_object_type(arg) in ("blob", "tree"):
                         return "git show on raw blob/tree hashes is not available to the builder"
@@ -393,12 +434,16 @@ def check_deny(words, pipeline):
             return "run git as `bin/run <id> -- git <subcommand> ...` (no pipelines, wrappers or nested shells)"
     return None
 
+
 def rewrite_git_for_builder(words):
     g = git_sub(words)
     if SEAT != "core-builder" or not g or g[1] not in GIT_READ_HISTORY or g[1] == "blame":
         return words                                 # blame takes exactly one file, no pathspec list
-    return words + ([] if "--" in words else ["--"]) + [":(exclude)verification", ":(exclude)review/stage-*/receipts", ":(exclude)review/stage-*/state.json"]
-
+    return words + ([] if "--" in words else ["--"]) + [
+        ":(exclude)verification",
+        ":(glob,exclude)review/stage-*/receipts/**",
+        ":(glob,exclude)review/stage-*/state.json",
+    ]
 
 def allow_entry(words, pipeline):
     if words is None:
