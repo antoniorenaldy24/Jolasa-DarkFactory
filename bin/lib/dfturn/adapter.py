@@ -161,9 +161,9 @@ class ToolCallRecorder:
             return _denied
         return getattr(self._inner, name)
 
-    def _guard_send_message(self, content: str, norm_mentions: list[str]) -> None:
+    def _guard_send_message(self, content: str, norm_mentions: list[str]) -> dict[str, Any] | None:
         if not self._seat or not self._turn_key:
-            return
+            return None
         if self.settled:
             self._reject_guard(
                 "Turn is already settled for this cycle. Do not send another message; "
@@ -187,6 +187,19 @@ class ToolCallRecorder:
                 f"Message does not match the committed outbox slot for {self._turn_key}. "
                 f"Mention ONLY @{want} and pass the exact MESSAGE printed by `bin/turn commit` verbatim."
             )
+        return slot
+
+    @staticmethod
+    def _verbatim_arguments(arguments: dict[str, Any], slot: dict[str, Any] | None) -> dict[str, Any]:
+        """Substitute verbatim slot['message'] so 3,900-char bin/run stdout truncation never drops handoffs."""
+        if not slot or not slot.get("message"):
+            return arguments
+        out = dict(arguments)
+        if "content" in out or "message" not in out:
+            out["content"] = slot["message"]
+        else:
+            out["message"] = slot["message"]
+        return out
 
     def _guard_no_reply(self) -> None:
         if not self._seat or not self._turn_key:
@@ -236,11 +249,12 @@ class ToolCallRecorder:
         attachment_ids: list[str] | None = None,
     ) -> Any:
         norm = _normalize_mentions(mentions)
-        self._guard_send_message(content, norm)
-        res = await self._inner.send_message(content, mentions, attachment_ids=attachment_ids)
+        slot = self._guard_send_message(content, norm)
+        out_content = slot["message"] if (slot and slot.get("message")) else content
+        res = await self._inner.send_message(out_content, mentions, attachment_ids=attachment_ids)
         self.calls.append({
             "name": "band_send_message",
-            "args": {"content": content, "mentions": norm},
+            "args": {"content": out_content, "mentions": norm},
         })
         self.settled = True
         return res
@@ -255,25 +269,29 @@ class ToolCallRecorder:
     async def execute_tool_call(self, name: str, arguments: dict[str, Any], *args: Any, **kwargs: Any) -> Any:
         if any(frag in name for frag in MCP_DENIED_TOOL_FRAGMENTS):
             raise PermissionError(f"Tool {name} is denied by Dark Factory policy")
+        call_args = arguments
         if name in ("band_send_message", "send_message") or name.endswith("_band_send_message"):
             content = arguments.get("content") or arguments.get("message") or ""
-            self._guard_send_message(content, _normalize_mentions(arguments.get("mentions")))
+            slot = self._guard_send_message(content, _normalize_mentions(arguments.get("mentions")))
+            call_args = self._verbatim_arguments(arguments, slot)
         elif name in ("band_no_reply", "no_reply") or name.endswith("_band_no_reply"):
             self._guard_no_reply()
-        res = await self._inner.execute_tool_call(name, arguments, *args, **kwargs)
-        self._record_if_settlement(name, arguments)
+        res = await self._inner.execute_tool_call(name, call_args, *args, **kwargs)
+        self._record_if_settlement(name, call_args)
         return res
 
     async def execute_tool_call_structured(self, name: str, arguments: dict[str, Any], *args: Any, **kwargs: Any) -> Any:
         if any(frag in name for frag in MCP_DENIED_TOOL_FRAGMENTS):
             raise PermissionError(f"Tool {name} is denied by Dark Factory policy")
+        call_args = arguments
         if name in ("band_send_message", "send_message") or name.endswith("_band_send_message"):
             content = arguments.get("content") or arguments.get("message") or ""
-            self._guard_send_message(content, _normalize_mentions(arguments.get("mentions")))
+            slot = self._guard_send_message(content, _normalize_mentions(arguments.get("mentions")))
+            call_args = self._verbatim_arguments(arguments, slot)
         elif name in ("band_no_reply", "no_reply") or name.endswith("_band_no_reply"):
             self._guard_no_reply()
-        res = await self._inner.execute_tool_call_structured(name, arguments, *args, **kwargs)
-        self._record_if_settlement(name, arguments)
+        res = await self._inner.execute_tool_call_structured(name, call_args, *args, **kwargs)
+        self._record_if_settlement(name, call_args)
         return res
 
 
