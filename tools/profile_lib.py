@@ -142,6 +142,10 @@ def validate_profile_dir(pdir: str, *, cfg_dir: str | None = None) -> list[str]:
         spec = seats_map[seat]
         if spec.get("routing") not in ("open-weight", "proprietary"):
             errs.append(f"profile.json: {seat}.routing must be open-weight or proprietary")
+        elif spec["routing"] == "open-weight":
+            ord_list = spec.get("order")
+            if not isinstance(ord_list, list) or not ord_list or not all(isinstance(x, str) and x for x in ord_list):
+                errs.append(f"profile.json: {seat}.order must be a non-empty list of provider names")
         cpath = os.path.join(cdir, f"opencode-{seat}.json")
         try:
             cfg = json.load(open(cpath, encoding="utf-8"))

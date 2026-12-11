@@ -40,8 +40,9 @@ ROLE = {
    "verdict line": r"`VERDICT: APPROVED` or `VERDICT: POLISH`", "1-5 changes": r"1 to 5 numbered", "max 1 polish": r"at most 1 polish cycle per stage",
    "NO_PROGRESS breaker": r"--action CRAFT_APPROVED --reason NO_PROGRESS", "four axes": r"on four axes"},
 }
-# V1.3.4 ADR-009: per-seat `Harness:` / `Model:` / `Effort:` lines follow the active profile.
-HOST_ROOT = os.path.join(HERE, "..", "host")
+# V1.3.4 ADR-009: per-seat `Harness:` / `Model:` / `Effort:` lines follow the target repo's active
+# profile when present, or fall back to strict structural validation for standalone mandate dirs.
+HOST_ROOT = os.path.join(os.path.dirname(os.path.abspath(BASE.rstrip("/\\"))), "host")
 ACTIVE_PROF = pl.load_profile(HOST_ROOT) if os.path.isfile(os.path.join(HOST_ROOT, "opencode", "ACTIVE")) else None
 TITLE = r"^# MANDATE @{seat} \(standing, task-agnostic, V\d+\.\d+\.\d+\)$"
 ok = True
@@ -52,8 +53,10 @@ for f, inv in ROLE.items():
     want_hdr = pl.expected_mandate_header(ACTIVE_PROF["seats"][f]) if ACTIVE_PROF else None
     if want_hdr:
         if L[:3] != want_hdr: errs.append("header lines 1-3 must be " + " / ".join(want_hdr))
-    elif len(L) < 3 or L[0] != "Harness: OpenCode" or not L[1].startswith("Model: ") or ":" in L[1][7:] or not L[2].startswith("Effort: "):
-        errs.append("header lines 1-3 must be Harness / Model / Effort")
+    elif (len(L) < 3 or L[0] != "Harness: OpenCode"
+          or not L[1].startswith("Model: ") or not pl.MODEL_ID_RX.fullmatch(L[1][7:].strip())
+          or not L[2].startswith("Effort: ") or not L[2][8:].strip()):
+        errs.append("header lines 1-3 must be Harness: OpenCode / Model: <vendor>/<id> / Effort: <effort>")
     if len(L) < 4 or not re.match(TITLE.format(seat=re.escape(f)), L[3]): errs.append("line 4 must be the versioned MANDATE title")
     # `stage-<n>/x` reads as the endpoint `/x` to the organizers' vocabulary scan; write stage-N/.
     if "stage-<" in s: errs.append("stage-< notation (use stage-N/)")

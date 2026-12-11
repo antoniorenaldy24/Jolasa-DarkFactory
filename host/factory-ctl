@@ -132,6 +132,7 @@ cmd_start() {
     local oc_pid="${RUN_DIR}/opencode-${seat}.pid"
     local seat_tmp="/tmp/df-${seat}"
     mkdir -p -m 0700 "$seat_tmp"
+    chmod 0700 "$seat_tmp"
     (
       cd "$repo"
       unset BAND_API_KEY BAND_API_KEY_LEAD_ARCHITECT BAND_API_KEY_CORE_BUILDER BAND_API_KEY_GATE_VERIFIER BAND_API_KEY_CRAFT_REVIEWER
@@ -182,6 +183,7 @@ cmd_start() {
     local ad_pid="${RUN_DIR}/adapter-${seat}.pid"
     local seat_tmp="/tmp/df-${seat}"
     mkdir -p -m 0700 "$seat_tmp"
+    chmod 0700 "$seat_tmp"
     (
       cd "$repo"
       export TMPDIR="$seat_tmp"
@@ -421,7 +423,9 @@ cmd_doctor() {
     if [[ ! -f "${HOST_DIR}/factory-ctl" ]] || ! cmp -s "${repo}/host/factory-ctl" "${HOST_DIR}/factory-ctl"; then
       drift+=("factory-ctl")
     fi
-    if [[ -n "$pdir" && -f "${pdir}/profile.json" ]]; then
+    if [[ -z "$pdir" || ! -f "${pdir}/profile.json" ]]; then
+      fail "repo host/opencode/ACTIVE or profile '${repo_prof:-<missing>}' is missing"
+    else
       if [[ ! -f "${HOST_DIR}/profile.json" ]] || ! cmp -s "${pdir}/profile.json" "${HOST_DIR}/profile.json"; then
         drift+=("profile.json")
       fi
@@ -431,11 +435,11 @@ cmd_doctor() {
           drift+=("opencode-${seat}.json")
         fi
       done
-    fi
-    if [[ "${#drift[@]}" -eq 0 ]]; then
-      ok "installed host files equal repo host/ templates (profile=${repo_prof})"
-    else
-      warn "installed host files differ from repo host/: ${drift[*]} (jalankan: host/install.sh)"
+      if [[ "${#drift[@]}" -eq 0 ]]; then
+        ok "installed host files equal repo host/ templates (profile=${repo_prof})"
+      else
+        warn "installed host files differ from repo host/: ${drift[*]} (jalankan: host/install.sh)"
+      fi
     fi
   fi
 

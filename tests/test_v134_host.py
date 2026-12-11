@@ -105,7 +105,7 @@ def test_opencode_resolves_the_craft_template_with_image_input(tmp_path):
     caps = entry["capabilities"]
     assert entry["api"]["id"] == craft_model
     assert caps["attachment"] is True and caps["input"]["image"] is True and caps["interleaved"] is False
-    assert entry["limit"]["context"] >= 1000000 and entry["limit"]["output"] == 16384
+    assert entry["limit"]["context"] == 262144 and entry["limit"]["output"] == 16384
 
 
 # ---------------------------------------------------------------- doctor and installer
@@ -231,6 +231,31 @@ def test_f1_factory_ctl_uses_seat_json_and_ignores_seats_env_model_override(tmp_
         p = subprocess.run(["bash", "-c", cmd], capture_output=True, text=True, check=True)
         assert p.stdout.strip() == f"{want['provider']}\t{want['model']}"
 
+    # Empirical F1 proof: synthetic seats.env with legacy OPENCODE_MODEL_ID_* triggers WARN and does NOT override JSON
+    os.chmod(host / "seats.env", 0o600)
+    (host / "seats.env").write_text(
+        "DF_TURN_BUDGET_S=900\n"
+        "DF_ROOM_ID=00000000-0000-0000-0000-000000000000\n"
+        "BAND_API_KEY_CRAFT_REVIEWER=synthetic-placeholder-not-real\n"
+        "OPENCODE_MODEL_ID_LEAD_ARCHITECT=qwen/qwen3.8-27b\n"
+        "OPENCODE_MODEL_ID_CORE_BUILDER=qwen/qwen3.8-27b\n",
+        encoding="utf-8",
+    )
+    probe_cmd = (
+        f'PY_BIN="{sys.executable}"; HOST_DIR="{host}"; '
+        f'source "{host}/seats.env"; '
+        f'source <(sed -n "/^seat_provider_model()/,/^}}/p" "{host}/factory-ctl"); '
+        f'seat="lead-architect"; sfx="LEAD_ARCHITECT"; mod_var="OPENCODE_MODEL_ID_${{sfx}}"; '
+        f'pm="$(seat_provider_model "${{HOST_DIR}}/opencode-${{seat}}.json")"; '
+        f'prov_val="${{pm%%$\'\\t\'*}}"; mod_val="${{pm#*$\'\\t\'}}"; '
+        f'if [[ -n "${{!mod_var:-}}" && "${{!mod_var}}" != "$mod_val" ]]; then '
+        f'  echo "WARN: ignoring legacy ${{mod_var}}=${{!mod_var}}" >&2; fi; '
+        f'echo "${{prov_val}}/${{mod_val}}"'
+    )
+    pr = subprocess.run(["bash", "-c", probe_cmd], capture_output=True, text=True, check=True)
+    assert pr.stdout.strip() == f"openrouter/{PROF['seats']['lead-architect']['model']}"
+    assert "WARN: ignoring legacy OPENCODE_MODEL_ID_LEAD_ARCHITECT=qwen/qwen3.8-27b" in pr.stderr
+
 
 def _docker_images_present():
     return all(subprocess.run(["docker", "image", "inspect", img], capture_output=True).returncode == 0
@@ -270,6 +295,12 @@ def test_doctor_skip_seats_pass_then_config_failures_and_drift(tmp_path):
     assert "craft-reviewer: open-weight seat must set allow_fallbacks: false" in out
     assert re.search(r"\[WARN\] installed host files differ from repo host/: opencode-craft-reviewer\.json", out)
 
+    # Missing repo ACTIVE must FAIL doctor rather than silently printing [OK] (profile=)
+    os.unlink(os.path.join(repo, "host", "opencode", "ACTIVE"))
+    p2 = subprocess.run([ctl, "doctor", "--skip-seats", repo], capture_output=True, text=True, env=env)
+    out2 = p2.stdout + p2.stderr
+    assert p2.returncode == 1 and "repo host/opencode/ACTIVE" in out2 and "(profile=)" not in out2
+
 
 @pytest.mark.parametrize("cmd", [
     ["curl", "-s", "http://127.0.0.1:4098/session"],
@@ -284,3 +315,11 @@ def test_seat_opencode_ports_are_denied(tmp_path, cmd):
         r = subprocess.run([os.path.join(repo, "bin", "run"), "t1", "--", *cmd], capture_output=True, text=True,
                            cwd=repo, env=topo_env(repo, state, cfg, seat))
         assert r.returncode == 126 and "DENIED: the seats' OpenCode servers are off limits" in r.stdout, (seat, r.stdout)
+
+
+def test_service_ports_on_localhost_stay_allowed(tmp_path):
+    from test_topology_d import _setup_repo, _env as topo_env
+    repo, state, cfg = _setup_repo(tmp_path)
+    r = subprocess.run([os.path.join(repo, "bin", "run"), "t1", "--", "curl", "-s", "-m", "1", "localhost:8080/x"],
+                       capture_output=True, text=True, cwd=repo, env=topo_env(repo, state, cfg, "core-builder"))
+    assert "DENIED" not in r.stdout

@@ -217,3 +217,31 @@ def test_bin_run_gives_children_a_tmpdir(tmp_path):
             break
         time.sleep(0.1)
     assert log.read_text().strip() == "bg-ok"
+
+
+def test_lint12_standalone_mandates_accepts_other_profile_and_rejects_malformed(tmp_path):
+    standalone = tmp_path / "standalone_mandates"
+    shutil.copytree(MANDATES, standalone)
+    lead_p = standalone / "lead-architect.md"
+    lead_p.write_text(lead_p.read_text(encoding="utf-8").replace(
+        f"Model: {ACTIVE_PROF['seats']['lead-architect']['model']}\n",
+        "Model: anthropic/claude-opus-5.5\n", 1
+    ), encoding="utf-8")
+    p_ok = subprocess.run([sys.executable, os.path.join(ROOT, "tools", "lint12.py"), str(standalone) + "/"],
+                          capture_output=True, text=True, env=_env())
+    assert p_ok.returncode == 0, p_ok.stdout + p_ok.stderr
+
+    lead_p.write_text(lead_p.read_text(encoding="utf-8").replace(
+        "Model: anthropic/claude-opus-5.5\nEffort: default\n",
+        "Model: \nEffort: \n", 1
+    ), encoding="utf-8")
+    builder_p = standalone / "core-builder.md"
+    builder_p.write_text(builder_p.read_text(encoding="utf-8").replace(
+        f"Model: {ACTIVE_PROF['seats']['core-builder']['model']}\n",
+        "Model: not-vendor-slash-id\n", 1
+    ), encoding="utf-8")
+    p_bad = subprocess.run([sys.executable, os.path.join(ROOT, "tools", "lint12.py"), str(standalone) + "/"],
+                           capture_output=True, text=True, env=_env())
+    assert p_bad.returncode == 1
+    assert "lead-architect" in p_bad.stdout and "header lines 1-3" in p_bad.stdout
+    assert "core-builder" in p_bad.stdout and "header lines 1-3" in p_bad.stdout

@@ -61,6 +61,14 @@ def test_validator_rejects_protocol_and_security_violations():
     bad.pop("small_model")
     assert any("small_model" in e for e in pl.validate_seat_config("core-builder", bad, b_spec))
 
+    # 2b. unpaired limit.output (missing context) or missing output
+    bad = copy.deepcopy(b_cfg)
+    bad["provider"]["openrouter"]["models"]["xiaomi/mimo-v2.6-pro"]["limit"] = {"output": 16384}
+    assert any("limit must pair" in e for e in pl.validate_seat_config("core-builder", bad, b_spec))
+    bad = copy.deepcopy(b_cfg)
+    bad["provider"]["openrouter"]["models"]["xiaomi/mimo-v2.6-pro"]["limit"] = {"context": 262144}
+    assert any("limit must pair" in e for e in pl.validate_seat_config("core-builder", bad, b_spec))
+
     # 3. quantizations filter on open-weight seat forbidden
     bad = copy.deepcopy(b_cfg)
     bad["provider"]["openrouter"]["models"]["xiaomi/mimo-v2.6-pro"]["options"]["provider"]["quantizations"] = ["fp8"]
@@ -148,6 +156,30 @@ def test_opencode_resolves_all_c17a_ow_seat_configs_live(tmp_path, seat):
     caps = entry["capabilities"]
     assert entry["api"]["id"] == model
     assert caps["interleaved"] is False
-    assert entry["limit"]["context"] == 1048576 and entry["limit"]["output"] == 16384
+    want_ctx = 131072 if seat == "gate-verifier" else 262144
+    assert entry["limit"]["context"] == want_ctx and entry["limit"]["output"] == 16384
     if seat == "craft-reviewer":
         assert caps["attachment"] is True and caps["input"]["image"] is True
+
+
+def test_profile_dir_rejects_missing_open_weight_order(tmp_path):
+    pdir = tmp_path / "bad-prof"
+    shutil.copytree(pl.profile_dir(HOST, "c17a-ow"), pdir)
+    prof = json.loads((pdir / "profile.json").read_text(encoding="utf-8"))
+    prof["seats"]["core-builder"]["order"] = []
+    (pdir / "profile.json").write_text(json.dumps(prof, indent=2), encoding="utf-8")
+    errs = pl.validate_profile_dir(str(pdir))
+    assert any("core-builder.order" in e for e in errs), errs
+
+
+def test_profile_switch_prevalidates_freeze_without_partial_writes(tmp_path):
+    repo = tmp_path / "repo"
+    for rel in ("host", "mandates"):
+        shutil.copytree(os.path.join(ROOT, rel), repo / rel, ignore=shutil.ignore_patterns("__pycache__"))
+    (repo / "FREEZE.md").write_text("# broken freeze with no mandate entries\n", encoding="utf-8")
+    before_active = (repo / "host" / "opencode" / "ACTIVE").read_text(encoding="utf-8")
+    before_lead = (repo / "mandates" / "lead-architect.md").read_text(encoding="utf-8")
+    errs = ps.switch_profile(str(repo), "c17b-hybrid")
+    assert errs and any("FREEZE.md missing entry" in e for e in errs)
+    assert (repo / "host" / "opencode" / "ACTIVE").read_text(encoding="utf-8") == before_active
+    assert (repo / "mandates" / "lead-architect.md").read_text(encoding="utf-8") == before_lead

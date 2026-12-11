@@ -254,8 +254,9 @@ def validate_req_lineage(ledger: dict, live: dict[str, dict], seen: set[str]) ->
             prior = live[rid]
             drifted = [f for f in ("observable", "check") if _ws(info[f]) != _ws(prior[f])]
             if drifted:
+                exp = "; ".join(f"expected {f}={_ws(prior[f])[:120]!r}" for f in drifted)
                 errs.append(
-                    f"BASELINE {rid} drifted on {' and '.join(drifted)} vs prior stage; "
+                    f"BASELINE {rid} drifted on {' and '.join(drifted)} vs prior stage ({exp}); "
                     f"keep prior observable/check verbatim (or omit the row so bin/turn carries it forward) "
                     f"or mark {rid} CHANGED if the dispatch changed it"
                 )

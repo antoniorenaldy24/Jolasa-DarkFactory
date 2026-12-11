@@ -33,7 +33,7 @@ Profile bundles live under `host/opencode/profiles/<name>/` (`profile.json` + fo
 Key invariants enforced by `tools/profile_lib.py`, `tools/lint12.py`, `host/install.sh`, and `host/factory-ctl`:
 
 1. **Per-seat JSON is SSOT (closes audit F1):** `factory-ctl start` reads `provider_id` and `model_id` strictly from `opencode-<seat>.json`. Legacy `OPENCODE_MODEL_ID_*` entries in `seats.env` are ignored with a warning and can no longer override the installed profile.
-2. **OpenCode 1.19.6 config safety:** `small_model == model` on every seat; no colon suffix (`:exacto`); paired `limit.context` + `limit.output` matching live registry limits (`1048576` / `1000000`, output `16384`); no `interleaved` or `reasoning` overrides.
+2. **OpenCode 1.19.6 config safety:** `small_model == model` on every seat; no colon suffix (`:exacto`); paired `limit.context` + `limit.output` (`262144` for Kimi/MiMo, `131072` for DS Flash, `1000000`/`1048576` for proprietary; output `16384`); no `interleaved` or `reasoning` overrides.
 3. **Mandate header parity:** `host/install.sh --profile <name>` refuses installation unless committed `mandates/*.md` lines 1-3 match the target profile (`Harness: OpenCode`, `Model: <seat model>`, `Effort: default`).
 
 ## 4. Security & Correctness Hardening Included in Batch 1 (F1-F6, A6-sec)

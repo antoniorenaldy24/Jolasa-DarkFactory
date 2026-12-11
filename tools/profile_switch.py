@@ -31,6 +31,15 @@ def switch_profile(repo: str, name: str, *, check_only: bool = False) -> list[st
 
     pdir = pl.profile_dir(host_root, name)
     prof = pl.load_profile(host_root, name)
+    freeze_path = os.path.join(repo, "FREEZE.md")
+    try:
+        ftext = open(freeze_path, encoding="utf-8").read()
+    except OSError as exc:
+        return [f"FREEZE.md: {exc}"]
+    for seat in pl.SEATS:
+        rel = f"mandates/{seat}.md"
+        if not re.search(rf"^[0-9a-f]{{64}}  {re.escape(rel)}$", ftext, re.M):
+            return [f"FREEZE.md missing entry for {rel}"]
     drifts: list[str] = []
 
     active_path = os.path.join(host_root, "opencode", "ACTIVE")
@@ -63,8 +72,6 @@ def switch_profile(repo: str, name: str, *, check_only: bool = False) -> list[st
                 with open(mpath, "w", encoding="utf-8", newline="\n") as f:
                     f.write(new_text)
 
-    freeze_path = os.path.join(repo, "FREEZE.md")
-    ftext = open(freeze_path, encoding="utf-8").read()
     updated = ftext
     for seat in pl.SEATS:
         rel = f"mandates/{seat}.md"
