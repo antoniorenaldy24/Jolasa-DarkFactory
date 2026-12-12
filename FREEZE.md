@@ -28,7 +28,7 @@ Cek: `sha256sum -c` dengan baris-baris di blok bawah (jalankan dari root paket).
 
 ```
 49174410d0b8a13b060a568b2176acbfba01cc3c2723cd1d4b8bfb2d058635ff  mandates/lead-architect.md
-bcb4de22360d0ae92225abb5cef76bfff5899356a48a534f4e9b555f3f94984d  mandates/core-builder.md
+f6ac951fa857f1edde12b4166e84d3a70eaf94a44bf4704119e901c95667229d  mandates/core-builder.md
 d0652ef47e4fb4d6b8f185c7d7b99e6e38c1fb5b1d34b69e6ea84236fa595902  mandates/gate-verifier.md
 6a30cc7150723f6effd1d4aa7c96cddd123f60be0d5c86226c345b8beb7e43fb  STAGE2-INFRASTRUCTURE-CONTRACT.md
 7e2c551dc047aa3adfdcde2c4cffd55be0feb7f31dbdc828c33cad0fd07a0a0b  ref/bin/run

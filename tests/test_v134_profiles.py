@@ -41,7 +41,7 @@ def test_active_file_defaults_to_c17a_ow():
     assert pl.active_profile_name(HOST) == "c17a-ow"
     prof = pl.load_profile(HOST)
     assert prof["seats"]["lead-architect"]["model"] == "moonshotai/kimi-k3.1-pro"
-    assert prof["seats"]["core-builder"]["model"] == "xiaomi/mimo-v2.6-pro"
+    assert prof["seats"]["core-builder"]["model"] == "moonshotai/kimi-k3.1-pro"
     assert prof["seats"]["gate-verifier"]["model"] == "deepseek/deepseek-v4.1-flash-1017"
     assert prof["seats"]["craft-reviewer"]["model"] == "moonshotai/kimi-k3.1-pro"
 
@@ -53,7 +53,7 @@ def test_validator_rejects_protocol_and_security_violations():
 
     # 1. :exacto suffix forbidden
     bad = copy.deepcopy(b_cfg)
-    bad["model"] = "openrouter/xiaomi/mimo-v2.6-pro:exacto"
+    bad["model"] = "openrouter/moonshotai/kimi-k3.1-pro:exacto"
     assert any("colon" in e for e in pl.validate_seat_config("core-builder", bad, b_spec))
 
     # 2. missing small_model
@@ -63,20 +63,20 @@ def test_validator_rejects_protocol_and_security_violations():
 
     # 2b. unpaired limit.output (missing context) or missing output
     bad = copy.deepcopy(b_cfg)
-    bad["provider"]["openrouter"]["models"]["xiaomi/mimo-v2.6-pro"]["limit"] = {"output": 16384}
+    bad["provider"]["openrouter"]["models"]["moonshotai/kimi-k3.1-pro"]["limit"] = {"output": 16384}
     assert any("limit must pair" in e for e in pl.validate_seat_config("core-builder", bad, b_spec))
     bad = copy.deepcopy(b_cfg)
-    bad["provider"]["openrouter"]["models"]["xiaomi/mimo-v2.6-pro"]["limit"] = {"context": 262144}
+    bad["provider"]["openrouter"]["models"]["moonshotai/kimi-k3.1-pro"]["limit"] = {"context": 262144}
     assert any("limit must pair" in e for e in pl.validate_seat_config("core-builder", bad, b_spec))
 
     # 3. quantizations filter on open-weight seat forbidden
     bad = copy.deepcopy(b_cfg)
-    bad["provider"]["openrouter"]["models"]["xiaomi/mimo-v2.6-pro"]["options"]["provider"]["quantizations"] = ["fp8"]
+    bad["provider"]["openrouter"]["models"]["moonshotai/kimi-k3.1-pro"]["options"]["provider"]["quantizations"] = ["fp8"]
     assert any("quantizations" in e for e in pl.validate_seat_config("core-builder", bad, b_spec))
 
     # 4. allow_fallbacks=True on open-weight seat forbidden
     bad = copy.deepcopy(b_cfg)
-    bad["provider"]["openrouter"]["models"]["xiaomi/mimo-v2.6-pro"]["options"]["provider"]["allow_fallbacks"] = True
+    bad["provider"]["openrouter"]["models"]["moonshotai/kimi-k3.1-pro"]["options"]["provider"]["allow_fallbacks"] = True
     assert any("allow_fallbacks" in e for e in pl.validate_seat_config("core-builder", bad, b_spec))
 
     # 5. missing F3 Layer 1 denies

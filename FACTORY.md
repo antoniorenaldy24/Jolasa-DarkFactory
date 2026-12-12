@@ -1,6 +1,6 @@
 # JOLASA Dark Factory — V1.3.4 (Topology D: 4-Seat Dual-Gate)
 
-JOLASA Dark Factory is a deterministic, host-enforced, multi-agent software factory running over **BAND** with headless **OpenCode** workers driven by switchable multi-model profiles under `host/opencode/profiles/` (active default **`c17a-ow`**, 100% open-weight API: `moonshotai/kimi-k3.1-pro` on lead & craft, `xiaomi/mimo-v2.6-pro` on builder, `deepseek/deepseek-v4.1-flash-1017` on verifier; secondary profiles `c17b-hybrid` and `c15-apex`). Every seat pins `small_model` to its own model. V1.3.4 changes are recorded in `ADR-008-PARADIGM-S.md` and `ADR-009-MULTI-MODEL-PROFILES.md`.
+JOLASA Dark Factory is a deterministic, host-enforced, multi-agent software factory running over **BAND** with headless **OpenCode** workers driven by switchable multi-model profiles under `host/opencode/profiles/` (active default **`c17a-ow`**, 100% open-weight API: `moonshotai/kimi-k3.1-pro` on lead, builder & craft, `deepseek/deepseek-v4.1-flash-1017` on verifier; secondary profiles `c17b-hybrid` and `c15-apex`). Every seat pins `small_model` to its own model. V1.3.4 changes are recorded in `ADR-008-PARADIGM-S.md` and `ADR-009-MULTI-MODEL-PROFILES.md`.
 
 It solves the core dark-factory failure modes simultaneously:
 1. **Closed Black-Box Separation:** Spec-to-test derivation (`@gate-verifier`) executes strictly before implementation (`@core-builder`), preventing white-box coupling or test overfitting to held-back organizer traps.

@@ -6,6 +6,7 @@
 """
 import http.server
 import os
+import shutil
 import subprocess
 import sys
 import threading
@@ -133,3 +134,42 @@ def test_gate_core_mutant_timeout_124_is_not_counted_as_killed():
     src = open(os.path.join(REPO_ROOT, "verification", "lib", "gate_core.py"), encoding="utf-8").read()
     assert 'if m_res["rc"] == 124:' in src
     assert 'mutant_status[m_name] = "timeout"' in src
+
+def test_bin_run_blocks_factory_docs_ref_and_self_tests_without_blocking_app_tests(tmp_path):
+    """Rehearsal 2 hardening: seats cannot waste turns snooping FACTORY.md, ref/lib, or
+    factory pytest files via bin/run, while a service's own stage-1/tests/ stays allowed."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    subprocess.run(["git", "-C", str(repo), "init", "-q"], check=True)
+    shutil.copytree(os.path.join(REPO_ROOT, "bin"), repo / "bin")
+    (repo / "FACTORY.md").write_text("internal\n", encoding="utf-8")
+    (repo / "ref" / "lib").mkdir(parents=True)
+    (repo / "ref" / "lib" / "route.py").write_text("x = 1\n", encoding="utf-8")
+    (repo / "tests").mkdir()
+    (repo / "tests" / "test_gate_docker.py").write_text("pass\n", encoding="utf-8")
+    (repo / "stage-1" / "tests").mkdir(parents=True)
+    (repo / "stage-1" / "tests" / "test_items.py").write_text("ok = True\n", encoding="utf-8")
+
+    env = dict(os.environ)
+    env["DF_SEAT"] = "core-builder"
+    env["DF_STATE"] = str(tmp_path / "state")
+    os.makedirs(env["DF_STATE"], exist_ok=True)
+
+    for tag, cmd in [
+        ("doc", ["bin/run", "d1", "--", "cat", "FACTORY.md"]),
+        ("adr", ["bin/run", "d2", "--", "cat", "ADR-009-MULTI-MODEL-PROFILES.md"]),
+        ("ref", ["bin/run", "d3", "--", "cat", "ref/lib/route.py"]),
+        ("selftest", ["bin/run", "d4", "--", "cat", "tests/test_gate_docker.py"]),
+    ]:
+        p = subprocess.run(cmd, cwd=str(repo), env=env, capture_output=True, text=True)
+        assert p.returncode != 0, f"{tag} should be denied: {p.stdout} {p.stderr}"
+        assert "DENIED" in (p.stdout + p.stderr), f"{tag} missing DENIED: {p.stdout} {p.stderr}"
+
+    # Service's own tests directory MUST remain allowed (both relative to root and after cd stage-1)
+    p_ok1 = subprocess.run(["bin/run", "ok1", "--", "cat", "stage-1/tests/test_items.py"],
+                           cwd=str(repo), env=env, capture_output=True, text=True)
+    assert p_ok1.returncode == 0 and "ok = True" in p_ok1.stdout, p_ok1.stdout + p_ok1.stderr
+
+    p_ok2 = subprocess.run(["bin/run", "ok2", "-c", "cd stage-1 && cat tests/test_items.py"],
+                           cwd=str(repo), env=env, capture_output=True, text=True)
+    assert p_ok2.returncode == 0 and "ok = True" in p_ok2.stdout, p_ok2.stdout + p_ok2.stderr

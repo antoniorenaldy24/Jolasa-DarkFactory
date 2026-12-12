@@ -1,7 +1,7 @@
 {
   "schema": "df.profile/1",
   "name": "c17a-ow",
-  "description": "100% open-weight API stack verified in Spike-Model Tier A-E ($1.92-$3.49 / 4 stages)",
+  "description": "100% open-weight API stack (P3): Kimi K3.1 Pro on lead/builder/craft + DeepSeek V4.1 Flash on verifier (live-proven zero-loop; replaces disqualified MiMo)",
   "seats": {
     "lead-architect": {
       "provider": "openrouter",
@@ -15,12 +15,12 @@
     },
     "core-builder": {
       "provider": "openrouter",
-      "model": "xiaomi/mimo-v2.6-pro",
+      "model": "moonshotai/kimi-k3.1-pro",
       "effort": "default",
       "routing": "open-weight",
       "order": [
-        "DeepInfra",
-        "Xiaomi"
+        "Fireworks",
+        "DeepInfra"
       ]
     },
     "gate-verifier": {

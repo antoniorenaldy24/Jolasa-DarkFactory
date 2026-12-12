@@ -26,7 +26,7 @@ Profile bundles live under `host/opencode/profiles/<name>/` (`profile.json` + fo
 
 | Profile | `lead-architect` | `core-builder` | `gate-verifier` | `craft-reviewer` | Routing Policy | Est. 4-Stage Cost (`0.55x` / `1.0x`) |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| **`c17a-ow`** *(active)* | `moonshotai/kimi-k3.1-pro` | `xiaomi/mimo-v2.6-pro` | `deepseek/deepseek-v4.1-flash-1017` | `moonshotai/kimi-k3.1-pro` | Explicit `order`, `allow_fallbacks: false`, no `quantizations` | `$1.92` / `$3.49` |
+| **`c17a-ow`** *(active, P3)* | `moonshotai/kimi-k3.1-pro` | `moonshotai/kimi-k3.1-pro` | `deepseek/deepseek-v4.1-flash-1017` | `moonshotai/kimi-k3.1-pro` | Explicit `order`, `allow_fallbacks: false`, no `quantizations` | `$3.20` / `$5.80` |
 | **`c17b-hybrid`** | `anthropic/claude-opus-5.5` | `xiaomi/mimo-v2.6-pro` | `deepseek/deepseek-v4.1-flash-1017` | `google/gemini-4-hydrogen` | Proprietary omits `options`; OW pinned | `$3.39` / `$6.16` |
 | **`c15-apex`** | `anthropic/claude-opus-5.5` | `anthropic/claude-sonnet-5.5` | `google/gemini-4-hydrogen` | `google/gemini-4-neon` | Proprietary omits `options` (sticky cache) | `~$40-$48` (`1.0x`) |
 
@@ -50,3 +50,10 @@ Key invariants enforced by `tools/profile_lib.py`, `tools/lint12.py`, `host/inst
 
 - **A9 (`bin/lib/dfturn/handoff.py`, `engine.py`, `adapter.py`):** Deterministic commit-tree `== HANDOFF ==` reconstruction for live and REPLAY messages (credential-redacted, `@`-neutralized, header-escaped, 24,000-char cap) paired with verbatim `slot["message"]` delivery in `ToolCallRecorder` so `bin/run` stdout truncation never strips WO-scoped handoffs in BAND chat logs.
 - **A6 (`bin/release-check`, `bin/run`, `hookcheck.py`, `engine.py`, `mandates/craft-reviewer.md`):** Evolves Seat #4 into a Release Reviewer running the official isolated harness (`bin/run rel -- bin/release-check <N>`) with immediate Stage `N+1` probe deletion, zero raw stdout leakage, SIGINT/SIGTERM Docker delta cleanup, graceful `UNAVAILABLE` fallback, and hook-enforced byte-identical `review/stage-N/release-check.json` receipts (separate from `craft-review.md`'s 1-5 polish-item cap). `FREEZE.md` hash for `mandates/craft-reviewer.md` updated (`24/24` valid).
+
+## 6. Rehearsal Amendment (2026-12-12): `c17a-ow` Core-Builder Swap to P3 (`kimi-k3.1-pro`)
+
+Live Toy Rehearsals 1 and 2 on `f400247` exposed a disqualifying multi-turn agentic failure in `xiaomi/mimo-v2.6-pro` as `core-builder` despite clean single-turn Spike Tier B results:
+- **Rehearsal 1 (`df-rehearsal-toy`):** 118 calls (`$0.2129`), 151 shell calls vs 2 native `read` calls, 5-minute stall on `WO-01` step 3 (11,787 reasoning tokens), and two `NO_PROGRESS: 20 calls` failures (`WO-04`, `WO-04.r2a`).
+- **Rehearsal 2 (`df-rehearsal-toy2`, even with explicit native `read` guidance):** `WO-01` (29 steps, 331s) and `WO-01.r1a` (18 steps, 409s) both wrote **0 files** into `stage-1/`, snooped factory docs/tests via shell, and entered a degenerate hallucination loop (`bin/run zz/stop/last/really-stop -c 'true'`).
+- **Resolution (P3):** Replaced `core-builder` in `c17a-ow` with live-proven `moonshotai/kimi-k3.1-pro` (`["Fireworks", "DeepInfra"]`), retaining 100% open-weight API execution and cross-family builder/verifier separation (`kimi-k3.1-pro` vs `deepseek-v4.1-flash-1017`), and blocked factory internal docs/reference tree/self-tests in `bin/run` `DENY_ALL` without affecting `stage-N/tests/`.

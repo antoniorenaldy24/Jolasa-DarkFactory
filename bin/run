@@ -61,7 +61,11 @@ DENY_ALL = [(r"--no-verify", "hooks are mandatory"), (GIT_WRITE_TEXT, "git write
             (re.escape(STATE), "$DF_STATE is bin/turn's; use bin/* tools"),
             (r"\bbin/turn\s+(emergency|sweep)\b", "hook-only subcommand"),
             (r"\b(pkill|killall)\b", "pkill/killall forbidden on shared host (bin/run manages timeouts and process groups)"),
-            (r"\bkill\s+(?:-[A-Za-z0-9]+\s+)*-1\b", "broadcast kill forbidden")]
+            (r"\bkill\s+(?:-[A-Za-z0-9]+\s+)*-1\b", "broadcast kill forbidden"),
+            # V1.3.4 Rehearsal 2: prevent seats wasting turns snooping factory docs/ref/self-tests via shell
+            (r"\b(?:FACTORY|FREEZE|STAGE2-INFRASTRUCTURE-CONTRACT|V1\.2\.2-DISPOSITION|ADR-(?:TOPOLOGY-D|008-PARADIGM-S|009-MULTI-MODEL-PROFILES))\.md\b", "factory internal docs are off limits"),
+            (r"(?<![A-Za-z0-9_/-])ref/(?:lib|bin|tests|mandates)\b", "factory reference tree is off limits"),
+            (r"\btest_(?:gate_docker|topology_d|v134_[a-z0-9_]+|v133_[a-z0-9_]+|adapter_hooks|vendor_and_preflight|stage_init|hookcheck|turn_orchestration)\.py\b", "factory self-tests are off limits")]
 SEATS = ("lead-architect", "core-builder", "gate-verifier", "craft-reviewer")
 DEFAULT_KICKOFF_ROOTS = ("/home/wsl/kickoff", "/home/wsl/df-audit-bridge/refs")
 BUILDER_REVIEW_ALLOW_RX = re.compile(
