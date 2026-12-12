@@ -27,8 +27,8 @@ Pada Batch 2 (`A6`), `mandates/craft-reviewer.md` diperbarui menjadi Release Rev
 Cek: `sha256sum -c` dengan baris-baris di blok bawah (jalankan dari root paket).
 
 ```
-49174410d0b8a13b060a568b2176acbfba01cc3c2723cd1d4b8bfb2d058635ff  mandates/lead-architect.md
-f6ac951fa857f1edde12b4166e84d3a70eaf94a44bf4704119e901c95667229d  mandates/core-builder.md
+76b4102f68a50f3f0ca52962f91bbe060a9dbe85ad9462f17ef00dd5d10ecc50  mandates/lead-architect.md
+1a944f12bcd460dbfd6da006e72bf5581b9502beb8d043aa5aacc696f60e2931  mandates/core-builder.md
 d0652ef47e4fb4d6b8f185c7d7b99e6e38c1fb5b1d34b69e6ea84236fa595902  mandates/gate-verifier.md
 6a30cc7150723f6effd1d4aa7c96cddd123f60be0d5c86226c345b8beb7e43fb  STAGE2-INFRASTRUCTURE-CONTRACT.md
 7e2c551dc047aa3adfdcde2c4cffd55be0feb7f31dbdc828c33cad0fd07a0a0b  ref/bin/run
@@ -50,5 +50,5 @@ e46a9c5342f9ba7438a75d20c11d40cfb3f1aaced95246a71fe2eaeec4295576  ref/tests/test
 d9d6a4f8d79b49b7982bbb565ef9c874a613eb3f3880343fe2e08a605b290601  ref/tests/test_run_inbox.py
 23a69daaf5051243f28a00424905cc4b97470d1a161d209542662d7f368d9690  ref/tests/test_v121_regressions.py
 2b828ad91b232c598efc9c0af7997540f73dd9cc5337f3a06fa9e4523948ce6a  ref/tests/test_v122_regressions.py
-534803fcf6c225352f49f69b8794b04501f9728916e7595350c0314ebfe8d85e  mandates/craft-reviewer.md
+2dc68dec354b4c275a22af514124e181014a651447a9c987d06df2a6ca4e8021  mandates/craft-reviewer.md
 ```

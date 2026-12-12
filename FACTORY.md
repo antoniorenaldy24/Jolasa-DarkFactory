@@ -64,7 +64,8 @@ Ports are the `opencode serve` ports that `factory-ctl` assigns (`127.0.0.1` onl
    - `host/` holds the reviewed templates; `host/install.sh` installs them (backup first, manifest from `HEAD`, never touching `seats.env`).
    - `/opt/darkfactory/factory-ctl doctor --skip-seats` validates freeze checksums, manifest checksums, `lint12` invariants and mandate headers, the ADR-009 multi-model profile rules (`profile.json` + per-seat `opencode-*.json`, pinned `small_model`, no `:exacto`, F3/F4 isolation), drift against `host/`, pre-pulled base images & digests, and Docker sidecars, without opening `seats.env`.
    - `python3 tools/export_evidence.py --repo .` generates `EVIDENCE-SCORECARD.md` from committed plans, receipts, mutation smoke results, `375px` UI audits, and optional `room.json` telemetry.
-   - `python3 tools/submission_check.py <repo> --kickoff <package> --track <track>` runs the organizers' own `harness check` on the repo plus our stricter offline scans before a submission.
+   - `python3 tools/submission_check.py <repo> --check <package> <track>
+python3 tools/export_usage.py <workspace> --out <repo>/usage.json` runs the organizers' own `harness check` on the repo plus our stricter offline scans before a submission.
 6. **Eligibility Firewall (V1.3.4, ADR-008):**
    - Credential scan: seat commits are refused when a staged text file matches the organizers' credential patterns (strictest of the published variants); `bin/turn` and the gate write only redacted text and JSON with `=` escaped; `bin/run` redacts command output, because the room log carries every tool result.
    - No `plan/stage-<n>/gate.env`: the gate and `bin/preflight` read `INTERFACE`, `HEALTH` and `ORGANIZER_CHECK` from the ledger.

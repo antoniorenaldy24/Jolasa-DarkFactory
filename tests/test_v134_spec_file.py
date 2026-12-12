@@ -115,7 +115,9 @@ def test_spec_file_dispatch_is_materialized_byte_for_byte(tmp_path):
     assert _sha(blob) == _sha(src)
     st = json.loads(subprocess.run(["git", "-C", repo, "show", "HEAD:plan/stage-1/state.json"], capture_output=True,
                                    text=True, check=True).stdout)
-    assert st["dispatch_source"] == {"path": spec, "bytes": len(src), "sha256": _sha(src), "redacted": False}
+    assert st["dispatch_source"] == {"file": os.path.basename(spec), "bytes": len(src), "sha256": _sha(src), "redacted": False}
+    meta = json.loads(open(os.path.join(state, "inbox", "dispatch-stage-1.meta.json"), encoding="utf-8").read())
+    assert meta["path"] == spec
     assert parse_header(msg)["action"] == "WRITE_TESTS"
 
     # one dispatch per stage: a second SPEC_FILE while the stage is OPEN is not steering

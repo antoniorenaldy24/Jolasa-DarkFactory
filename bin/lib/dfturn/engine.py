@@ -2131,7 +2131,15 @@ def cmd_commit(argv: list[str]) -> tuple[str, int]:
                 "wo": wo_dict,
             }
             if turn.get("dispatch_source"):
-                new_state["dispatch_source"] = turn["dispatch_source"]       # V1.3.4 T8: SPEC_FILE provenance
+                src_raw = dict(turn["dispatch_source"])
+                write_json(os.path.join(state_dir(), "inbox", f"dispatch-stage-{n}.meta.json"), src_raw)
+                pub_src = {
+                    "file": os.path.basename(str(src_raw.get("path") or src_raw.get("file") or "")),
+                    "bytes": src_raw.get("bytes"),
+                    "sha256": src_raw.get("sha256"),
+                    "redacted": bool(src_raw.get("redacted", False)),
+                }
+                new_state["dispatch_source"] = pub_src  # V1.3.5: omit host absolute path from committed state.json
             state_rel = f"plan/stage-{n}/state.json"
             _write_repo_file(repo, state_rel, json.dumps(new_state, indent=2) + "\n")
             paths = [ledger_rel, wo_rel, disp_rel, state_rel]

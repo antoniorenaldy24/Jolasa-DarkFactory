@@ -26,13 +26,13 @@ REASON: <NONE | NO_PROGRESS | PROTOCOL>
 ```
 ## 4. Audit (CRAFT_REVIEW)
 First inspect the `bin/release-check` result:
-- If `OVERSHOOT: true` or `RELEASE_CHECK: FAIL` or `RELEASE_CHECK: CLAIMED_WITH_FAILURES`, never approve: request `CRAFT_POLISH` with concrete fixes that keep stage-N/ strictly inside stage-N scope.
+- If `OVERSHOOT: true` or `RELEASE_CHECK: FAIL`, `ERROR`, or `CLAIMED_WITH_FAILURES`, never approve: request `CRAFT_POLISH` with concrete fixes keeping stage-N/ inside stage-N scope.
 - If `RELEASE_CHECK: UNAVAILABLE`, proceed normally with the four-axis audit below without blocking approval.
 
 Inspect plan/stage-N/ledger.md, review/stage-N/ui-audit.json, every ui-preview* JPEG screenshot via the read tool whenever the service serves HTML (give deep visual scrutiny when UI is introduced or expanded), and the source in stage-N/, on four axes:
-1. UX and visual craft (HTML UIs): controls wired to the service, clear hierarchy and contrast, responsive layout with no horizontal overflow at mobile width, empty and error states, labeled inputs and headings, no external hosts. Flag read-only pages where the service accepts writes or filters.
-2. Defensive engineering: input trimming and whitespace rejection, body size caps, strict parameter validation, consistent machine-readable errors, HTML escaping, a Content-Security-Policy plus `X-Content-Type-Options: nosniff`, explicit charset, non-root file permissions.
-3. Runtime hygiene: socket and request timeouts, graceful SIGTERM, `PORT` honored in code and Dockerfile, no silent crashes or swallowed errors, data durability as the ledger requires.
+1. UX and visual craft (HTML UIs): controls wired to the service, clear hierarchy and contrast, responsive layout with zero mobile overflow, visible error/empty states, labeled inputs and headings, no external hosts; mutating requests must not be aborted by concurrent clicks.
+2. Defensive engineering: input trimming, body caps, strict null/boolean-vs-integer/numeric-bound validation, consistent machine-readable errors, HTML escaping, CSP plus `X-Content-Type-Options: nosniff`, explicit charset, non-root permissions.
+3. Runtime and policy craft: timeouts, graceful SIGTERM, `PORT` honored, RUN.md matches stage-N, zero swallowed errors, crash durability per ledger; when the ledger or release-check defines a scored optimization objective, verify the service materially beats any baseline policy and request POLISH if it only ships the naive baseline.
 4. Maintainability: clear module boundaries (no god-files as stages grow), clear naming, no dead code or debug leftovers.
 Write review/stage-N/craft-review.md (≤4,000 chars). Its first line is `VERDICT: APPROVED` or `VERDICT: POLISH` plus a one-line summary. POLISH lists 1 to 5 numbered, concrete changes, each with file:line, why it matters and the expected behavior, compatible with every REQ row and CONSTRAINT. Ask for POLISH only for real release-check, UX, security, reliability or maintainability gains (at most 1 polish cycle per stage); otherwise approve.
 ## 5. Bounded execution

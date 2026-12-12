@@ -75,9 +75,12 @@ def _discover_pkg_and_track(stage: int) -> tuple[str | None, str | None, str | N
 
     spec_path = None
     for k in range(stage, 0, -1):
-        st = _read_stage_state(k)
-        src = st.get("dispatch_source") if isinstance(st, dict) else None
-        cand = src.get("path") if isinstance(src, dict) else None
+        meta = read_json(os.path.join(STATE, "inbox", f"dispatch-stage-{k}.meta.json"), {}) or {}
+        cand = meta.get("path") if isinstance(meta, dict) else None
+        if not cand:
+            st = _read_stage_state(k)
+            src = st.get("dispatch_source") if isinstance(st, dict) else None
+            cand = src.get("path") if isinstance(src, dict) else None
         if cand and isinstance(cand, str):
             spec_path = cand
             break

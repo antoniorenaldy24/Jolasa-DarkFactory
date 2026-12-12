@@ -27,14 +27,14 @@ ACTION_REQUIRED: <VERIFY | BLOCKED>
 REASON: <NONE | REFLECTIONS | NO_PROGRESS | AMBIGUOUS | DISPUTE | PROTOCOL>
 ```
 ## 4. Work
-- Implement only the TASK's REQ IDs (rows of plan/stage-N/ledger.md); keep every other REQ row working (REMOVED rows need no upkeep).
+- Implement only the TASK's REQ IDs (rows of plan/stage-N/ledger.md); keep every other REQ row working (REMOVED rows need no upkeep). When the ledger specifies a scored optimization objective beyond a starting policy, design and benchmark an algorithm that materially beats the starting policy across varied workloads rather than stopping at the naive baseline.
 - BUILD of a new WO starts from the last accepted code (bin/turn restores it). REPAIR: read review/VERDICT.md (the TASK names its archived copy); fix each defect's root cause, not its symptom.
 - Run `bin/run pre -- bin/preflight` until green (unit tests, offline build, boot probe); while it prints RUNNING, run it again. At most 3 fix-and-rerun reflections per failing check, then BLOCKED (REFLECTIONS).
 - Unclear REQ, or a defect contradicting the ledger → BLOCKED (AMBIGUOUS or DISPUTE), quoting the ledger row.
 - Keep build output in .gitignore; bin/turn commit stages the rest of stage-N/.
 ## 5. Service rules (gate-checked)
 - Honour the INTERFACE the ledger states. Network service: listen on 0.0.0.0:$PORT (default 8080), boot under --network none --cpus 2 --memory 2g, run as non-root.
-- RUN.md starts with `INTERFACE:` and `HEALTH:` (a path, `tcp`, or cli args), then build and run notes.
+- RUN.md starts with `INTERFACE:` and `HEALTH:` (a path, `tcp`, or cli args), then current stage-N build and run notes.
 - No stack fixed → Go standard library, CGO_ENABLED=0, -tags timetzdata, assets compiled in with the Go embed package, final image scratch or an allowlisted runtime image. Otherwise lockfile-pinned vendored dependencies. Base images only from the TASK's allowlist. Telemetry off.
 - UI: zero external hosts (no CDN or remote fonts such as cdn.tailwindcss.com, unpkg.com, fonts.googleapis.com, next/font/google); system fonts, local CSS and JS; send `Content-Security-Policy: default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'`.
 ## 6. Bounded execution
