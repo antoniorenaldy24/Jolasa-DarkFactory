@@ -410,3 +410,51 @@ def test_gate_core_restart_edge_cases_malformed_still_running_and_teardown(tmp_p
         return subprocess.CompletedProcess(cmd, 0, stdout="false\n", stderr="")
     with mock.patch.object(gate_core.subprocess, "run", side_effect=fake_del),          mock.patch.object(gate_core, "_wait_proxy_ready", return_value=True):
         gate_core._handle_restart_request(str(ctrl2), "req-race.json", "c1", "n1", "r1", "http", "/health")
+
+def test_adapter_finish_length_circuit_breaker_and_incremental_write_rule(tmp_path):
+    """Real-track TLV Dispatch catch: finish=length sets targeted breaker nudge on continuation,
+    and WRITE_TESTS task instructs immediate one-file-per-step writing."""
+    import asyncio
+    ad = df_adapter.DarkFactoryAdapter(
+        seat="gate-verifier",
+        repo=str(tmp_path),
+        opencode_url="http://127.0.0.1:4098",
+        provider_id="openrouter",
+        model_id="deepseek/deepseek-v4.1-flash-1017",
+    )
+    from types import SimpleNamespace
+    class DummyState:
+        room_id = "room-1"
+        session_id = "ses-1"
+        turn = None
+        def record_message(self, info, emit_usage=False):
+            pass
+    st = DummyState()
+    # 1. Explicit finish=length on object (OpencodeMessageInfo style)
+    asyncio.run(ad._handle_message_update(st, SimpleNamespace(role="assistant", finish="length", tokens=None)))
+    assert "room-1" in ad._last_finish_length_rooms
+    # Subsequent normal output clears it
+    asyncio.run(ad._handle_message_update(st, SimpleNamespace(role="assistant", finish="tool-calls", tokens=SimpleNamespace(output=120, reasoning=50))))
+    assert "room-1" not in ad._last_finish_length_rooms
+    # 2. Pure reasoning exhaustion (output=0, reasoning>=12000) without finish attr also triggers breaker
+    asyncio.run(ad._handle_message_update(st, SimpleNamespace(role="assistant", tokens=SimpleNamespace(output=0, reasoning=16384))))
+    assert "room-1" in ad._last_finish_length_rooms
+
+    # Verify incremental write rule present in WRITE_TESTS task
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    subprocess.run(["git", "-C", str(repo), "init", "-q"], check=True)
+    subprocess.run(["git", "-C", str(repo), "config", "user.name", "lead-architect"], check=True)
+    subprocess.run(["git", "-C", str(repo), "config", "user.email", "lead@factory.local"], check=True)
+    (repo / "plan" / "stage-1").mkdir(parents=True)
+    (repo / "plan" / "stage-1" / "ledger.md").write_text(
+        'INTERFACE: http\nHEALTH: /health\nREQ-01 | NEW | ok | get /health | "ok"\n', encoding="utf-8"
+    )
+    subprocess.run(["git", "-C", str(repo), "add", "."], check=True)
+    subprocess.run(["git", "-C", str(repo), "commit", "-q", "-m", "init"], check=True)
+    wt, _ = df_engine._build_task_block(
+        str(repo), "WRITE_TESTS", 1,
+        {"interface": "http", "health": "/health", "changed_reqs": [], "clarified_reqs": [], "retest_reqs": []},
+        "TESTS", 1, {},
+    )
+    assert "Incremental write rule:" in wt

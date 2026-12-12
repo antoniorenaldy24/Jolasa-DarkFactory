@@ -337,6 +337,7 @@ class DarkFactoryAdapter(OpencodeAdapter):
         self._session_turn_keys: dict[str, str] = {}
         self._seen_session_msg_ids: dict[str, set[str]] = {}
         self._force_fresh_session: set[str] = set()
+        self._last_finish_length_rooms: set[str] = set()
         self._max_steps_per_turn: int = int(os.environ.get("DF_MAX_STEPS_PER_TURN", "60"))
         self._max_session_steps: int = int(os.environ.get("DF_MAX_SESSION_STEPS", "90"))
         self._max_guard_rejections: int = int(os.environ.get("DF_MAX_GUARD_REJECTIONS", "4"))
@@ -405,6 +406,24 @@ class DarkFactoryAdapter(OpencodeAdapter):
 
     async def _handle_message_update(self, room_state: Any, info: Any) -> None:
         await super()._handle_message_update(room_state, info)
+        if info is not None:
+            role = info.get("role") if isinstance(info, dict) else getattr(info, "role", None)
+            if role == "assistant":
+                if isinstance(info, dict):
+                    fin = str(info.get("finish") or "").strip().lower()
+                    toks = info.get("tokens") or {}
+                    out_t = int(toks.get("output") or 0) if isinstance(toks, dict) else 0
+                    reas_t = int(toks.get("reasoning") or 0) if isinstance(toks, dict) else 0
+                else:
+                    extra = getattr(info, "model_extra", None) or {}
+                    fin = str(getattr(info, "finish", None) or extra.get("finish") or "").strip().lower()
+                    toks = getattr(info, "tokens", None)
+                    out_t = int(getattr(toks, "output", 0) or 0) if toks is not None else 0
+                    reas_t = int(getattr(toks, "reasoning", 0) or 0) if toks is not None else 0
+                if fin == "length" or (out_t == 0 and reas_t >= 12000):
+                    self._last_finish_length_rooms.add(room_state.room_id)
+                elif fin or out_t > 0:
+                    self._last_finish_length_rooms.discard(room_state.room_id)
         turn = room_state.turn
         if turn is None or getattr(turn, "_df_aborted", False):
             return
@@ -770,12 +789,21 @@ class DarkFactoryAdapter(OpencodeAdapter):
             same_key_prior = bool(turn_key and self._session_turn_keys.get(room_id) == turn_key)
             is_same_key_continuation = same_key_prior and room_id not in self._force_fresh_session
             if is_same_key_continuation:
-                self._active_reinject_nudge = (
-                    f"[DarkFactory Continuation on {turn_key}]: Your prior edits and tool results are already in this session. "
-                    f"Worktree status: {self._worktree_hint()}. "
-                    "Do NOT re-read unchanged files or repeat passing checks — finish the remaining action, run `bin/run commit -- bin/turn commit ...`, "
-                    "and send the printed MESSAGE verbatim via BAND now."
-                )
+                if room_id in self._last_finish_length_rooms:
+                    self._last_finish_length_rooms.discard(room_id)
+                    self._active_reinject_nudge = (
+                        f"[TRUNCATED AT OUTPUT LIMIT (finish=length) on {turn_key}]: Your previous response spent the entire output budget "
+                        "in reasoning without emitting a tool call! STOP planning the whole stage in reasoning. "
+                        "Keep your reasoning under 150 words and IMMEDIATELY call the `write` tool for ONE single file right now, "
+                        f"then proceed one file per step. Worktree status: {self._worktree_hint()}."
+                    )
+                else:
+                    self._active_reinject_nudge = (
+                        f"[DarkFactory Continuation on {turn_key}]: Your prior edits and tool results are already in this session. "
+                        f"Worktree status: {self._worktree_hint()}. "
+                        "Do NOT re-read unchanged files or repeat passing checks — finish the remaining action, run `bin/run commit -- bin/turn commit ...`, "
+                        "and send the printed MESSAGE verbatim via BAND now."
+                    )
             else:
                 self._active_reinject_nudge = None
                 if same_key_prior and room_id in self._force_fresh_session:

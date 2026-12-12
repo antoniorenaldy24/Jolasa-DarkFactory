@@ -157,7 +157,8 @@ def test_opencode_resolves_all_c17a_ow_seat_configs_live(tmp_path, seat):
     assert entry["api"]["id"] == model
     assert caps["interleaved"] is False
     want_ctx = 131072 if seat == "gate-verifier" else 262144
-    assert entry["limit"]["context"] == want_ctx and entry["limit"]["output"] == 16384
+    want_out = 32768 if seat == "gate-verifier" else 16384
+    assert entry["limit"]["context"] == want_ctx and entry["limit"]["output"] == want_out
     if seat == "craft-reviewer":
         assert caps["attachment"] is True and caps["input"]["image"] is True
 

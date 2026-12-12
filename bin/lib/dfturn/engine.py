@@ -1289,6 +1289,7 @@ def _build_task_block(repo: str, case: str, stage: int, st: dict | None, wo: str
         task = (
             f"Test dir: verification/stage-{stage}/ (files test_*.py, each test needs @pytest.mark.req('REQ-xx'); group tests into 1 file per WO rather than 1 file per REQ to conserve steps, while keeping 1 REQ per test fn so future CHANGED REQs supersede cleanly)\n"
             "WO-boundary rule: tests marked with an early WO's REQs MUST NOT call endpoints or behaviors implemented only by later WOs; keep early-WO tests self-contained so incremental WO verification works cleanly.\n"
+            "Incremental write rule: write ONE WO test file per step immediately (start by writing test_wo01.py right after reading ledger.md/wo.md — NEVER plan all test files in reasoning before calling write, or you will hit output truncation).\n"
             f"{prior_line}"
             f"{FIXTURE_CONTRACT}\n"
             f"{SHELL_BUDGET_RULE}\n"
