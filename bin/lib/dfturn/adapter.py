@@ -723,6 +723,10 @@ class DarkFactoryAdapter(OpencodeAdapter):
         room_id: str,
     ) -> None:
         async with self._turn_lock:
+            expected_room = os.environ.get("DF_ROOM_ID", "").strip()
+            if expected_room and room_id != expected_room:
+                await tools.no_reply(f"ignoring message from non-active room {room_id}")
+                return
             self._save_room_id(room_id)
             p_list = getattr(tools, "participants", None)
             if isinstance(p_list, list) and p_list:

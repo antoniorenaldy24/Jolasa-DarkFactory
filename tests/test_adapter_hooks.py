@@ -554,3 +554,34 @@ def test_reinject_reuses_session_for_same_key_but_rotates_on_new_key_or_guard_ab
     parts = adapter._build_prompt_parts([_msg("m1", "Agent", "lead-architect", "WO-01")], None, None)
     assert parts[0]["text"].startswith("[DarkFactory Continuation on S1/WO-01/A1/BUILD]")
     assert "[DarkFactory Pre-Turn]" not in parts[0]["text"]
+
+
+def test_adapter_ignores_messages_from_non_active_df_room_id(tmp_path, monkeypatch):
+    """Live rehearsal fix: when DF_ROOM_ID is set, messages from other BAND rooms
+    must be answered with no_reply without invoking preturn-hook or mutating repo/state.
+    """
+    repo, state, cfg = _make_repo(tmp_path)
+    monkeypatch.setenv("DF_STATE", state)
+    monkeypatch.setenv("DF_CONFIG", cfg)
+    monkeypatch.setenv("DF_ROOM_ID", "00000000-0000-4000-8000-000000000001")
+
+    called = {"model": 0}
+
+    async def model_should_not_run(msgs, tools):
+        called["model"] += 1
+
+    adapter = HarnessAdapter(seat="lead-architect", repo=repo, model_behavior=model_should_not_run)
+    tools = FakeTools()
+    stray_msg = _msg("m-old-room", "User", "antoniorenaldy24", "@lead-architect old room message")
+    asyncio.run(adapter.on_turn(
+        [stray_msg], tools, None, None, None,
+        is_session_bootstrap=False,
+        room_id="99999999-9999-4999-8999-999999999999",
+    ))
+
+    assert called["model"] == 0
+    assert len(tools.sent) == 0
+    assert len(tools.no_replies) == 1
+    assert "non-active room" in (tools.no_replies[0] or "")
+    assert not os.path.exists(os.path.join(repo, "plan", "stage-1"))
+    assert not os.path.exists(os.path.join(state, "turn", "lead-architect.json"))

@@ -150,8 +150,9 @@ cmd_start() {
       export DF_HANDLE_GATE_VERIFIER="${HANDLES[gate-verifier]}"
       export DF_HANDLE_CRAFT_REVIEWER="${HANDLES[craft-reviewer]}"
       export OPENCODE_CONFIG="${HOST_DIR}/opencode-${seat}.json"
-      exec "$OC_BIN" serve --hostname 127.0.0.1 --port "$port" --print-logs
-    ) >"$oc_log" 2>&1 &
+      trap '' HUP
+      exec setsid "$OC_BIN" serve --hostname 127.0.0.1 --port "$port" --print-logs
+    ) </dev/null >"$oc_log" 2>&1 &
     echo $! > "$oc_pid"
     if wait_port "$port"; then
       echo "UP opencode:${seat} port=${port} pid=$(cat "$oc_pid")"
@@ -200,7 +201,8 @@ cmd_start() {
       export BAND_AGENT_ID="${!aid_var:-}"
       export BAND_REST_URL="$BAND_REST_URL"
       export BAND_WS_URL="$BAND_WS_URL"
-      exec "$PY_BIN" -u "${repo}/bin/band-adapter" \
+      trap '' HUP
+      exec setsid "$PY_BIN" -u "${repo}/bin/band-adapter" \
         --seat "$seat" \
         --repo "$repo" \
         --opencode-url "http://127.0.0.1:${port}" \
@@ -209,7 +211,7 @@ cmd_start() {
         --turn-timeout "${DF_TURN_BUDGET_S:-1200}" \
         --rest-url "$BAND_REST_URL" \
         --ws-url "$BAND_WS_URL"
-    ) >"$ad_log" 2>&1 &
+    ) </dev/null >"$ad_log" 2>&1 &
     echo $! > "$ad_pid"
     sleep 2
     if is_alive "$ad_pid"; then
