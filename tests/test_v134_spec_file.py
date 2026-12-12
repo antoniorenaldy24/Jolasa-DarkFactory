@@ -187,3 +187,14 @@ def test_spec_file_check_tool(tmp_path):
     assert p.returncode == 0 and f"post to @lead-architect: SPEC_FILE: {spec}" in p.stdout
     p = subprocess.run([sys.executable, tool, str(spec), "--roots", str(tmp_path / "x")], capture_output=True, text=True, env=env)
     assert p.returncode == 1 and p.stdout.startswith("REFUSED:")
+
+
+def test_requested_path_accepts_standalone_mention_line_before_spec_file():
+    """Live rehearsal fix: BAND mention on its own line followed by newline + SPEC_FILE must parse."""
+    body = "@antoniorenaldy24/lead-architect \nSPEC_FILE: /home/wsl/kickoff/stage-1.md"
+    assert specfile.requested_path(body) == "/home/wsl/kickoff/stage-1.md"
+    body_multi = "@lead-architect\n@antoniorenaldy24/lead-architect\nSPEC_FILE: /home/wsl/kickoff/stage-2.md\n"
+    assert specfile.requested_path(body_multi) == "/home/wsl/kickoff/stage-2.md"
+    # Extra non-mention steering text is STILL refused!
+    with pytest.raises(specfile.SpecFileError):
+        specfile.requested_path("@antoniorenaldy24/lead-architect\nSPEC_FILE: /home/wsl/kickoff/stage-1.md\nplease hurry")

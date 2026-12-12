@@ -11,7 +11,7 @@ import os
 import re
 
 MENTION_RX = re.compile(r"@\[\[[^\]\s]*\]\]")        # BAND mention markup: @[[<participant id>]]
-LEADING_HANDLES_RX = re.compile(r"^(?:@\S+\s+)+")
+LEADING_HANDLES_RX = re.compile(r"^(?:@\S+(?:\s+|$))+")
 SPEC_FILE_PREFIX = "SPEC_FILE:"
 MAX_SPEC_BYTES = 1024 * 1024
 
