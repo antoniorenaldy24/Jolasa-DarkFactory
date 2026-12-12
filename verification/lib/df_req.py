@@ -101,6 +101,45 @@ def pytest_collection_modifyitems(config, items):
             json.dump(payload, f, indent=2)
 
 
+_ACTIVE_TEST_ID: str | None = None
+_ORIG_SESSION_REQUEST = requests.Session.request
+
+
+def _patched_session_request(self, method, url, **kwargs):
+    tid = _ACTIVE_TEST_ID
+    if tid:
+        hdrs = kwargs.get("headers")
+        has_self = any(k.lower() == "x-df-test-id" for k in self.headers.keys())
+        has_kw = isinstance(hdrs, dict) and any(k.lower() == "x-df-test-id" for k in hdrs.keys())
+        if not has_self and not has_kw:
+            merged = dict(hdrs) if isinstance(hdrs, dict) else {}
+            merged["X-DF-Test-Id"] = tid
+            kwargs["headers"] = merged
+    kwargs.setdefault("timeout", getattr(self, "_df_timeout", 10.0))
+    return _ORIG_SESSION_REQUEST(self, method, url, **kwargs)
+
+
+def pytest_configure(config) -> None:
+    if requests.Session.request is not _patched_session_request:
+        requests.Session.request = _patched_session_request
+
+
+def pytest_unconfigure(config) -> None:
+    if requests.Session.request is _patched_session_request:
+        requests.Session.request = _ORIG_SESSION_REQUEST
+
+
+@pytest.fixture(autouse=True)
+def _df_track_active_test_id(request):
+    global _ACTIVE_TEST_ID
+    prev = _ACTIVE_TEST_ID
+    _ACTIVE_TEST_ID = request.node.nodeid
+    try:
+        yield
+    finally:
+        _ACTIVE_TEST_ID = prev
+
+
 class _TimedSession(requests.Session):
     def __init__(self, test_id: str, timeout: float = 10.0) -> None:
         super().__init__()

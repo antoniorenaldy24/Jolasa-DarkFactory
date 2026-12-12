@@ -1344,6 +1344,8 @@ def _build_task_block(repo: str, case: str, stage: int, st: dict | None, wo: str
             *assump_lines,
             "Dockerfile note: if using a multi-stage Dockerfile with an `AS test` stage, place `AS test` BEFORE the final runtime stage (the final stage must run the service via CMD/ENTRYPOINT).",
             f"{SHELL_BUDGET_RULE} Never start background servers (&) or run pkill -f; verify via `bin/run pre -- bin/preflight`.",
+            f"File-reading & already-implemented WO rule: use the native `read` tool (NOT `bin/run -- cat`/`sed`) to inspect repo files so you do not burn the 20-call `bin/run` no-progress counter. "
+            f"If your inspection confirms all target REQs are already implemented in stage-{stage}/ (add/refine code or unit tests if any edge case is missing), run `bin/run pre -- bin/preflight` then `bin/run commit -- bin/turn commit --action VERIFY` immediately (committing VERIFY is valid even when stage-{stage}/ is unchanged).",
             "Offline & static-scan note: vendor third-party deps via `bin/run vf -- bin/vendor-fetch stage-<n>` before offline `--network none` builds; never embed external CDN/network URLs in HTML/CSS/JS/code (RFC 2606 example domains only if needed; localhost/127.0.0.1/0.0.0.0 allowed).",
             CREDENTIAL_RULE,
             "Craft & UX standards: (1) If serving HTML UI, implement every `data-testid` from ledger REQ/ASSUMPTION-UI verbatim on a responsive (375px-safe, 0px horizontal overflow), accessible UI with race-safe fetch (AbortController/seq counter) and SSR content intact. "

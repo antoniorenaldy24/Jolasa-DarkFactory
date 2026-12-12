@@ -1258,7 +1258,10 @@ def _execute_gate_once(run_id: str) -> tuple[dict, str, dict | None, bytes | Non
                 for fut in futs:
                     m_name, m_res = fut.result()
                     applied = int((m_res["stats"] or {}).get("mutant_applied", 0))
-                    if applied == 0:
+                    if m_res["rc"] == 124:
+                        killed[m_name] = None
+                        mutant_status[m_name] = "timeout"
+                    elif applied == 0:
                         killed[m_name] = None
                         mutant_status[m_name] = "invalid"
                     elif m_res["rc"] != 0 or m_res["tests_failed"] > 0:
