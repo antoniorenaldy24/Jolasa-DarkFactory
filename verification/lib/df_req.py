@@ -104,7 +104,7 @@ def pytest_collection_modifyitems(config, items):
 
 
 _ACTIVE_TEST_ID: str | None = None
-_ORIG_SESSION_REQUEST = requests.Session.request
+_ORIG_SESSION_REQUEST = getattr(requests.Session, "request", None)
 
 
 def _patched_session_request(self, method, url, **kwargs):
@@ -122,12 +122,12 @@ def _patched_session_request(self, method, url, **kwargs):
 
 
 def pytest_configure(config) -> None:
-    if requests.Session.request is not _patched_session_request:
+    if _ORIG_SESSION_REQUEST is not None and getattr(requests.Session, "request", None) is not _patched_session_request:
         requests.Session.request = _patched_session_request
 
 
 def pytest_unconfigure(config) -> None:
-    if requests.Session.request is _patched_session_request:
+    if _ORIG_SESSION_REQUEST is not None and getattr(requests.Session, "request", None) is _patched_session_request:
         requests.Session.request = _ORIG_SESSION_REQUEST
 
 
@@ -164,7 +164,7 @@ def df_restart():
     Uses atomic file IPC over DF_CONTROL_DIR matching official harness/control.py semantics."""
     ctrl_dir = os.environ.get("DF_CONTROL_DIR", "").strip()
 
-    def _restart(timeout: float = 65.0) -> None:
+    def _restart(timeout: float = 75.0) -> None:
         if not ctrl_dir or not os.path.isdir(ctrl_dir):
             pytest.skip("df_restart requires gate control channel (DF_CONTROL_DIR)")
         req_id = uuid.uuid4().hex[:12]
@@ -173,6 +173,7 @@ def df_restart():
         ack_path = os.path.join(ctrl_dir, f"ack-{req_id}.json")
         with open(req_tmp, "w", encoding="utf-8") as f:
             json.dump({"id": req_id, "signal": "SIGKILL"}, f)
+        os.chmod(req_tmp, 0o666)
         os.replace(req_tmp, req_path)
         deadline = time.monotonic() + float(timeout)
         while time.monotonic() < deadline:

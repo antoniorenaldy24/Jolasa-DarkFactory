@@ -1116,7 +1116,7 @@ FIXTURE_CONTRACT = (
     "  page -> Playwright sync Page (1280x720, fresh context per test); the test FAILS on any console error, page error "
     "or request to another host\n"
     "  run_cli(args: list[str], stdin: str | None = None, timeout: int = 20) -> (exit_code: int, stdout: str, stderr: str)\n"
-    "  df_restart(timeout: float = 65.0) -> None: abruptly SIGKILLs and restarts the service container on the same disk, then waits for health (use whenever a REQ requires crash/restart durability)\n"
+    "  df_restart(timeout: float = 75.0) -> None: abruptly SIGKILLs and restarts the service container on the same disk, then waits for health (use whenever a REQ requires crash/restart durability)\n"
     "Runner image: pytest 9.0.2, requests 2.32.3, playwright 1.50.0 (no httpx); import every module you use."
 )
 # V1.3.4 T3: the organizers scan the repo and the room log for credential shapes.
@@ -1350,7 +1350,7 @@ def _build_task_block(repo: str, case: str, stage: int, st: dict | None, wo: str
             f"If your inspection confirms all target REQs are already implemented in stage-{stage}/ (add/refine code or unit tests if any edge case is missing), run `bin/run pre -- bin/preflight` then `bin/run commit -- bin/turn commit --action VERIFY` immediately (committing VERIFY is valid even when stage-{stage}/ is unchanged).",
             (
                 "Build-network & static-scan note: outbound network IS enabled during `docker build` (you may run `pip install` / `npm ci` / `go mod download` in Dockerfile; prefer `python:3.12-slim` over `python:3.12-alpine` for packages with native wheels); runtime remains strictly offline (`--internal`/`--network none`). Never embed external CDN/network URLs in served HTML/CSS/JS/code unless explicitly mandated in dispatch.md."
-                if (os.environ.get("DF_ALLOW_BUILD_NET") == "1" or (os.environ.get("DF_ALLOW_BUILD_NET") is None and bool((read_json(os.environ.get("DF_CONFIG", "/opt/darkfactory/config.json"), {}) or {}).get("allow_build_net"))))
+                if (os.environ.get("DF_ALLOW_BUILD_NET", "").strip() == "1" or (not os.environ.get("DF_ALLOW_BUILD_NET", "").strip() and (read_json(os.environ.get("DF_CONFIG", "/opt/darkfactory/config.json"), {}) or {}).get("allow_build_net") is True))
                 else "Offline & static-scan note: vendor third-party deps via `bin/run vf -- bin/vendor-fetch stage-<n>` before offline `--network none` builds; never embed external CDN/network URLs in HTML/CSS/JS/code (RFC 2606 example domains only if needed; localhost/127.0.0.1/0.0.0.0 allowed)."
             ),
             CREDENTIAL_RULE,

@@ -264,6 +264,84 @@ class _Interrupted(BaseException):
         self.signum = signum
 
 
+_REPORT_RESERVED_KEYS = {
+    "revision", "track", "stages", "highest_contiguous", "started_at", "finished_at",
+    "schema_version", "run_id", "mode", "provenance", "state", "pytest_args",
+    "suite_digest", "suite_digests", "checks", "implementation_stage", "overshoot",
+    "claimed_stage", "share", "upgrade_sources", "probe", "web",
+}
+
+
+def _safe_metric_val(val):
+    if isinstance(val, bool):
+        return val
+    if isinstance(val, (int, float)):
+        return val
+    if isinstance(val, dict):
+        out = {}
+        for k, v in val.items():
+            if not isinstance(k, str):
+                continue
+            sv = _safe_metric_val(v)
+            if sv is not None:
+                out[k] = sv
+        return out or None
+    return None
+
+
+def _extract_safe_metrics(report: dict, stage: int) -> dict:
+    """Extract non-held-test summary metrics for stage <= N only (never probe / stage N+1)."""
+    if not isinstance(report, dict):
+        return {}
+    metrics: dict = {}
+    st_key = str(stage)
+
+    raw_checks = report.get("checks") or {}
+    if isinstance(raw_checks, dict):
+        st_chk = raw_checks.get(st_key)
+        if isinstance(st_chk, dict):
+            if st_chk.get("economy") is not None:
+                sv = _safe_metric_val(st_chk["economy"])
+                if sv is not None:
+                    metrics["economy"] = sv
+            for k_cnt in ("leaks", "fabrications"):
+                val = st_chk.get(k_cnt)
+                if isinstance(val, int) and not isinstance(val, bool) and val > 0:
+                    metrics[k_cnt] = val
+
+    raw_web = report.get("web")
+    if isinstance(raw_web, dict) and raw_web:
+        # TLV/SF report["web"] maps stage str -> {fabrications, economy, ...}; never read > stage
+        if st_key in raw_web and isinstance(raw_web[st_key], dict):
+            ws = _safe_metric_val(raw_web[st_key])
+            if ws:
+                metrics["web"] = ws
+        elif not any(str(k).isdigit() for k in raw_web):
+            ws = _safe_metric_val(raw_web)
+            if ws:
+                metrics["web"] = ws
+
+    # Official other_kinds passes (e.g. report["measures"][str(stage)], report["attacks"][str(stage)])
+    extra_kinds: dict = {}
+    for k, v in report.items():
+        if k in _REPORT_RESERVED_KEYS or not isinstance(v, dict):
+            continue
+        st_v = v.get(st_key)
+        if isinstance(st_v, dict):
+            kept = {}
+            for fld in ("economy", "score", "leaks", "fabrications", "passed", "collected"):
+                if fld in st_v and st_v[fld] is not None:
+                    sv = _safe_metric_val(st_v[fld])
+                    if sv is not None:
+                        kept[fld] = sv
+            if kept:
+                extra_kinds[k] = kept
+    if extra_kinds:
+        metrics["passes"] = extra_kinds
+
+    return metrics
+
+
 def _parse_stage_int(val) -> int | None:
     """Parse stage numbers emitted by official harnesses (JSON str '1'..'4' or non-bool int)."""
     if isinstance(val, bool) or val is None:
@@ -452,21 +530,7 @@ def main(argv: list[str]) -> int:
             overshoot = True
         elif isinstance(report.get("probe"), dict):
             overshoot = False
-        # V1.3.5: surface non-held-test track metrics for stages <= stage (never stage N+1 probe)
-        raw_checks = report.get("checks") or {}
-        if isinstance(raw_checks, dict):
-            st_chk = raw_checks.get(str(stage))
-            if isinstance(st_chk, dict):
-                if st_chk.get("economy"):
-                    metrics["economy"] = st_chk["economy"]
-                for k_cnt in ("leaks", "fabrications"):
-                    val = st_chk.get(k_cnt)
-                    if isinstance(val, int) and val > 0:
-                        metrics[k_cnt] = val
-        if isinstance(report.get("web"), dict) and report["web"]:
-            web_safe = {k: v for k, v in report["web"].items() if isinstance(v, (int, float, bool))}
-            if web_safe:
-                metrics["web"] = web_safe
+        metrics = _extract_safe_metrics(report, stage)
 
     err_reason = None
     if interrupted["sig"] is not None:

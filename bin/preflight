@@ -14,7 +14,7 @@ sys.path.insert(0, os.path.join(_here, "lib"))
 from dfref import gitops, guards
 from dfref.atomic import read_json
 from dfturn import secretscan
-from dfturn.plan import resolve_interface
+from dfturn.plan import resolve_interface, spec_allow_hosts
 from dfref.paths import state_dir
 
 
@@ -107,7 +107,7 @@ def main() -> int:
             return 1
 
         files = _collect_text_files(tmp_dir)
-        hits = guards.static_scan(files)
+        hits = guards.static_scan(files, extra_allow_hosts=spec_allow_hosts(repo, stage))
         if hits:
             print("PREFLIGHT_FAIL: static_scan detected external host(s):", file=sys.stderr)
             for rel, host in hits[:20]:
@@ -127,7 +127,7 @@ def main() -> int:
             return 1
 
         build_env = dict(os.environ)
-        if "DF_ALLOW_BUILD_NET" not in build_env:
+        if not build_env.get("DF_ALLOW_BUILD_NET", "").strip():
             _cfg = read_json(os.environ.get("DF_CONFIG", "/opt/darkfactory/config.json"), {}) or {}
             if _cfg.get("allow_build_net") is True:
                 build_env["DF_ALLOW_BUILD_NET"] = "1"
@@ -141,7 +141,7 @@ def main() -> int:
 
         r_build = subprocess.run([airgap, "build-cached", tmp_dir, tag], env=build_env)
         if r_build.returncode != 0:
-            print("PREFLIGHT_FAIL: offline docker build failed", file=sys.stderr)
+            print("PREFLIGHT_FAIL: docker build failed", file=sys.stderr)
             return 1
 
         iface, health = _resolve_interface_health(repo, stage, tmp_dir)

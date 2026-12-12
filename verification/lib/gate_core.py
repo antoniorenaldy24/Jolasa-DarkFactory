@@ -30,6 +30,7 @@ from dfturn.plan import (
     render_verdict_frontmatter,
     resolve_interface,
     scope_hash,
+    spec_allow_hosts,
 )
 from dfturn.protocol import hash_file_map, verify_infra_manifest
 
@@ -662,19 +663,26 @@ def _handle_restart_request(
     run_id: str,
     iface: str,
     health: str,
+    stop_ev: threading.Event | None = None,
 ) -> None:
     req_path = os.path.join(ctrl_dir, req_name)
     try:
-        req = json.loads(open(req_path, encoding="utf-8").read())
-    except (OSError, ValueError):
-        return
-    req_id = str(req.get("id") or "")
-    if not req_id:
+        raw = open(req_path, encoding="utf-8").read()
+    except OSError:
         return
     try:
         os.unlink(req_path)
     except OSError:
         pass
+    try:
+        req = json.loads(raw)
+    except ValueError:
+        return
+    req_id = str((req.get("id") if isinstance(req, dict) else "") or "").strip()
+    if not req_id:
+        return
+    if stop_ev is not None and stop_ev.is_set():
+        return
     ack_tmp = os.path.join(ctrl_dir, f".ack-{req_id}.tmp")
     ack_path = os.path.join(ctrl_dir, f"ack-{req_id}.json")
     try:
@@ -683,14 +691,13 @@ def _handle_restart_request(
             capture_output=True, text=True, timeout=15,
         )
         if r_kill.returncode != 0:
-            # Container may already be stopped; proceed to start if so
             st = subprocess.run(
                 ["docker", "inspect", "-f", "{{.State.Running}}", cand_name],
                 capture_output=True, text=True, timeout=10,
             )
             if st.returncode != 0 or st.stdout.strip().lower() == "true":
                 raise RuntimeError(f"docker kill failed: {(r_kill.stderr or r_kill.stdout).strip()[:200]}")
-        # Wait briefly for Docker daemon to record exited state before start
+        stopped = False
         wait_stop = time.monotonic() + 10.0
         while time.monotonic() < wait_stop:
             st = subprocess.run(
@@ -698,23 +705,33 @@ def _handle_restart_request(
                 capture_output=True, text=True, timeout=10,
             )
             if st.returncode == 0 and st.stdout.strip().lower() == "false":
+                stopped = True
                 break
             time.sleep(0.1)
+        if not stopped:
+            raise RuntimeError("candidate container still running 10s after SIGKILL")
+        if stop_ev is not None and stop_ev.is_set():
+            return
         r_start = subprocess.run(
             ["docker", "start", cand_name],
             capture_output=True, text=True, timeout=20,
         )
         if r_start.returncode != 0:
             raise RuntimeError(f"docker start failed: {(r_start.stderr or r_start.stdout).strip()[:200]}")
-        if not _wait_proxy_ready(net_name, run_id, iface, health, timeout_s=60.0):
-            raise RuntimeError(f"candidate did not become healthy on {health} within 60s after SIGKILL restart")
+        if not _wait_proxy_ready(net_name, run_id, iface, health, timeout_s=55.0):
+            raise RuntimeError(f"candidate did not become healthy on {health} within 55s after SIGKILL restart")
         payload = {"ok": True, "id": req_id}
     except Exception as exc:
         payload = {"ok": False, "id": req_id, "error": str(exc)[:300]}
-    with open(ack_tmp, "w", encoding="utf-8") as f:
-        json.dump(payload, f)
-    os.chmod(ack_tmp, 0o666)
-    os.replace(ack_tmp, ack_path)
+    if stop_ev is not None and stop_ev.is_set():
+        return
+    try:
+        with open(ack_tmp, "w", encoding="utf-8") as f:
+            json.dump(payload, f)
+        os.chmod(ack_tmp, 0o666)
+        os.replace(ack_tmp, ack_path)
+    except OSError:
+        pass
 
 
 def _watch_restart_requests(
@@ -732,14 +749,16 @@ def _watch_restart_requests(
         except OSError:
             break
         for name in names:
+            if stop_ev.is_set():
+                break
             if name.startswith("req-") and name.endswith(".json"):
-                _handle_restart_request(ctrl_dir, name, cand_name, net_name, run_id, iface, health)
+                _handle_restart_request(ctrl_dir, name, cand_name, net_name, run_id, iface, health, stop_ev=stop_ev)
         stop_ev.wait(0.15)
 
 
 def _allow_build_net_env() -> dict[str, str]:
     env = dict(os.environ)
-    if "DF_ALLOW_BUILD_NET" not in env:
+    if not env.get("DF_ALLOW_BUILD_NET", "").strip():
         cfg = read_json(os.environ.get("DF_CONFIG", "/opt/darkfactory/config.json"), {}) or {}
         if cfg.get("allow_build_net") is True:
             env["DF_ALLOW_BUILD_NET"] = "1"
@@ -747,8 +766,7 @@ def _allow_build_net_env() -> dict[str, str]:
 
 
 def _spec_allow_hosts(repo: str, stage: int) -> set[str]:
-    disp = _read_head_file(repo, f"plan/stage-{stage}/dispatch.md") or ""
-    return {m.group(1).lower() for m in guards.URL_RX.finditer(disp)}
+    return spec_allow_hosts(repo, stage)
 
 
 def _run_suite_pair(

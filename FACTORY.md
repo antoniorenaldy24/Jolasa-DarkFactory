@@ -58,14 +58,14 @@ Ports are the `opencode serve` ports that `factory-ctl` assigns (`127.0.0.1` onl
    - `ORGANIZER_CHECK` Parity: HTTP checks run in the `df-proxy` network namespace (`http://127.0.0.1:8080` & `localhost:8080` inside `df-runner:v1` with `curl`, `wget`, `jq`); CLI checks work on both shell-equipped and `FROM scratch` static images via rootfs projection into `--network none` `df-runner:v1`.
    - Mutation Smoke catches tautological or vacuous tests before code ships. Through `df-faultproxy` (HTTP) or `df-execd` (CLI): `M1` flips the outcome (2xx becomes 500, any other status 200; CLI exit 0 becomes 1 and back), `M2` perturbs one response value (one JSON scalar, one visible HTML text node, or one character of the first CLI output line), `M3` drops data (one JSON key, the last list element, the HTML body, or the last output line).
 4. **Adapter Cost & Reliability Controls (`bin/lib/dfturn/adapter.py`):**
-   - `DF_MAX_STEPS_PER_TURN = 28` and cumulative `DF_MAX_SESSION_STEPS = 42` trigger clean session rotation with live `git status --short` worktree handoff, eliminating quadratic `O(N^2)` prompt-cache cost growth.
+   - `DF_MAX_STEPS_PER_TURN = 60` and cumulative `DF_MAX_SESSION_STEPS = 90` trigger clean session rotation with live `git status --short` worktree handoff, eliminating quadratic `O(N^2)` prompt-cache cost growth.
    - `bin/outbox-hook` + `startup_sweep` + exponential backoff (`1s, 2s, 4s`) on transient BAND HTTP 5xx responses ensure zero lost batons.
 5. **Reproducible Host Operations (`host/` → `/opt/darkfactory`, `tools/export_evidence.py`):**
    - `host/` holds the reviewed templates; `host/install.sh` installs them (backup first, manifest from `HEAD`, never touching `seats.env`).
    - `/opt/darkfactory/factory-ctl doctor --skip-seats` validates freeze checksums, manifest checksums, `lint12` invariants and mandate headers, the ADR-009 multi-model profile rules (`profile.json` + per-seat `opencode-*.json`, pinned `small_model`, no `:exacto`, F3/F4 isolation), drift against `host/`, pre-pulled base images & digests, and Docker sidecars, without opening `seats.env`.
    - `python3 tools/export_evidence.py --repo .` generates `EVIDENCE-SCORECARD.md` from committed plans, receipts, mutation smoke results, `375px` UI audits, and optional `room.json` telemetry.
-   - `python3 tools/submission_check.py <repo> --check <package> <track>
-python3 tools/export_usage.py <workspace> --out <repo>/usage.json` runs the organizers' own `harness check` on the repo plus our stricter offline scans before a submission.
+   - `python3 tools/submission_check.py <repo> --check <package> <track>` runs the organizers' own `harness check` on the repo plus our stricter offline scans before a submission.
+   - `python3 tools/export_usage.py <workspace> --out <repo>/usage.json` exports read-only OpenCode SQLite token telemetry into the official `usage.json` schema.
 6. **Eligibility Firewall (V1.3.4, ADR-008):**
    - Credential scan: seat commits are refused when a staged text file matches the organizers' credential patterns (strictest of the published variants); `bin/turn` and the gate write only redacted text and JSON with `=` escaped; `bin/run` redacts command output, because the room log carries every tool result.
    - No `plan/stage-<n>/gate.env`: the gate and `bin/preflight` read `INTERFACE`, `HEALTH` and `ORGANIZER_CHECK` from the ledger.

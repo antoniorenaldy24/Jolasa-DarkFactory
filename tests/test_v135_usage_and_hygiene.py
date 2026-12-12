@@ -126,3 +126,38 @@ def test_docs_hygiene_factory_cli_and_readme_current():
     rd = open(os.path.join(ROOT, "README.md"), encoding="utf-8").read()
     assert "Near AI" not in rd
     assert "DF_MAX_SESSION_STEPS=42" not in rd
+
+def test_export_usage_handles_empty_missing_special_path_and_seconds_ts(tmp_path):
+    eu = _load_mod("eu_edge_v135", os.path.join(ROOT, "tools", "export_usage.py"))
+    ws = tmp_path / "ws"
+    ws.mkdir()
+
+    # Missing DB
+    assert eu.collect_opencode_usage(str(ws), db_path=str(tmp_path / "nope.db"))["sessions"] == 0
+
+    # 0-byte DB (no session table)
+    empty_db = tmp_path / "empty.db"
+    empty_db.write_bytes(b"")
+    assert eu.collect_opencode_usage(str(ws), db_path=str(empty_db))["sessions"] == 0
+
+    # Path with '?' and '#' + seconds timestamp + null-tokens row skipped
+    weird_dir = tmp_path / "dir?a#b"
+    weird_dir.mkdir()
+    db = weird_dir / "opencode.db"
+    con = sqlite3.connect(str(db))
+    con.execute("CREATE TABLE session (id TEXT PRIMARY KEY, directory TEXT)")
+    con.execute("CREATE TABLE message (id TEXT PRIMARY KEY, session_id TEXT, time_created INTEGER, data TEXT)")
+    con.execute("INSERT INTO session VALUES ('s1', ?)", (str(ws),))
+    con.execute("INSERT INTO message VALUES ('m_no_tok', 's1', 1797048935, ?)", (json.dumps({"modelID": "x/y"}),))
+    con.execute("INSERT INTO message VALUES ('m_ok', 's1', 1797048935, ?)", (json.dumps({
+        "modelID": "moonshotai/kimi-k3.1-pro",
+        "tokens": {"input": 10, "output": 5, "reasoning": 7, "cache": {"read": 20, "write": 0}},
+    }),))
+    con.commit()
+    con.close()
+    doc = eu.collect_opencode_usage(str(ws), db_path=str(db))
+    assert doc["sessions"] == 1
+    assert list(doc["models"].keys()) == ["moonshotai/kimi-k3.1-pro"]
+    assert doc["models"]["moonshotai/kimi-k3.1-pro"]["output"] == 12
+    assert doc["models"]["moonshotai/kimi-k3.1-pro"]["first"].startswith("2026-12-12T")
+    assert eu._iso_utc("") == "" and eu._iso_utc("bad") == ""

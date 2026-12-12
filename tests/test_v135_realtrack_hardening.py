@@ -21,20 +21,20 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "bin", "lib"))
 sys.path.insert(0, os.path.join(ROOT, "verification", "lib"))
 
-from dfref import guards  # noqa: E402
-from dfref.atomic import write_json  # noqa: E402
-from dfturn import adapter as df_adapter  # noqa: E402
-from dfturn import engine as df_engine  # noqa: E402
-from dfturn import plan as df_plan  # noqa: E402
-import gate_core  # noqa: E402
-
-
 def _load_mod(name, path):
     loader = importlib.machinery.SourceFileLoader(name, path)
     spec = importlib.util.spec_from_loader(name, loader)
     mod = importlib.util.module_from_spec(spec)
     loader.exec_module(mod)
     return mod
+
+
+guards = _load_mod("bin_guards_v135", os.path.join(ROOT, "bin", "lib", "dfref", "guards.py"))
+from dfref.atomic import write_json  # noqa: E402
+from dfturn import adapter as df_adapter  # noqa: E402
+from dfturn import engine as df_engine  # noqa: E402
+from dfturn import plan as df_plan  # noqa: E402
+import gate_core  # noqa: E402
 
 
 def _python_with_requests_and_pytest():
@@ -289,3 +289,112 @@ def test_release_check_snapshots_web_resources_and_extracts_safe_metrics():
     assert nets == {"df-run-1", "df-web-net-2"}
     assert any("name=^/df-web-" in " ".join(a) for a in seen_args)
     assert any("reference=df-*-mockweb*" in " ".join(a) for a in seen_args)
+
+def test_spec_allow_hosts_carries_stage1_into_stage2_and_preflight_allows_it(tmp_path):
+    """Blocking-1 regression: Stage 1 dispatch URL stays allowed on Stage 2 in BOTH
+    gate_core._spec_allow_hosts and bin/preflight static_scan."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    def _git(*args):
+        subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True)
+    _git("init", "-q")
+    _git("config", "user.name", "operator")
+    _git("config", "user.email", "op@factory.local")
+    (repo / "plan" / "stage-1").mkdir(parents=True)
+    (repo / "plan" / "stage-1" / "dispatch.md").write_text(
+        "Default upstream is https://sdk.nimbleway.com/v1.\n", encoding="utf-8"
+    )
+    (repo / "plan" / "stage-2").mkdir(parents=True)
+    (repo / "plan" / "stage-2" / "dispatch.md").write_text(
+        "Stage 2 adds caching (does not repeat stage-1 URL).\n", encoding="utf-8"
+    )
+    _git("add", ".")
+    _git("commit", "-q", "-m", "init stages")
+
+    hosts_s2 = df_plan.spec_allow_hosts(str(repo), 2)
+    assert "sdk.nimbleway.com" in hosts_s2
+    assert "sdk.nimbleway.com" in gate_core._spec_allow_hosts(str(repo), 2)
+
+    # Verify bin/preflight static_scan passes spec host and fails right after at Dockerfile allowlist (not static_scan)
+    (repo / "stage-2").mkdir()
+    (repo / "stage-2" / "client.py").write_text('URL = "https://sdk.nimbleway.com/v1"\n', encoding="utf-8")
+    (repo / "stage-2" / "Dockerfile").write_text("FROM scratch\n", encoding="utf-8")
+    state_d = tmp_path / "state"
+    state_d.mkdir()
+    p = subprocess.run(
+        [sys.executable, os.path.join(ROOT, "bin", "preflight"), "2"],
+        cwd=str(repo),
+        env={**os.environ, "DF_STATE": str(state_d), "DF_BASE_IMAGES_FILE": str(tmp_path / "no-allowlist.txt")},
+        capture_output=True, text=True,
+    )
+    assert "static_scan detected external host" not in (p.stdout + p.stderr), p.stdout + p.stderr
+
+
+def test_release_check_extract_safe_metrics_tlv_schema_and_no_probe_leak():
+    """Blocking-2 regression: real TLV report.json with economy=0.0, stage-keyed web dict,
+    other_kinds pass metrics, and poisoned probe/stage-2 entries."""
+    rc_mod = _load_mod("rc_metrics_v135", os.path.join(ROOT, "bin", "release-check"))
+    report = {
+        "stages": {"1": "pass"},
+        "checks": {
+            "1": {"passed": 10, "collected": 10, "economy": 0.0, "leaks": 0, "fabrications": 1},
+            "2": {"passed": 5, "collected": 5, "economy": 999.0},
+        },
+        "web": {
+            "1": {"fabrications": 0, "economy": {"cost_usd": 0.12, "calls": 4}},
+            "2": {"fabrications": 9, "economy": {"cost_usd": 99.0}},
+        },
+        "measures": {
+            "1": {"economy": 145.5, "passed": 3, "collected": 3},
+            "2": {"economy": 888.8},
+        },
+        "probe": {
+            "suite": 2,
+            "status": "fail",
+            "checks": {"2": {"economy": 777.0, "leaks": 5}},
+        },
+    }
+    m = rc_mod._extract_safe_metrics(report, 1)
+    assert m["economy"] == 0.0
+    assert m["fabrications"] == 1
+    assert "leaks" not in m
+    assert m["web"] == {"fabrications": 0, "economy": {"cost_usd": 0.12, "calls": 4}}
+    assert m["passes"]["measures"] == {"economy": 145.5, "passed": 3, "collected": 3}
+    raw = json.dumps(m)
+    assert "999" not in raw and "888" not in raw and "777" not in raw and "99.0" not in raw
+
+
+def test_gate_core_restart_edge_cases_malformed_still_running_and_teardown(tmp_path):
+    """Minor-2 regression: malformed req unlinked, still-running after SIGKILL fails,
+    deleted ctrl_dir on teardown does not raise."""
+    ctrl = tmp_path / "ctrl"
+    ctrl.mkdir()
+    # 1. Malformed req JSON must be unlinked cleanly
+    bad = ctrl / "req-bad.json"
+    bad.write_text("{not-json", encoding="utf-8")
+    gate_core._handle_restart_request(str(ctrl), "req-bad.json", "c1", "n1", "r1", "http", "/health")
+    assert not bad.exists()
+
+    # 2. Container still running after SIGKILL -> ok=False error
+    (ctrl / "req-stuck.json").write_text(json.dumps({"id": "stuck", "signal": "SIGKILL"}), encoding="utf-8")
+    def fake_stuck(cmd, **kw):
+        if cmd[:3] == ["docker", "inspect", "-f"]:
+            return subprocess.CompletedProcess(cmd, 0, stdout="true\n", stderr="")
+        return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+    # Fast-forward monotonic so test doesn't wait 10s
+    t_vals = iter([0.0, 0.1, 11.0])
+    with mock.patch.object(gate_core.subprocess, "run", side_effect=fake_stuck),          mock.patch.object(gate_core.time, "monotonic", side_effect=lambda: next(t_vals, 12.0)),          mock.patch.object(gate_core.time, "sleep"):
+        gate_core._handle_restart_request(str(ctrl), "req-stuck.json", "c1", "n1", "r1", "http", "/health")
+    ack = json.loads((ctrl / "ack-stuck.json").read_text(encoding="utf-8"))
+    assert ack["ok"] is False and "still running" in ack["error"]
+
+    # 3. Deleted ctrl_dir mid-restart must not raise uncaught OSError
+    ctrl2 = tmp_path / "ctrl2"
+    ctrl2.mkdir()
+    (ctrl2 / "req-race.json").write_text(json.dumps({"id": "race"}), encoding="utf-8")
+    def fake_del(cmd, **kw):
+        if ctrl2.exists():
+            shutil.rmtree(ctrl2, ignore_errors=True)
+        return subprocess.CompletedProcess(cmd, 0, stdout="false\n", stderr="")
+    with mock.patch.object(gate_core.subprocess, "run", side_effect=fake_del),          mock.patch.object(gate_core, "_wait_proxy_ready", return_value=True):
+        gate_core._handle_restart_request(str(ctrl2), "req-race.json", "c1", "n1", "r1", "http", "/health")

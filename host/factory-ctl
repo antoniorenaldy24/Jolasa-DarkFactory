@@ -117,7 +117,7 @@ cmd_start() {
   export PATH="${HOME}/.opencode/bin:${HOME}/df-spikes/.venv/bin:${PATH}"
   if [[ -z "${DF_ALLOW_BUILD_NET:-}" && -f "$CONFIG_JSON" ]]; then
     local _abn
-    _abn="$("$PY_BIN" -c "import json,sys; d=json.load(open(sys.argv[1])); print(1 if d.get('allow_build_net') else 0)" "$CONFIG_JSON" 2>/dev/null || echo 0)"
+    _abn="$("$PY_BIN" -c "import json,sys; d=json.load(open(sys.argv[1])); print(1 if d.get('allow_build_net') is True else 0)" "$CONFIG_JSON" 2>/dev/null || echo 0)"
     export DF_ALLOW_BUILD_NET="${_abn}"
   fi
 

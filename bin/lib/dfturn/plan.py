@@ -489,3 +489,26 @@ def render_stage_report(state: dict, receipts: list[dict], *, craft_summary: str
 
 def scope_hash(scope: list[str]) -> str:
     return hashlib.sha256(",".join(sorted(scope)).encode("utf-8")).hexdigest()[:16]
+
+def spec_allow_hosts(repo: str, stage: int) -> set[str]:
+    """Collect hostnames explicitly named in plan/stage-1..{stage}/dispatch.md (HEAD + worktree)."""
+    from dfref import gitops, guards  # local import keeps plan.py lightweight
+
+    hosts: set[str] = set()
+    for s in range(1, max(1, int(stage)) + 1):
+        rel = f"plan/stage-{s}/dispatch.md"
+        text = ""
+        if gitops.has_head(repo):
+            r = gitops.git(repo, "show", f"HEAD:{rel}", check=False)
+            if r.returncode == 0 and r.stdout:
+                text = r.stdout
+        if not text:
+            full = os.path.join(repo, rel)
+            if os.path.isfile(full):
+                try:
+                    text = open(full, encoding="utf-8", errors="replace").read()
+                except OSError:
+                    text = ""
+        if text:
+            hosts.update(m.group(1).lower() for m in guards.URL_RX.finditer(text))
+    return hosts

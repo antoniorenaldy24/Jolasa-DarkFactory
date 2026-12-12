@@ -16,14 +16,18 @@ import json
 import os
 import sqlite3
 import sys
+import urllib.parse
 
 DEFAULT_DB = os.path.expanduser("~/.local/share/opencode/opencode.db")
 
 
-def _iso_utc(ms: int | float | None) -> str:
-    if ms is None:
+def _iso_utc(ms: int | float | str | None) -> str:
+    if ms is None or ms == "":
         return ""
-    val = float(ms)
+    try:
+        val = float(ms)
+    except (TypeError, ValueError):
+        return ""
     if val > 1e12:
         val /= 1000.0
     dt = datetime.datetime.fromtimestamp(val, tz=datetime.timezone.utc)
@@ -46,10 +50,17 @@ def collect_opencode_usage(
     if not os.path.isfile(db_path):
         return {"workspace": label, "sessions": 0, "models": {}}
 
-    con = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+    quoted_db = urllib.parse.quote(os.path.abspath(db_path), safe="/:")
+    try:
+        con = sqlite3.connect(f"file:{quoted_db}?mode=ro", uri=True)
+    except sqlite3.Error:
+        return {"workspace": label, "sessions": 0, "models": {}}
     try:
         cur = con.cursor()
-        cur.execute("SELECT id, directory FROM session")
+        try:
+            cur.execute("SELECT id, directory FROM session")
+        except sqlite3.OperationalError:
+            return {"workspace": label, "sessions": 0, "models": {}}
         matched_sids = []
         for sid, sdir in cur.fetchall():
             if not sdir:
@@ -76,6 +87,7 @@ def collect_opencode_usage(
             FROM message m
             WHERE m.session_id IN ({placeholders})
               AND json_extract(m.data, '$.modelID') IS NOT NULL
+              AND json_extract(m.data, '$.tokens') IS NOT NULL
             """,
             matched_sids,
         )
