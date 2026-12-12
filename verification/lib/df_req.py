@@ -1,7 +1,9 @@
 import json
 import os
 import re
+import time
 import urllib.parse
+import uuid
 
 import pytest
 import requests
@@ -154,6 +156,43 @@ class _TimedSession(requests.Session):
 @pytest.fixture
 def base_url() -> str:
     return os.environ.get("DF_BASE_URL", "http://sut:8080").rstrip("/")
+
+
+@pytest.fixture
+def df_restart():
+    """Abruptly SIGKILL and restart the candidate container (same disk) and wait for /health.
+    Uses atomic file IPC over DF_CONTROL_DIR matching official harness/control.py semantics."""
+    ctrl_dir = os.environ.get("DF_CONTROL_DIR", "").strip()
+
+    def _restart(timeout: float = 65.0) -> None:
+        if not ctrl_dir or not os.path.isdir(ctrl_dir):
+            pytest.skip("df_restart requires gate control channel (DF_CONTROL_DIR)")
+        req_id = uuid.uuid4().hex[:12]
+        req_tmp = os.path.join(ctrl_dir, f".req-{req_id}.tmp")
+        req_path = os.path.join(ctrl_dir, f"req-{req_id}.json")
+        ack_path = os.path.join(ctrl_dir, f"ack-{req_id}.json")
+        with open(req_tmp, "w", encoding="utf-8") as f:
+            json.dump({"id": req_id, "signal": "SIGKILL"}, f)
+        os.replace(req_tmp, req_path)
+        deadline = time.monotonic() + float(timeout)
+        while time.monotonic() < deadline:
+            if os.path.isfile(ack_path):
+                try:
+                    data = json.loads(open(ack_path, encoding="utf-8").read())
+                except (OSError, ValueError):
+                    time.sleep(0.1)
+                    continue
+                try:
+                    os.unlink(ack_path)
+                except OSError:
+                    pass
+                if not data.get("ok"):
+                    pytest.fail(f"df_restart failed: {data.get('error', 'unknown error')}")
+                return
+            time.sleep(0.15)
+        pytest.fail(f"df_restart timed out after {timeout}s waiting for gate SIGKILL/restart ack")
+
+    return _restart
 
 
 @pytest.fixture

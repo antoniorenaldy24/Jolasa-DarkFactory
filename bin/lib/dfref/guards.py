@@ -261,8 +261,9 @@ def _strip(text, ext):
     return text
 
 
-def static_scan(files):
+def static_scan(files, extra_allow_hosts=None):
     """files: {path: text}. Returns list of (path, finding). Unit-test files and vendor/ are skipped."""
+    allow = ALLOW_HOSTS | {h.lower() for h in (extra_allow_hosts or ()) if h}
     hits = []
     for path, text in files.items():
         ext = "." + path.rsplit(".", 1)[-1].lower() if "." in path.rsplit("/", 1)[-1] else ""
@@ -271,7 +272,7 @@ def static_scan(files):
         body = _strip(text, ext)
         for m in URL_RX.finditer(body):
             host = m.group(1).lower()
-            if host in ALLOW_HOSTS or "xmlns" in body[max(0, m.start() - 12):m.start()]:
+            if host in allow or "xmlns" in body[max(0, m.start() - 12):m.start()]:
                 continue
             hits.append((path, m.group(0)))
         hits.extend((path, t) for t in BAD_TOKENS if t in body)

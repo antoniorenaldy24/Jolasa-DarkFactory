@@ -100,7 +100,7 @@ def test_fixture_contract_matches_df_req():
         tree = ast.parse(f.read())
     fixtures = {n.name: n for n in tree.body if isinstance(n, ast.FunctionDef)
                 and any("fixture" in ast.unparse(d) for d in n.decorator_list) and not n.name.startswith("_")}
-    assert sorted(fixtures) == ["base_url", "http", "page", "run_cli"]
+    assert sorted(fixtures) == ["base_url", "df_restart", "http", "page", "run_cli"]
     inner = next(n for n in ast.walk(fixtures["run_cli"]) if isinstance(n, ast.FunctionDef) and n.name == "_run")
     assert ast.unparse(inner.args) == "args, stdin=None, timeout=20"
     assert "timeout=10.0" in ast.unparse(fixtures["http"])

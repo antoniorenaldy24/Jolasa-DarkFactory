@@ -126,14 +126,20 @@ def main() -> int:
             print("PREFLIGHT_FAIL: Dockerfile base image allowlist check failed", file=sys.stderr)
             return 1
 
+        build_env = dict(os.environ)
+        if "DF_ALLOW_BUILD_NET" not in build_env:
+            _cfg = read_json(os.environ.get("DF_CONFIG", "/opt/darkfactory/config.json"), {}) or {}
+            if _cfg.get("allow_build_net") is True:
+                build_env["DF_ALLOW_BUILD_NET"] = "1"
+
         has_test = subprocess.run([airgap, "has-target", dockerfile, "test"]).returncode == 0
         if has_test:
-            r_test = subprocess.run([airgap, "build-cached", tmp_dir, test_tag, "test"])
+            r_test = subprocess.run([airgap, "build-cached", tmp_dir, test_tag, "test"], env=build_env)
             if r_test.returncode != 0:
-                print("PREFLIGHT_FAIL: offline docker build --target test failed", file=sys.stderr)
+                print("PREFLIGHT_FAIL: docker build --target test failed", file=sys.stderr)
                 return 1
 
-        r_build = subprocess.run([airgap, "build-cached", tmp_dir, tag])
+        r_build = subprocess.run([airgap, "build-cached", tmp_dir, tag], env=build_env)
         if r_build.returncode != 0:
             print("PREFLIGHT_FAIL: offline docker build failed", file=sys.stderr)
             return 1

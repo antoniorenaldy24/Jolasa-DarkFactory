@@ -1,0 +1,291 @@
+"""V1.3.5 Real-Track Hardening tests (B1-B3, B5):
+- B1: allow_build_net config/env wiring + static_scan spec-host allowlist.
+- B2: step caps 60/90, WO max 6 REQs, HEALTH/INTERFACE carry-forward, WRITE_TESTS/BUILD rules.
+- B3: gate_core 3g/450s & mutant 1536m/180s, bin/run 1200s/2500s, release-check 2400s + df-web-* cleanup + safe metrics.
+- B5: df_restart atomic SIGKILL IPC protocol (df_req + gate_core._handle_restart_request).
+"""
+import importlib.machinery
+import importlib.util
+import json
+import os
+import shutil
+import subprocess
+import sys
+import threading
+import time
+from unittest import mock
+
+import pytest
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(ROOT, "bin", "lib"))
+sys.path.insert(0, os.path.join(ROOT, "verification", "lib"))
+
+from dfref import guards  # noqa: E402
+from dfref.atomic import write_json  # noqa: E402
+from dfturn import adapter as df_adapter  # noqa: E402
+from dfturn import engine as df_engine  # noqa: E402
+from dfturn import plan as df_plan  # noqa: E402
+import gate_core  # noqa: E402
+
+
+def _load_mod(name, path):
+    loader = importlib.machinery.SourceFileLoader(name, path)
+    spec = importlib.util.spec_from_loader(name, loader)
+    mod = importlib.util.module_from_spec(spec)
+    loader.exec_module(mod)
+    return mod
+
+
+def _python_with_requests_and_pytest():
+    for py in (sys.executable, "/usr/bin/python3", "python3"):
+        p = subprocess.run([py, "-c", "import requests, pytest"], capture_output=True)
+        if p.returncode == 0:
+            return py
+    pytest.skip("no python interpreter with both requests and pytest available")
+
+
+def test_static_scan_extra_allow_hosts_allows_spec_host_and_blocks_cdn():
+    files = {
+        "stage-1/client.py": 'DEFAULT_URL = "https://sdk.nimbleway.com/v1"\n',
+        "stage-1/index.html": '<script src="https://cdn.jsdelivr.net/npm/x.js"></script>\n',
+    }
+    hits_default = guards.static_scan(files)
+    assert len(hits_default) == 2
+    hits_spec = guards.static_scan(files, extra_allow_hosts={"sdk.nimbleway.com"})
+    assert len(hits_spec) == 1
+    assert hits_spec[0][0] == "stage-1/index.html"
+    assert "cdn.jsdelivr.net" in hits_spec[0][1]
+
+
+def test_wo_parser_allows_six_reqs_and_rejects_seven():
+    wo6 = "WO-01 | REQ-01, REQ-02, REQ-03, REQ-04, REQ-05, REQ-06 | Core API | All 6 pass\n"
+    rows, errs = df_plan.parse_wo(wo6)
+    assert not errs and rows and len(rows[0]["reqs"]) == 6
+
+    wo7 = "WO-01 | REQ-01, REQ-02, REQ-03, REQ-04, REQ-05, REQ-06, REQ-07 | Too big | Fails\n"
+    rows7, errs7 = df_plan.parse_wo(wo7)
+    assert rows7 is None and any("max 6" in e for e in errs7)
+
+
+def test_adapter_default_step_caps_raised_to_60_and_90(monkeypatch, tmp_path):
+    monkeypatch.delenv("DF_MAX_STEPS_PER_TURN", raising=False)
+    monkeypatch.delenv("DF_MAX_SESSION_STEPS", raising=False)
+    ad = df_adapter.DarkFactoryAdapter(
+        seat="gate-verifier",
+        repo=str(tmp_path),
+        opencode_url="http://127.0.0.1:4098",
+        provider_id="openrouter",
+        model_id="deepseek/deepseek-v4.1-flash-1017",
+    )
+    assert ad._max_steps_per_turn == 60
+    assert ad._max_session_steps == 90
+
+
+def test_profile_lib_validates_allow_build_net_bool(tmp_path):
+    pl = _load_mod("pl_v135", os.path.join(ROOT, "tools", "profile_lib.py"))
+    cfg = json.load(open(os.path.join(ROOT, "host", "config.json"), encoding="utf-8"))
+    assert cfg.get("allow_build_net") is True
+
+    hdir = tmp_path / "host"
+    hdir.mkdir()
+    src = os.path.join(ROOT, "host", "opencode", "profiles", "c17a-ow")
+    for fn in os.listdir(src):
+        shutil.copyfile(os.path.join(src, fn), hdir / fn)
+    bad_cfg = dict(cfg)
+    bad_cfg["allow_build_net"] = "yes"
+    (hdir / "config.json").write_text(json.dumps(bad_cfg), encoding="utf-8")
+    errs = pl.validate_installed_host(str(hdir))
+    assert any("allow_build_net" in e for e in errs), errs
+
+
+def test_dispatch_inherits_prior_stage_health_and_interface(tmp_path, monkeypatch):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    state_d = tmp_path / "state"
+    os.makedirs(state_d / "inbox", exist_ok=True)
+    os.makedirs(state_d / "turn", exist_ok=True)
+    monkeypatch.setenv("DF_STATE", str(state_d))
+    monkeypatch.setenv("DF_SEAT", "lead-architect")
+    monkeypatch.setenv("DF_REPO", str(repo))
+    monkeypatch.setenv("DF_MANIFEST", str(tmp_path / "no-manifest"))
+
+    def _git(*args):
+        subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True)
+
+    _git("init", "-q")
+    _git("config", "user.name", "lead-architect")
+    _git("config", "user.email", "lead@factory.local")
+    (repo / "plan" / "stage-1").mkdir(parents=True)
+    (repo / "plan" / "stage-1" / "ledger.md").write_text(
+        'INTERFACE: http\nHEALTH: /health\n'
+        'REQ-01 | NEW | Health endpoint ok | GET /health 200 | "Serve /health"\n',
+        encoding="utf-8",
+    )
+    (repo / "plan" / "stage-1" / "state.json").write_text(
+        json.dumps({"stage": 1, "status": "DONE", "interface": "http", "health": "/health",
+                    "wo_order": ["WO-01"], "wo": {"WO-01": {"reqs": ["REQ-01"], "status": "ACCEPTED"}}}),
+        encoding="utf-8",
+    )
+    _git("add", ".")
+    _git("commit", "-q", "-m", "S1/CRAFT/A1/CRAFT_APPROVED -> STAGE_DONE in:B")
+
+    (state_d / "inbox" / "dispatch-stage-2.md").write_text("Add /items endpoint.\n", encoding="utf-8")
+    (repo / "plan" / "stage-2").mkdir(parents=True)
+    (repo / "plan" / "stage-2" / "ledger.md").write_text(
+        'INTERFACE: http\nHEALTH: unspecified\n'
+        'REQ-02 | NEW | Items endpoint ok | GET /items 200 | "Add /items"\n',
+        encoding="utf-8",
+    )
+    (repo / "plan" / "stage-2" / "wo.md").write_text(
+        "WO-01 | REQ-02 | Implement items | GET /items returns 200\n",
+        encoding="utf-8",
+    )
+    write_json(str(state_d / "turn" / "lead-architect.json"), {
+        "mode": "WORK",
+        "seat": "lead-architect",
+        "key": "S2/PLAN/A1/DISPATCH",
+        "in_tag": "D11111111",
+        "stage": 2,
+        "wo": "PLAN",
+        "attempt": 1,
+        "case": "DISPATCH",
+        "dispatch_author": "@human",
+        "dispatch_tag": "D11111111",
+    })
+    monkeypatch.setattr(df_engine, "_commit_event", lambda *a, **kw: ("deadbeef" * 5, "@gate-verifier", "OK"))
+    _, rc = df_engine.cmd_commit([])
+    assert rc == 0
+    s2_ledger = (repo / "plan" / "stage-2" / "ledger.md").read_text(encoding="utf-8")
+    s2_state = json.loads((repo / "plan" / "stage-2" / "state.json").read_text(encoding="utf-8"))
+    assert "HEALTH: /health" in s2_ledger
+    assert "HEALTH: unspecified" not in s2_ledger
+    assert s2_state["health"] == "/health"
+    assert s2_state["interface"] == "http"
+
+
+def test_build_and_write_tests_tasks_reflect_v135_rules(tmp_path, monkeypatch):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    subprocess.run(["git", "-C", str(repo), "init", "-q"], check=True)
+    subprocess.run(["git", "-C", str(repo), "config", "user.name", "lead-architect"], check=True)
+    subprocess.run(["git", "-C", str(repo), "config", "user.email", "lead@factory.local"], check=True)
+    (repo / "plan" / "stage-1").mkdir(parents=True)
+    (repo / "plan" / "stage-1" / "ledger.md").write_text(
+        'INTERFACE: http\nHEALTH: /health\n'
+        'REQ-01 | NEW | Health endpoint ok | GET /health 200 | "Serve /health"\n',
+        encoding="utf-8",
+    )
+    subprocess.run(["git", "-C", str(repo), "add", "."], check=True)
+    subprocess.run(["git", "-C", str(repo), "commit", "-q", "-m", "init"], check=True)
+
+    st = {
+        "interface": "http",
+        "health": "/health",
+        "changed_reqs": [],
+        "clarified_reqs": [],
+        "retest_reqs": [],
+        "wo": {"WO-01": {"reqs": ["REQ-01"], "goal": "Build", "done_when": "Passes"}},
+    }
+    monkeypatch.setenv("DF_ALLOW_BUILD_NET", "1")
+    task_net, _ = df_engine._build_task_block(str(repo), "BUILD", 1, st, "WO-01", 1, {})
+    assert "outbound network IS enabled during `docker build`" in task_net
+    assert "python:3.12-slim" in task_net
+
+    monkeypatch.setenv("DF_ALLOW_BUILD_NET", "0")
+    task_off, _ = df_engine._build_task_block(str(repo), "BUILD", 1, st, "WO-01", 1, {})
+    assert "bin/vendor-fetch" in task_off
+
+    task_wt, _ = df_engine._build_task_block(str(repo), "WRITE_TESTS", 1, st, "TESTS", 1, {})
+    assert "df_restart(" in task_wt
+    assert "1 file per WO" in task_wt
+    assert "WO-boundary rule:" in task_wt
+    assert "count() == 1" in task_wt
+
+
+def test_df_restart_atomic_ipc_success_and_failure(tmp_path):
+    py = _python_with_requests_and_pytest()
+    ctrl = tmp_path / "ctrl"
+    ctrl.mkdir()
+
+    def _respond(ok=True, err=""):
+        deadline = time.monotonic() + 8.0
+        while time.monotonic() < deadline:
+            for name in os.listdir(ctrl):
+                if name.startswith("req-") and name.endswith(".json"):
+                    req = json.loads((ctrl / name).read_text(encoding="utf-8"))
+                    (ctrl / name).unlink()
+                    ack = {"ok": ok, "id": req["id"]}
+                    if err:
+                        ack["error"] = err
+                    (ctrl / f"ack-{req['id']}.json").write_text(json.dumps(ack), encoding="utf-8")
+                    return
+            time.sleep(0.05)
+
+    test_file = tmp_path / "test_restart_ipc.py"
+    test_file.write_text(
+        "import pytest\n"
+        "@pytest.mark.req('REQ-01')\n"
+        "def test_ok(df_restart):\n"
+        "    df_restart(timeout=5.0)\n",
+        encoding="utf-8",
+    )
+    t = threading.Thread(target=_respond, kwargs={"ok": True}, daemon=True)
+    t.start()
+    p = subprocess.run(
+        [py, "-m", "pytest", "-p", "df_req", "-q", str(test_file)],
+        env={**os.environ, "PYTHONPATH": os.path.join(ROOT, "verification", "lib"), "DF_CONTROL_DIR": str(ctrl)},
+        capture_output=True, text=True,
+    )
+    t.join(timeout=8.0)
+    assert p.returncode == 0, p.stdout + p.stderr
+
+    t2 = threading.Thread(target=_respond, kwargs={"ok": False, "err": "container crashed"}, daemon=True)
+    t2.start()
+    p2 = subprocess.run(
+        [py, "-m", "pytest", "-p", "df_req", "-q", str(test_file)],
+        env={**os.environ, "PYTHONPATH": os.path.join(ROOT, "verification", "lib"), "DF_CONTROL_DIR": str(ctrl)},
+        capture_output=True, text=True,
+    )
+    t2.join(timeout=8.0)
+    assert p2.returncode != 0 and "container crashed" in (p2.stdout + p2.stderr)
+
+
+def test_gate_core_handle_restart_request_executes_sigkill_and_start(tmp_path):
+    ctrl = tmp_path / "ctrl"
+    ctrl.mkdir()
+    (ctrl / "req-abc123.json").write_text(json.dumps({"id": "abc123", "signal": "SIGKILL"}), encoding="utf-8")
+
+    calls = []
+    def fake_run(cmd, **kw):
+        calls.append(cmd)
+        if cmd[:3] == ["docker", "inspect", "-f"]:
+            return subprocess.CompletedProcess(cmd, 0, stdout="false\n", stderr="")
+        return subprocess.CompletedProcess(cmd, 0, stdout="ok\n", stderr="")
+
+    with mock.patch.object(gate_core.subprocess, "run", side_effect=fake_run), \
+         mock.patch.object(gate_core, "_wait_proxy_ready", return_value=True):
+        gate_core._handle_restart_request(str(ctrl), "req-abc123.json", "df-cand-1", "df-net-1", "r1", "http", "/health")
+
+    ack = json.loads((ctrl / "ack-abc123.json").read_text(encoding="utf-8"))
+    assert ack["ok"] is True
+    assert ["docker", "kill", "-s", "SIGKILL", "df-cand-1"] in calls
+    assert ["docker", "start", "df-cand-1"] in calls
+
+
+def test_release_check_snapshots_web_resources_and_extracts_safe_metrics():
+    rc_mod = _load_mod("rc_v135", os.path.join(ROOT, "bin", "release-check"))
+    assert rc_mod.TIMEOUT_S >= 2400
+
+    seen_args = []
+    def fake_lines(args):
+        seen_args.append(args)
+        if args[0] == "network":
+            return {"df-run-1", "df-web-net-2", "bridge"}
+        return set()
+
+    with mock.patch.object(rc_mod, "_docker_lines", side_effect=fake_lines):
+        _, nets, _ = rc_mod._snapshot_docker()
+    assert nets == {"df-run-1", "df-web-net-2"}
+    assert any("name=^/df-web-" in " ".join(a) for a in seen_args)
+    assert any("reference=df-*-mockweb*" in " ".join(a) for a in seen_args)

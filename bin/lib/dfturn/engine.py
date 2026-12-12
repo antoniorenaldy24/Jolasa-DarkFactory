@@ -1116,6 +1116,7 @@ FIXTURE_CONTRACT = (
     "  page -> Playwright sync Page (1280x720, fresh context per test); the test FAILS on any console error, page error "
     "or request to another host\n"
     "  run_cli(args: list[str], stdin: str | None = None, timeout: int = 20) -> (exit_code: int, stdout: str, stderr: str)\n"
+    "  df_restart(timeout: float = 65.0) -> None: abruptly SIGKILLs and restarts the service container on the same disk, then waits for health (use whenever a REQ requires crash/restart durability)\n"
     "Runner image: pytest 9.0.2, requests 2.32.3, playwright 1.50.0 (no httpx); import every module you use."
 )
 # V1.3.4 T3: the organizers scan the repo and the room log for credential shapes.
@@ -1239,7 +1240,7 @@ def _build_task_block(repo: str, case: str, stage: int, st: dict | None, wo: str
             "UI data-testid) lands in a REQ row, CONSTRAINT or ASSUMPTION, quoted verbatim. One REQ per rule or endpoint behavior "
             "with its checks, not one per value. There is no upper bound on REQ or WO count.\n"
             "UI contract: copy EVERY explicit route, param, & `data-testid` from Dispatch verbatim into REQ-<xx>; add ASSUMPTION-UI-<xx> ONLY for unspecified interactive UI controls/stats. Do NOT invent next-stage features (no overshoot).\n"
-            "WO grammar (<=3 REQs and <=5 files per WO, dependency-ordered; every NEW/CHANGED REQ in exactly one WO):\n"
+            "WO grammar (<=6 REQs and <=6 files per WO, dependency-ordered; aim for 4-8 cohesive WOs on large specs; every NEW/CHANGED REQ in exactly one WO):\n"
             "  WO-<xx> | REQ-<xx>[, REQ-<yy>] | <goal> | <done-when>"
         )
         task = (f"{src_line}Specification: {disp_rel} ({n_lines} lines), inlined in full below.\n"
@@ -1286,7 +1287,8 @@ def _build_task_block(repo: str, case: str, stage: int, st: dict | None, wo: str
                     f"{v_raw[:1500]}\n"
                 )
         task = (
-            f"Test dir: verification/stage-{stage}/ (files test_*.py, each test needs @pytest.mark.req('REQ-xx'); prefer 1 REQ per test fn so future CHANGED REQs supersede cleanly)\n"
+            f"Test dir: verification/stage-{stage}/ (files test_*.py, each test needs @pytest.mark.req('REQ-xx'); group tests into 1 file per WO rather than 1 file per REQ to conserve steps, while keeping 1 REQ per test fn so future CHANGED REQs supersede cleanly)\n"
+            "WO-boundary rule: tests marked with an early WO's REQs MUST NOT call endpoints or behaviors implemented only by later WOs; keep early-WO tests self-contained so incremental WO verification works cleanly.\n"
             f"{prior_line}"
             f"{FIXTURE_CONTRACT}\n"
             f"{SHELL_BUDGET_RULE}\n"
@@ -1301,8 +1303,8 @@ def _build_task_block(repo: str, case: str, stage: int, st: dict | None, wo: str
             "page.wait_for_load_state(...) returns None (never wrap in assert). Wait with page.wait_for_selector(...) or by "
             "polling a locator's text_content(); never page.wait_for_function (the mandated CSP has no 'unsafe-eval', so it "
             "always throws; bin/turn commit refuses it).\n"
-            "Quality coverage note: include boundary/malformed inputs (whitespace-only strings, invalid IDs/params), "
-            "XSS escaping checks when HTML renders user strings, concurrent writes if specified, and Playwright UI flows when UI routes exist.\n"
+            "Quality coverage note: include boundary/malformed inputs (whitespace-only strings, top-level JSON null, booleans true/false where integers are expected, integer overflow, unknown keys, malformed JSON), "
+            "XSS escaping checks when HTML renders user strings, concurrent writes if specified, abrupt crash/restart checks via `df_restart()` when persistence across restarts is specified, and Playwright UI flows asserting exact `count() == 1` for singleton controls when UI routes exist.\n"
             f"{CREDENTIAL_RULE}\n"
             f"{assump_block}"
             f"Exempt REQs (rewrite allowed): {', '.join(exempt_ids) or 'none'}\n"
@@ -1346,7 +1348,11 @@ def _build_task_block(repo: str, case: str, stage: int, st: dict | None, wo: str
             f"{SHELL_BUDGET_RULE} Never start background servers (&) or run pkill -f; verify via `bin/run pre -- bin/preflight`.",
             f"File-reading & already-implemented WO rule: use the native `read` tool (NOT `bin/run -- cat`/`sed`) to inspect repo files so you do not burn the 20-call `bin/run` no-progress counter. "
             f"If your inspection confirms all target REQs are already implemented in stage-{stage}/ (add/refine code or unit tests if any edge case is missing), run `bin/run pre -- bin/preflight` then `bin/run commit -- bin/turn commit --action VERIFY` immediately (committing VERIFY is valid even when stage-{stage}/ is unchanged).",
-            "Offline & static-scan note: vendor third-party deps via `bin/run vf -- bin/vendor-fetch stage-<n>` before offline `--network none` builds; never embed external CDN/network URLs in HTML/CSS/JS/code (RFC 2606 example domains only if needed; localhost/127.0.0.1/0.0.0.0 allowed).",
+            (
+                "Build-network & static-scan note: outbound network IS enabled during `docker build` (you may run `pip install` / `npm ci` / `go mod download` in Dockerfile; prefer `python:3.12-slim` over `python:3.12-alpine` for packages with native wheels); runtime remains strictly offline (`--internal`/`--network none`). Never embed external CDN/network URLs in served HTML/CSS/JS/code unless explicitly mandated in dispatch.md."
+                if (os.environ.get("DF_ALLOW_BUILD_NET") == "1" or (os.environ.get("DF_ALLOW_BUILD_NET") is None and bool((read_json(os.environ.get("DF_CONFIG", "/opt/darkfactory/config.json"), {}) or {}).get("allow_build_net"))))
+                else "Offline & static-scan note: vendor third-party deps via `bin/run vf -- bin/vendor-fetch stage-<n>` before offline `--network none` builds; never embed external CDN/network URLs in HTML/CSS/JS/code (RFC 2606 example domains only if needed; localhost/127.0.0.1/0.0.0.0 allowed)."
+            ),
             CREDENTIAL_RULE,
             "Craft & UX standards: (1) If serving HTML UI, implement every `data-testid` from ledger REQ/ASSUMPTION-UI verbatim on a responsive (375px-safe, 0px horizontal overflow), accessible UI with race-safe fetch (AbortController/seq counter) and SSR content intact. "
             "(2) Defensive HTTP & SIGKILL durability: reject whitespace-only required strings (400), cap bodies <=2MB (413), JSON 400/404/405 charset=utf-8, send X-Content-Type-Options: nosniff + CSP, escape HTML, use SQLite `WAL` + `synchronous=FULL` + `busy_timeout=5000` + `BEGIN IMMEDIATE` (no SQLITE_BUSY under 50-way burst or SIGKILL data loss), make `/_test/reset` synchronous if specified, set socket timeouts + SIGTERM shutdown. "
@@ -2064,7 +2070,27 @@ def cmd_commit(argv: list[str]) -> tuple[str, int]:
             v_errs = validate_dispatch_plan(ledger, wos, set(live), dispatch_body=disp_body)
             if v_errs:
                 raise RefusedError("; ".join(v_errs))
-            if carried:
+            # V1.3.5: inherit prior stage HEALTH / INTERFACE when stage > 1 leaves them unspecified
+            inherited_hdr = False
+            if n > 1:
+                prev_st_raw = _read_head_file(repo, f"plan/stage-{n - 1}/state.json")
+                if prev_st_raw:
+                    try:
+                        prev_st = json.loads(prev_st_raw)
+                    except ValueError:
+                        prev_st = {}
+                    for field, key_hdr in (("interface", "INTERFACE"), ("health", "HEALTH")):
+                        prev_val = (prev_st.get(field) or "").strip()
+                        if ledger.get(field) == "unspecified" and prev_val and prev_val != "unspecified":
+                            ledger_text = re.sub(
+                                rf"(?m)^{key_hdr}:\s*unspecified\s*$",
+                                f"{key_hdr}: {prev_val}",
+                                ledger_text,
+                                count=1,
+                            )
+                            ledger[field] = prev_val
+                            inherited_hdr = True
+            if carried or inherited_hdr:
                 _write_repo_file(repo, ledger_rel, ledger_text)
             _write_repo_file(repo, disp_rel, disp_body)
             # V1.3.4 T4: no gate.env; the gate and bin/preflight read the ledger (plan.resolve_interface).

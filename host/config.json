@@ -2,14 +2,15 @@
   "turn_budget_s": 1200,
   "craft_review_enabled": true,
   "reinject_cap": {
-    "lead-architect": 3,
-    "core-builder": 3,
-    "gate-verifier": 3,
-    "craft-reviewer": 2
+    "lead-architect": 5,
+    "core-builder": 5,
+    "gate-verifier": 5,
+    "craft-reviewer": 3
   },
   "defer_cap": 3,
   "kickoff_roots": [
     "/home/wsl/kickoff",
     "/home/wsl/df-audit-bridge/refs"
-  ]
+  ],
+  "allow_build_net": true
 }

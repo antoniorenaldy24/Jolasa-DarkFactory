@@ -38,7 +38,7 @@ from dfturn import secretscan  # noqa: E402
 REPO = os.environ.get("DF_REPO", os.getcwd())
 STATE = os.environ.get("DF_STATE", "/var/factory")
 RUNNER_IMAGE = os.environ.get("DF_HARNESS_RUNNER_IMAGE", "df-harness-runner")
-TIMEOUT_S = int(os.environ.get("DF_RELEASE_CHECK_TIMEOUT", "1100"))
+TIMEOUT_S = int(os.environ.get("DF_RELEASE_CHECK_TIMEOUT", "2400"))
 
 
 def _read_stage_state(stage: int) -> dict:
@@ -112,7 +112,7 @@ def _find_harness_python(pkg: str) -> tuple[str | None, str | None]:
         candidates.append(env_py)
     candidates.extend([
         os.path.join(pkg, ".venv", "bin", "python3"),
-        "/home/wsl/df-spikes/.venv/bin/python3",
+        os.path.expanduser("~/df-spikes/.venv/bin/python3"),
         shutil.which("python3.12") or "",
         shutil.which("python3") or "",
     ])
@@ -160,13 +160,17 @@ def _docker_lines(args: list[str]) -> set[str]:
 
 def _snapshot_docker() -> tuple[set[str], set[str], set[str]]:
     svc_ctrs = _docker_lines(["ps", "-a", "--filter", "name=^/df-svc-", "--format", "{{.ID}}"])
+    web_ctrs = _docker_lines(["ps", "-a", "--filter", "name=^/df-web-", "--format", "{{.ID}}"])
     run_ctrs = _docker_lines(["ps", "-a", "--filter", f"ancestor={RUNNER_IMAGE}", "--format", "{{.ID}}"])
-    ctrs = svc_ctrs | run_ctrs
+    ctrs = svc_ctrs | web_ctrs | run_ctrs
     nets = {
         n for n in _docker_lines(["network", "ls", "--format", "{{.Name}}"])
-        if n.startswith("df-run-")
+        if n.startswith(("df-run-", "df-web-net-"))
     }
-    imgs = _docker_lines(["images", "--filter", "reference=df-harness/*", "--format", "{{.ID}}"])
+    imgs = (
+        _docker_lines(["images", "--filter", "reference=df-harness/*", "--format", "{{.ID}}"])
+        | _docker_lines(["images", "--filter", "reference=df-*-mockweb*", "--format", "{{.ID}}"])
+    )
     return ctrs, nets, imgs
 
 
@@ -245,6 +249,8 @@ def _print_summary(receipt: dict) -> None:
         lines.append(f"SUITES: {suites}")
     lines.append(f"OVERSHOOT: {ov_str}")
     lines.append(f"CLAIMED_STAGE: {cs_str}")
+    if receipt.get("metrics"):
+        lines.append(f"METRICS: {json.dumps(receipt['metrics'], sort_keys=True)}")
     if receipt.get("reason"):
         lines.append(f"REASON: {receipt['reason']}")
     print("\n".join(lines))
@@ -427,6 +433,7 @@ def main(argv: list[str]) -> int:
     overshoot = None
     highest_contiguous = None
     share = None
+    metrics: dict = {}
 
     if report:
         raw_stages = report.get("stages") or {}
@@ -442,6 +449,21 @@ def main(argv: list[str]) -> int:
             overshoot = True
         elif isinstance(report.get("probe"), dict):
             overshoot = False
+        # V1.3.5: surface non-held-test track metrics for stages <= stage (never stage N+1 probe)
+        raw_checks = report.get("checks") or {}
+        if isinstance(raw_checks, dict):
+            st_chk = raw_checks.get(str(stage))
+            if isinstance(st_chk, dict):
+                if st_chk.get("economy"):
+                    metrics["economy"] = st_chk["economy"]
+                for k_cnt in ("leaks", "fabrications"):
+                    val = st_chk.get(k_cnt)
+                    if isinstance(val, int) and val > 0:
+                        metrics[k_cnt] = val
+        if isinstance(report.get("web"), dict) and report["web"]:
+            web_safe = {k: v for k, v in report["web"].items() if isinstance(v, (int, float, bool))}
+            if web_safe:
+                metrics["web"] = web_safe
 
     err_reason = None
     if interrupted["sig"] is not None:
@@ -481,6 +503,8 @@ def main(argv: list[str]) -> int:
         "duration_s": duration_s,
         "reason": err_reason,
     }
+    if metrics:
+        rec["metrics"] = metrics
     _write_receipt_pair(stage, rec)
     _print_summary(rec)
     return 0

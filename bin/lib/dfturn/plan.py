@@ -123,8 +123,8 @@ def parse_wo(text: str) -> tuple[list[dict] | None, list[str]]:
         if not req_ids:
             errs.append(f"wo:{lineno}: {wo_id} has no REQs")
             continue
-        if len(req_ids) > 3:
-            errs.append(f"wo:{lineno}: {wo_id} has {len(req_ids)} REQs (max 3)")
+        if len(req_ids) > 6:
+            errs.append(f"wo:{lineno}: {wo_id} has {len(req_ids)} REQs (max 6)")
             continue
         bad_reqs = [r for r in req_ids if not REQ_ID_RX.match(r)]
         if bad_reqs:

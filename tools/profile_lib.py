@@ -168,6 +168,8 @@ def validate_installed_host(host_dir: str) -> list[str]:
             errs.append("config.json: turn_budget_s must be a positive integer")
         if not isinstance(conf.get("craft_review_enabled"), bool):
             errs.append("config.json: craft_review_enabled must be true or false")
+        if "allow_build_net" in conf and not isinstance(conf.get("allow_build_net"), bool):
+            errs.append("config.json: allow_build_net must be true or false")
         caps = conf.get("reinject_cap") or {}
         if sorted(caps) != sorted(SEATS) or not all(isinstance(v, int) and v > 0 for v in caps.values()):
             errs.append("config.json: reinject_cap needs a positive integer for every seat")

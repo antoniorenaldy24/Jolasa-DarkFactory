@@ -11,6 +11,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import threading
 import time
 import uuid
 import xml.etree.ElementTree as ET
@@ -653,6 +654,103 @@ def _run_cli_organizer_check(
     )
 
 
+def _handle_restart_request(
+    ctrl_dir: str,
+    req_name: str,
+    cand_name: str,
+    net_name: str,
+    run_id: str,
+    iface: str,
+    health: str,
+) -> None:
+    req_path = os.path.join(ctrl_dir, req_name)
+    try:
+        req = json.loads(open(req_path, encoding="utf-8").read())
+    except (OSError, ValueError):
+        return
+    req_id = str(req.get("id") or "")
+    if not req_id:
+        return
+    try:
+        os.unlink(req_path)
+    except OSError:
+        pass
+    ack_tmp = os.path.join(ctrl_dir, f".ack-{req_id}.tmp")
+    ack_path = os.path.join(ctrl_dir, f"ack-{req_id}.json")
+    try:
+        r_kill = subprocess.run(
+            ["docker", "kill", "-s", "SIGKILL", cand_name],
+            capture_output=True, text=True, timeout=15,
+        )
+        if r_kill.returncode != 0:
+            # Container may already be stopped; proceed to start if so
+            st = subprocess.run(
+                ["docker", "inspect", "-f", "{{.State.Running}}", cand_name],
+                capture_output=True, text=True, timeout=10,
+            )
+            if st.returncode != 0 or st.stdout.strip().lower() == "true":
+                raise RuntimeError(f"docker kill failed: {(r_kill.stderr or r_kill.stdout).strip()[:200]}")
+        # Wait briefly for Docker daemon to record exited state before start
+        wait_stop = time.monotonic() + 10.0
+        while time.monotonic() < wait_stop:
+            st = subprocess.run(
+                ["docker", "inspect", "-f", "{{.State.Running}}", cand_name],
+                capture_output=True, text=True, timeout=10,
+            )
+            if st.returncode == 0 and st.stdout.strip().lower() == "false":
+                break
+            time.sleep(0.1)
+        r_start = subprocess.run(
+            ["docker", "start", cand_name],
+            capture_output=True, text=True, timeout=20,
+        )
+        if r_start.returncode != 0:
+            raise RuntimeError(f"docker start failed: {(r_start.stderr or r_start.stdout).strip()[:200]}")
+        if not _wait_proxy_ready(net_name, run_id, iface, health, timeout_s=60.0):
+            raise RuntimeError(f"candidate did not become healthy on {health} within 60s after SIGKILL restart")
+        payload = {"ok": True, "id": req_id}
+    except Exception as exc:
+        payload = {"ok": False, "id": req_id, "error": str(exc)[:300]}
+    with open(ack_tmp, "w", encoding="utf-8") as f:
+        json.dump(payload, f)
+    os.chmod(ack_tmp, 0o666)
+    os.replace(ack_tmp, ack_path)
+
+
+def _watch_restart_requests(
+    ctrl_dir: str,
+    cand_name: str,
+    net_name: str,
+    run_id: str,
+    iface: str,
+    health: str,
+    stop_ev: threading.Event,
+) -> None:
+    while not stop_ev.is_set():
+        try:
+            names = sorted(os.listdir(ctrl_dir))
+        except OSError:
+            break
+        for name in names:
+            if name.startswith("req-") and name.endswith(".json"):
+                _handle_restart_request(ctrl_dir, name, cand_name, net_name, run_id, iface, health)
+        stop_ev.wait(0.15)
+
+
+def _allow_build_net_env() -> dict[str, str]:
+    env = dict(os.environ)
+    if "DF_ALLOW_BUILD_NET" not in env:
+        cfg = read_json(os.environ.get("DF_CONFIG", "/opt/darkfactory/config.json"), {}) or {}
+        if cfg.get("allow_build_net") is True:
+            env["DF_ALLOW_BUILD_NET"] = "1"
+    return env
+
+
+def _spec_allow_hosts(repo: str, stage: int) -> set[str]:
+    disp = _read_head_file(repo, f"plan/stage-{stage}/dispatch.md") or ""
+    return {m.group(1).lower() for m in guards.URL_RX.finditer(disp)}
+
+
 def _run_suite_pair(
     *,
     run_id: str,
@@ -679,10 +777,13 @@ def _run_suite_pair(
     os.chmod(tmp_out, 0o777)
     stats_dir = os.path.join(tmp_out, "stats")
     out_dir = os.path.join(tmp_out, "out")
+    ctrl_dir = os.path.join(tmp_out, "ctrl")
     os.makedirs(stats_dir, exist_ok=True)
     os.makedirs(out_dir, exist_ok=True)
+    os.makedirs(ctrl_dir, exist_ok=True)
     os.chmod(stats_dir, 0o777)
     os.chmod(out_dir, 0o777)
+    os.chmod(ctrl_dir, 0o777)
 
     try:
         r_net = subprocess.run(
@@ -766,7 +867,9 @@ def _run_suite_pair(
             "-v", f"{tests_dir}:/work/verification:ro",
             "-v", f"{plugin_path}:/df-plugins/df_req.py:ro",
             "-v", f"{out_dir}:/df-out",
+            "-v", f"{ctrl_dir}:/df-ctrl",
             "-e", "DF_BASE_URL=http://sut:8080",
+            "-e", "DF_CONTROL_DIR=/df-ctrl",
             _runner_image(),
             "/work/verification",
             "--import-mode=importlib",
@@ -777,6 +880,13 @@ def _run_suite_pair(
             "-q",
             "--tb=short",
         ]
+        stop_restart = threading.Event()
+        restart_thr = threading.Thread(
+            target=_watch_restart_requests,
+            args=(ctrl_dir, cand_name, net_name, run_id, iface, health, stop_restart),
+            daemon=True,
+        )
+        restart_thr.start()
         try:
             r_run = subprocess.run(runner_cmd, capture_output=True, text=True, timeout=timeout_s)
             rc = r_run.returncode
@@ -784,6 +894,9 @@ def _run_suite_pair(
         except subprocess.TimeoutExpired:
             rc = 124
             output = f"runner timed out after {timeout_s}s"
+        finally:
+            stop_restart.set()
+            restart_thr.join(timeout=3.0)
 
         org_ok = True
         org_out = ""
@@ -1113,7 +1226,7 @@ def _execute_gate_once(run_id: str) -> tuple[dict, str, dict | None, bytes | Non
         logs.append("[diff_audit PASS]")
 
         t0 = time.time()
-        scan_hits = guards.static_scan(cand_texts)
+        scan_hits = guards.static_scan(cand_texts, extra_allow_hosts=_spec_allow_hosts(repo, n))
         durations["static_scan"] = round(time.time() - t0, 3)
         if scan_hits:
             desc = "; ".join(f"{rel}: {host}" for rel, host in scan_hits[:20])
@@ -1128,7 +1241,8 @@ def _execute_gate_once(run_id: str) -> tuple[dict, str, dict | None, bytes | Non
                 [_airgap_bin(repo), "build", cand_dir, cand_tag],
                 capture_output=True,
                 text=True,
-                timeout=300,
+                timeout=600,
+                env=_allow_build_net_env(),
             )
             durations["docker_build"] = round(time.time() - t0, 3)
             if r_b.returncode != 0:
@@ -1173,8 +1287,8 @@ def _execute_gate_once(run_id: str) -> tuple[dict, str, dict | None, bytes | Non
             scope=scope,
             changed=changed_reqs,
             cpus="2",
-            memory="2g",
-            timeout_s=200,
+            memory="3g",
+            timeout_s=450,
             org_checks=org_checks if is_last_wo else None,
         )
         durations["isolated_suite"] = round(time.time() - t0, 3)
@@ -1245,9 +1359,9 @@ def _execute_gate_once(run_id: str) -> tuple[dict, str, dict | None, bytes | Non
                     plugin_path=_df_req_plugin_path(repo),
                     scope=wo_reqs,
                     changed=changed_reqs,
-                    cpus="0.6",
-                    memory="640m",
-                    timeout_s=80,
+                    cpus="1.0",
+                    memory="1536m",
+                    timeout_s=180,
                 )
                 return m_name, res
 
