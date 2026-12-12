@@ -73,24 +73,27 @@ def collect_opencode_usage(
             return {"workspace": label, "sessions": 0, "models": {}}
 
         placeholders = ",".join("?" for _ in matched_sids)
-        cur.execute(
-            f"""
-            SELECT m.session_id,
-                   json_extract(m.data, '$.modelID'),
-                   COALESCE(json_extract(m.data, '$.tokens.input'), 0),
-                   COALESCE(json_extract(m.data, '$.tokens.cache.write'), 0),
-                   COALESCE(json_extract(m.data, '$.tokens.cache.read'), 0),
-                   COALESCE(json_extract(m.data, '$.tokens.output'), 0),
-                   COALESCE(json_extract(m.data, '$.tokens.reasoning'), 0),
-                   COALESCE(json_extract(m.data, '$.cost'), 0.0),
-                   m.time_created
-            FROM message m
-            WHERE m.session_id IN ({placeholders})
-              AND json_extract(m.data, '$.modelID') IS NOT NULL
-              AND json_extract(m.data, '$.tokens') IS NOT NULL
-            """,
-            matched_sids,
-        )
+        try:
+            cur.execute(
+                f"""
+                SELECT m.session_id,
+                       json_extract(m.data, '$.modelID'),
+                       COALESCE(json_extract(m.data, '$.tokens.input'), 0),
+                       COALESCE(json_extract(m.data, '$.tokens.cache.write'), 0),
+                       COALESCE(json_extract(m.data, '$.tokens.cache.read'), 0),
+                       COALESCE(json_extract(m.data, '$.tokens.output'), 0),
+                       COALESCE(json_extract(m.data, '$.tokens.reasoning'), 0),
+                       COALESCE(json_extract(m.data, '$.cost'), 0.0),
+                       m.time_created
+                FROM message m
+                WHERE m.session_id IN ({placeholders})
+                  AND json_extract(m.data, '$.modelID') IS NOT NULL
+                  AND json_extract(m.data, '$.tokens') IS NOT NULL
+                """,
+                matched_sids,
+            )
+        except sqlite3.OperationalError:
+            return {"workspace": label, "sessions": 0, "models": {}}
 
         models: dict[str, dict] = {}
         model_sessions: dict[str, set[str]] = {}

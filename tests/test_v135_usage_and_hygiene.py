@@ -140,6 +140,15 @@ def test_export_usage_handles_empty_missing_special_path_and_seconds_ts(tmp_path
     empty_db.write_bytes(b"")
     assert eu.collect_opencode_usage(str(ws), db_path=str(empty_db))["sessions"] == 0
 
+    # Partial DB (session table exists with matching row, message table missing)
+    part_db = tmp_path / "partial.db"
+    pcon = sqlite3.connect(str(part_db))
+    pcon.execute("CREATE TABLE session (id TEXT PRIMARY KEY, directory TEXT)")
+    pcon.execute("INSERT INTO session VALUES ('s1', ?)", (str(ws),))
+    pcon.commit()
+    pcon.close()
+    assert eu.collect_opencode_usage(str(ws), db_path=str(part_db))["sessions"] == 0
+
     # Path with '?' and '#' + seconds timestamp + null-tokens row skipped
     weird_dir = tmp_path / "dir?a#b"
     weird_dir.mkdir()

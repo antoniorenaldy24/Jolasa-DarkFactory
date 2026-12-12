@@ -321,13 +321,25 @@ def test_spec_allow_hosts_carries_stage1_into_stage2_and_preflight_allows_it(tmp
     (repo / "stage-2" / "Dockerfile").write_text("FROM scratch\n", encoding="utf-8")
     state_d = tmp_path / "state"
     state_d.mkdir()
+    allow_empty = tmp_path / "empty-allowlist.txt"
+    allow_empty.write_text("# empty allowlist to stop cleanly right after static_scan\n", encoding="utf-8")
+    env_pf = {**os.environ, "DF_STATE": str(state_d), "DF_STAGE": "2", "DF_BASE_IMAGES_FILE": str(allow_empty)}
     p = subprocess.run(
-        [sys.executable, os.path.join(ROOT, "bin", "preflight"), "2"],
-        cwd=str(repo),
-        env={**os.environ, "DF_STATE": str(state_d), "DF_BASE_IMAGES_FILE": str(tmp_path / "no-allowlist.txt")},
-        capture_output=True, text=True,
+        [sys.executable, os.path.join(ROOT, "bin", "preflight")],
+        cwd=str(repo), env=env_pf, capture_output=True, text=True,
     )
-    assert "static_scan detected external host" not in (p.stdout + p.stderr), p.stdout + p.stderr
+    out_ok = p.stdout + p.stderr
+    assert p.returncode == 1 and "Dockerfile base image allowlist check failed" in out_ok, out_ok
+    assert "static_scan detected external host" not in out_ok, out_ok
+
+    # Negative control: non-spec CDN MUST still be caught at static_scan before allowlist
+    (repo / "stage-2" / "bad.js").write_text('const s = "https://cdn.jsdelivr.net/npm/x.js";\n', encoding="utf-8")
+    p_bad = subprocess.run(
+        [sys.executable, os.path.join(ROOT, "bin", "preflight")],
+        cwd=str(repo), env=env_pf, capture_output=True, text=True,
+    )
+    out_bad = p_bad.stdout + p_bad.stderr
+    assert p_bad.returncode == 1 and "static_scan detected external host" in out_bad and "cdn.jsdelivr.net" in out_bad, out_bad
 
 
 def test_release_check_extract_safe_metrics_tlv_schema_and_no_probe_leak():
