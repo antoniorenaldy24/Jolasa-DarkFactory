@@ -1167,7 +1167,10 @@ def _build_runner_cmd(
         "-e", "DF_CONTROL_DIR=/df-ctrl",
         "-e", "COLUMNS=240",
     ]
-    for ek, ev in sorted((extra_env or {}).items()):
+    env_map = dict(extra_env or {})
+    if proxy_mode in ("M1", "M2", "M3"):
+        env_map["DF_REQUEST_LIMIT"] = "10.0"
+    for ek, ev in sorted(env_map.items()):
         cmd.extend(["-e", f"{ek}={ev}"])
     cmd.extend([
         _runner_image(),
@@ -1182,6 +1185,8 @@ def _build_runner_cmd(
         "-q",
         "--tb=short",
     ])
+    if proxy_mode in ("M1", "M2", "M3"):
+        cmd.append("-x")
     if extra_pytest_args:
         cmd.extend(extra_pytest_args)
     return cmd
@@ -1543,6 +1548,7 @@ def _execute_gate_once(run_id: str) -> tuple[dict, str, dict | None, bytes | Non
         "requests_seen": 0,
         "requests_by_failing_test": {},
         "mutants": {},
+        "mutant_details": {},
         "mutation": "ok",
         "organizer_checks_ok": True,
         "durations_s": durations,
@@ -1872,9 +1878,11 @@ def _execute_gate_once(run_id: str) -> tuple[dict, str, dict | None, bytes | Non
         t0 = time.monotonic()
         killed: dict[str, bool | None] = {}
         mutant_status: dict[str, str] = {}
+        mutant_details: dict[str, dict] = {}
 
         if wo_reqs_seen > 0:
-            def _run_mut(m_name: str) -> tuple[str, dict]:
+            def _run_mut(m_name: str) -> tuple[str, dict, float]:
+                mt0 = time.monotonic()
                 res = _run_suite_pair(
                     run_id=run_id,
                     pair_tag=m_name.lower(),
@@ -1891,14 +1899,14 @@ def _execute_gate_once(run_id: str) -> tuple[dict, str, dict | None, bytes | Non
                     memory="1536m",
                     timeout_s=180,
                 )
-                return m_name, res
+                return m_name, res, max(0.0, round(time.monotonic() - mt0, 3))
 
             modes = ("M1", "M2", "M3")
             workers = 3 if (os.cpu_count() or 1) >= 4 else 1
             with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
                 futs = [pool.submit(_run_mut, m) for m in modes]
                 for fut in futs:
-                    m_name, m_res = fut.result()
+                    m_name, m_res, m_dur = fut.result()
                     applied = int((m_res["stats"] or {}).get("mutant_applied", 0))
                     if m_res["rc"] == 124:
                         killed[m_name] = None
@@ -1912,15 +1920,25 @@ def _execute_gate_once(run_id: str) -> tuple[dict, str, dict | None, bytes | Non
                     else:
                         killed[m_name] = False
                         mutant_status[m_name] = "survived"
+                    mutant_details[m_name] = {
+                        "status": mutant_status[m_name],
+                        "rc": int(m_res["rc"]),
+                        "duration_s": float(m_dur),
+                    }
         else:
             killed = {"M1": None, "M2": None, "M3": None}
             mutant_status = {"M1": "invalid", "M2": "invalid", "M3": "invalid"}
+            mutant_details = {
+                m: {"status": "invalid", "rc": 0, "duration_s": 0.0}
+                for m in ("M1", "M2", "M3")
+            }
 
         verdict, route_val, reason_val, mut_flag = route.mutation_decision(
             key, tests_sha, wo_reqs_seen, killed, path=mut_path
         )
         durations["mutation_smoke"] = max(0.0, round(time.monotonic() - t0, 3))
         metrics["mutants"] = mutant_status
+        metrics["mutant_details"] = mutant_details
         metrics["mutation"] = "weak" if mut_flag == "weak" else "ok"
         exit_codes["mutation_smoke"] = 0 if verdict == "ACCEPT" else 1
         logs.append(f"[mutation_smoke {verdict}] mutants={mutant_status} flag={mut_flag}")

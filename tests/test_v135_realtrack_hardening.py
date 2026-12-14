@@ -422,7 +422,7 @@ def test_adapter_finish_length_circuit_breaker_and_incremental_write_rule(tmp_pa
         provider_id="openrouter",
         model_id="deepseek/deepseek-v4.1-flash-1017",
     )
-    from types import SimpleNamespace
+    from band.integrations.opencode.events import OpencodeMessageInfo
     class DummyState:
         room_id = "room-1"
         session_id = "ses-1"
@@ -430,14 +430,14 @@ def test_adapter_finish_length_circuit_breaker_and_incremental_write_rule(tmp_pa
         def record_message(self, info, emit_usage=False):
             pass
     st = DummyState()
-    # 1. Explicit finish=length on object (OpencodeMessageInfo style)
-    asyncio.run(ad._handle_message_update(st, SimpleNamespace(role="assistant", finish="length", tokens=None)))
+    # 1. Explicit finish=length on real OpencodeMessageInfo (stored in model_extra)
+    asyncio.run(ad._handle_message_update(st, OpencodeMessageInfo.model_validate({"id": "m1", "role": "assistant", "finish": "length"})))
     assert "room-1" in ad._last_finish_length_rooms
     # Subsequent normal output clears it
-    asyncio.run(ad._handle_message_update(st, SimpleNamespace(role="assistant", finish="tool-calls", tokens=SimpleNamespace(output=120, reasoning=50))))
+    asyncio.run(ad._handle_message_update(st, OpencodeMessageInfo.model_validate({"id": "m2", "role": "assistant", "finish": "tool-calls", "tokens": {"output": 120, "reasoning": 50}})))
     assert "room-1" not in ad._last_finish_length_rooms
     # 2. Pure reasoning exhaustion (output=0, reasoning>=12000) without finish attr also triggers breaker
-    asyncio.run(ad._handle_message_update(st, SimpleNamespace(role="assistant", tokens=SimpleNamespace(output=0, reasoning=16384))))
+    asyncio.run(ad._handle_message_update(st, OpencodeMessageInfo.model_validate({"id": "m3", "role": "assistant", "tokens": {"output": 0, "reasoning": 16384}})))
     assert "room-1" in ad._last_finish_length_rooms
 
     # Verify incremental write rule present in WRITE_TESTS task

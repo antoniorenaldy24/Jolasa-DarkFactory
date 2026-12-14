@@ -118,8 +118,10 @@ def _format_receipt_evidence(rc: dict | None) -> list[str]:
     if suite_s is not None:
         timing_parts.append(f"suite={suite_s:.1f}s")
     timing_s = " ".join(timing_parts) or "n/a"
+    mut_flag = str(m.get("mutation") or "ok")
+    mut_tag = " | mutation: weak" if mut_flag == "weak" else ""
     lines = [
-        f"Gate metrics: {passed}/{total} tests passed | reqs_seen={m.get('requests_seen', 0)} | mutants: {mut_s} | {timing_s}",
+        f"Gate metrics: {passed}/{total} tests passed | reqs_seen={m.get('requests_seen', 0)} | mutants: {mut_s}{mut_tag} | {timing_s}",
     ]
     ui = m.get("ui_audit")
     if isinstance(ui, dict) and ui.get("is_html"):
@@ -1107,6 +1109,7 @@ def _handle_auto_lead(repo: str, st: dict, events: list[dict], hdr: dict) -> tup
         cur = st_new["current"]
         st_new["wo"][cur]["status"] = "ACCEPTED"
         st_new["wo"][cur]["accepted_sha"] = builder_sha
+        st_new["wo"][cur]["mutation"] = str((rc.get("metrics") or {}).get("mutation") or "ok")
         st_new["last_accepted_sha"] = builder_sha
         next_wo = next((w for w in st_new["wo_order"] if st_new["wo"][w]["status"] == "PENDING"), None)
         state_rel = f"plan/stage-{n}/state.json"

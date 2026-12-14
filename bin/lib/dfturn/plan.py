@@ -480,8 +480,9 @@ def render_stage_report(state: dict, receipts: list[dict], *, craft_summary: str
     ])
     for wid in state.get("wo_order", []):
         info = state.get("wo", {}).get(wid, {})
+        mut_note = " | mutation: weak" if info.get("mutation") == "weak" else ""
         lines.append(
-            f"- {wid}: {info.get('status')} | REQs: {', '.join(info.get('reqs', []))} | commit: {info.get('accepted_sha') or 'none'}"
+            f"- {wid}: {info.get('status')} | REQs: {', '.join(info.get('reqs', []))} | commit: {info.get('accepted_sha') or 'none'}{mut_note}"
         )
     lines.append("")
     lines.append("## Receipts")
