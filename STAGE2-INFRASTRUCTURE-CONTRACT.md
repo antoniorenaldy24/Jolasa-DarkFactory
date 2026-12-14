@@ -276,7 +276,7 @@ AUTO commits are lead-authored with `DF_TURN=1`. Their paths are always under `p
 
 ### 5.5 `bin/turn emergency` (invoked only by `bin/outbox-hook`, §7.3)
 
-Refuses to run without `DF_HOOK=1` (set only by the adapter). `bin/run` denies `bin/turn emergency|sweep` for every seat. The lead's DISPATCH emergency commit adds `plan/stage-<n>/state.json` with `status` and `current` `BLOCKED` and no ledger. The hook accepts exactly that, and only with `DF_HOOK=1` and only `state.json`/`dispatch.md`/`report.md` (§8.1; re-audit Carbon V1.2.1-CRIT-02; `test_T39*`).
+Refuses to run without `DF_HOOK=1` — `DF_HOOK=1` is only honored outside a seat context (adapter/host); seat identity comes from `seat-launch` ancestry (`dfref.seatctx`, A3-24). `bin/run` denies `bin/turn emergency|sweep` for every seat. The lead's DISPATCH emergency commit adds `plan/stage-<n>/state.json` with `status` and `current` `BLOCKED` and no ledger. The hook accepts exactly that, and only when `DF_HOOK=1` is honored outside a seat context and only `state.json`/`dispatch.md`/`report.md` (§8.1; re-audit Carbon V1.2.1-CRIT-02; `test_T39*`).
 
 Deterministic, idempotent closing for a turn the model abandoned after the re-inject cap. It answers the inbound KEY with TAG `E`:
 
@@ -381,7 +381,7 @@ Inputs: seat, inbox message, the turn's tool calls, the slot `outbox/<seat>.json
 5. No send, slot mode SEND → post it and confirm. Slot mode NO_REPLY → settle. A `band_no_reply` the protocol did not ask for (slot WORK_PENDING, no `defer/` marker) is **not** a settlement and falls through to step 6 (re-audit Neon M2).
 6. No send, slot mode WORK_PENDING (the model never reached `bin/turn commit`):
    - re-inject the inbound to the same seat, up to `REINJECT_CAP` (lead 3, others 2) per KEY (`counters/<seat>.json`);
-   - after that, run `DF_HOOK=1 bin/turn emergency` (§5.5) and post its outbox.
+   - after that, run `DF_HOOK=1 bin/turn emergency` (§5.5; `DF_HOOK=1` is only honored outside a seat context (adapter/host); seat identity comes from `seat-launch` ancestry) and post its outbox.
 
    **Nothing is ever dropped** (re-audit Carbon CRIT-01 / Neon HIGH-02.1).
 
@@ -434,7 +434,7 @@ Model check (`sim/protocol_sim_v12.py`, faithful bounded caps, Counter-based inv
 - a staged `review/VERDICT.md` or archive `review/stage-<n>/<WO>-a<k>.md` without a frontmatter block, or whose 8 receipt fields differ from the master receipt in `$DF_STATE/receipts/` (CRLF normalised, outer quotes stripped, `null` = JSON null);
 - a staged `review/stage-<n>/receipts/<WO>-a<k>.json` that is not byte-identical to `$DF_STATE/receipts/<n>-<WO>-a<k>.json`;
 - a factory-bot commit when `stage-<L>/` was never committed;
-- a lead commit adding `plan/stage-<L+1>/state.json` with status BLOCKED unless `DF_HOOK=1` (the emergency DISPATCH close, §5.5), and such a commit touching anything except that stage's `state.json`, `dispatch.md`, `report.md`.
+- a lead commit adding `plan/stage-<L+1>/state.json` with status BLOCKED unless `DF_HOOK=1` is honored outside a seat context (adapter/host; seat identity comes from `seat-launch` ancestry; the emergency DISPATCH close, §5.5), and such a commit touching anything except that stage's `state.json`, `dispatch.md`, `report.md`.
 
 **Proof:** `ref/tests/test_git_seams.py`, which drives the full two-stage flow, 6 forbidden writes, the state-only-by-bin/turn rule, verdict tampering, frozen append-only, the subject regex, exact factory-bot copy and the private index.
 
@@ -662,7 +662,7 @@ REQ ids are global and stable across stages. `RUN.md` starts with `INTERFACE:` a
 | T36 | Confirmed set survives later turns; hook order (defer first, stale slot never posted, re-inject cap then EMERGENCY); startup sweep finds unconfirmed SEND | **ref: passing** |
 | T37 | Re-inject cap reached across wakes of one KEY and across interleaved turns of other KEYs; hallucinated `band_no_reply` on WORK → REINJECT | **ref: passing** |
 | T38 | A wake clears a stale `defer/` marker; a SEND slot is then posted | **ref: passing** |
-| T39 | Emergency DISPATCH close (stage 1 and stage > 1) passes the hook with `DF_HOOK=1`; without it, or with a ledger, it is refused | **ref: passing** |
+| T39 | Emergency DISPATCH close (stage 1 and stage > 1) passes the hook with `DF_HOOK=1`; without it, or with a ledger, it is refused *(frozen `ref/` retains the `DF_HOOK=1` contract)* | **ref: passing** |
 | T40 | Builder: newline, `VAR=` prefix, subshell, `env`/`timeout` wrapper, `bash -c`, `python3 -c` git → 126 and no leak; newline `curl` → 126; nested git writes → 126 for every seat | **ref: passing** |
 | T41 | `git blame <file>` works for the builder; a receipts target is denied; verifier DEFECTS edits reset NO-PROGRESS | **ref: passing** |
 | T42 | `bin/vendor-fetch` filling `vendor/` re-attaches to one job; defer cap 3 then `EXIT 124`; `OUTCOME` stays the first line | **ref: passing** |
@@ -689,3 +689,44 @@ REQ ids are global and stable across stages. `RUN.md` starts with `INTERFACE:` a
 - **R4:** output-level mutation does not measure internal branch coverage.
 - **R5:** token and rate cost per BAND turn is several LLM requests. AUTO cases and pre-run reduce it, but it still needs budgeting.
 - **R6:** the `ref/` kit covers git, hooks, bin/run, guards, route and the outbox/hook decision logic. Docker-dependent steps (T7–T10, T13, T14) and the adapter's real hook wiring are specified but not yet executed.
+
+---
+
+## 15. V1.3.6 Infrastructure Amendments (SEATCTX, Fail-Closed Release Gate, Score Lab, Multi-Part Handoffs, FINAL_REPORT)
+
+### 15.1 SEATCTX and `seat-launch` Process Ancestry (A3-24)
+
+In production (`bin/lib/dfref/seatctx.py`, `host/seat-launch`, `host/factory-ctl`), every OpenCode worker is spawned under `seat-launch`. Process ancestry is authoritative:
+
+- `DF_HOOK=1` is only honored outside a seat context (adapter/host); seat identity comes from `seat-launch` ancestry, never from forged child environment variables (`DF_SEAT`, `DF_REPO`, `DF_STATE`, `DF_CONFIG`).
+- Host-only commands (`bin/turn emergency`, `bin/turn sweep`, `bin/preturn-hook`, `bin/outbox-hook`) refuse execution whenever called from inside a `seat-launch` descendant process tree.
+- `bin/lib/dfref/seatctx.py` verifies `bin/turn` ancestry via `/proc/<pid>/cmdline` + `/proc/<pid>/exe` realpath checks (rejecting `exec -a` spoofing while accepting legitimate Python invocations of `<repo>/bin/turn`).
+- Frozen `ref/` remains byte-identical (`FREEZE.md`) and continues to test the reference `DF_HOOK=1` contract (`ref/tests/`).
+
+### 15.2 Fail-Closed Release Gate (`K10`, `bin/lib/dfturn/releasegate.py`)
+
+All stage-closing paths on official tracks pass through the single decision functions `releasegate.gate()` and `releasegate.route()`:
+
+- Every `bin/release-check` receipt records `official` (`bool`) and `stage_tree` (`git rev-parse HEAD:stage-N`); stale receipts whose `stage_tree` differs from current `HEAD:stage-N` are rejected.
+- On official tracks, `CRAFT_APPROVED` requires a fresh receipt with `PASS` (or post-polish `CLAIMED_WITH_FAILURES`, which closes `STAGE_DONE` with an evidence line). `OVERSHOOT`, `FAIL`, `ERROR`, or pre-polish `CLAIMED_WITH_FAILURES` block approval and require `CRAFT_POLISH`. `UNAVAILABLE` or `ERROR` on an official track routes to `STAGE_BLOCKED(INFRA)`.
+- After `WO-POLISH` is accepted on an official track, the engine routes to a mandatory post-polish `CRAFT_REVIEW` (`RECHECK`) instead of closing `STAGE_DONE` directly.
+- `--reason NO_PROGRESS` commits from `@craft-reviewer` are accepted by `bin/turn commit` and adjudicated fail-closed on the lead side (`STAGE_BLOCKED(PROTOCOL)` if the release gate does not pass).
+- The multi-spec queue reuses fresh receipts on `NEED_RELEASE_CHECK` without redundant host runs. `bin/release-check --selftest` verifies `df-harness-runner` presence, enforced by `factory-ctl fresh-run`.
+
+### 15.3 Isolated Score Lab (`K12`, `bin/score-lab`, `bin/lib/dfturn/scorelab.py`)
+
+- Human dispatches may include `EVALUATOR: <absolute path>` alongside `SPEC_FILE: <absolute path>` via `specfile.parse_dispatch_directives()` (leaving `requested_paths()` unchanged).
+- The evaluator is an operator-supplied standalone single-file script materialized read-only (`0444`) under `$DF_STATE` with SHA-256 tracking across queued stages; absolute host paths are never written to `state.json`.
+- `bin/score-lab <N>` (allowed for `@core-builder` and `@craft-reviewer`, denied for `@lead-architect` and `@gate-verifier`) runs the evaluator in a hardened container (isolated `--internal` Docker network reaching only candidate `cand:8080`, `--read-only`, `--cap-drop ALL`, `--security-opt no-new-privileges`, `--pids-limit 512`, `--memory 2g`, `--cpus 2`, `--tmpfs /tmp:rw,size=256m`, non-root `--user`, `:ro` evaluator mount, single writable `/out`).
+- Evaluator stdout/stderr are discarded unread to prevent source exfiltration; only `/out/score.json` matching the strict numeric-only whitelist is accepted. Receipts are stored solely in `$DF_STATE/receipts/` (never in the repository) and summarized via a `Score lab:` line in `CRAFT_REVIEW`/`STAGE_DONE` handoffs when fresh.
+
+### 15.4 Multi-Part Handoffs (`K11a`, `bin/lib/dfturn/handoff.py`, `adapter.py`)
+
+- The outbox schema is unchanged (`slot["message"]` holds the complete handoff, removing the 24,000-character truncation cap).
+- Messages exceeding 20,000 characters are deterministically split by `split_handoff_parts()` into `M` sequential parts carrying `[HANDOFF_PART i/M KEY=<turn_key> COMMIT=<sha7> SHA=<sha256[:16]> LEN=<len>]` headers (up to 12 parts of ≤20,000 chars), each repeating the identical `@mention` so BAND delivers every part to the recipient seat.
+- The receiving adapter buffers incoming parts on disk (`0600`) without running `preturn-hook` or waking the LLM until part `M/M` arrives and passes SHA/length verification, surviving adapter restarts and interleaved non-part messages. If incomplete parts age past 120 seconds, an orphan timeout delivers one turn annotated with `HANDOFF_PARTS_MISSING` and logs a structured JSONL event.
+
+### 15.5 Multi-Spec Queue & `FINAL_REPORT` (`B2 T6`)
+
+- Human dispatches may queue multiple `SPEC_FILE:` stages in one message. When a stage reaches `STAGE_DONE`, the adapter advances to the next queued spec automatically after reusing or obtaining a fresh release check.
+- When the final queued stage completes (or halts on `STAGE_BLOCKED`), the host/adapter generates and posts `FINAL_REPORT` deterministically; seats never author `FINAL_REPORT`.

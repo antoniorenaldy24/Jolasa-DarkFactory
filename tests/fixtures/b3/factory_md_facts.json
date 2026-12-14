@@ -1,0 +1,24 @@
+{
+ "schema": "df.b3.factory_md_facts/1",
+ "rule": "Every number in the FACTORY.md telemetry/iteration table must equal a `value` below (same unit) and carry its `cite` text in the row or a footnote. Rows labelled `claim_ag` must say it is a builder-side measurement. Numbers not listed here are forbidden in that table (T11b-08 checks the table against this file; validator re-checks at G3-04/G3-07). No URLs, key ids, room ids, host paths or track vocabulary.",
+ "facts": [
+  {"id": "v133_spend", "release": "V1.3.3", "value": "$3.72", "detail": "S1-S4 total model spend (opencode.db sum $3.7209)", "cite": "audit 02 T3", "label": "verified_claude"},
+  {"id": "v133_active", "release": "V1.3.3", "value": "331.8 min", "detail": "active S1-S4 wall-clock (108.65 + 76.71 + 98.30 + 48.14)", "cite": "audit 02 T4", "label": "verified_claude"},
+  {"id": "v133_deadlock", "release": "V1.3.3", "value": "S4", "detail": "deadlock on a CHANGED requirement re-tested across stages; lead chose --retest three times on a stale stage-3 test", "cite": "audit 02 F1", "label": "verified_claude"},
+  {"id": "v134_toy3_stages", "release": "V1.3.4 rehearsal 3", "value": "4/4", "detail": "stages done, release-check PASS on every stage", "cite": "audit 12 sec.2", "label": "verified_claude"},
+  {"id": "v134_toy3_cost", "release": "V1.3.4 rehearsal 3", "value": "$1.44", "detail": "model spend for 4 stages", "cite": "audit 12 sec.2", "label": "verified_claude"},
+  {"id": "v134_toy3_time", "release": "V1.3.4 rehearsal 3", "value": "~109 min", "detail": "total delivery time", "cite": "audit 12 sec.2", "label": "verified_claude"},
+  {"id": "v134_toy3_gaps", "release": "V1.3.4 rehearsal 3", "value": "~28 min", "detail": "human gaps between stage dispatches (14 + 3 + 11 min) -> motivation for the B2 multi-spec queue", "cite": "audit 12 sec.2", "label": "verified_claude"},
+  {"id": "v135_cost", "release": "V1.3.5", "value": "$3.05", "detail": "spend (lead $0.43, verifier $0.14, builder $2.48); stage 1 not finished", "cite": "audit 12 sec.3", "label": "verified_claude"},
+  {"id": "v135_arity", "release": "V1.3.5", "value": "23 -> 26", "detail": "verifier test arity bugs routed to the builder as REPAIR, rising after a retest -> B1 TEST_DEFECT path", "cite": "audit 12 K4", "label": "verified_claude"},
+  {"id": "v135_errors", "release": "V1.3.5", "value": "8 / 4 / 63", "detail": "provider 402 credit errors / DNS EAI_AGAIN errors / factory-own aborted messages -> B2 error taxonomy and pause-not-block", "cite": "contract 19 D2", "label": "verified_claude"},
+  {"id": "v135_backlog", "release": "V1.3.5", "value": "5", "detail": "default listen backlog of the shipped HTTP server", "cite": "audit 14 sec.1", "label": "verified_claude"},
+  {"id": "v135_latency_small", "release": "V1.3.5", "value": "10/50 and 16/50", "detail": "requests above 1 s at 50 concurrent on a small state (40 / 400 records); max ~1.06-1.25 s (SYN retransmit pattern)", "cite": "audit 14 sec.1", "label": "verified_claude"},
+  {"id": "v135_latency_ag", "release": "V1.3.5", "value": "29/50", "detail": "requests above 1 s at 50 concurrent, single JSON blob store", "cite": "plan 13 (builder-side measurement)", "label": "claim_ag"},
+  {"id": "b2_sla_fixture", "release": "V1.3.6 B2", "value": "p99 0.91-1.31 s vs ~75 ms", "detail": "blob-store fixture server vs reference fixture server, 50 concurrent", "cite": "contract 19 D5", "label": "verified_claude"},
+  {"id": "b2_proxy_overhead", "release": "V1.3.6 B2", "value": "+35.64 ms -> -9.83 ms", "detail": "fault-proxy p99 overhead, synchronous flush vs debounced flush", "cite": "commit f1a221b message; independently replicated in validation 20 (+37 ms vs -0.6..-10 ms)", "label": "claim_ag_replicated"},
+  {"id": "b2_room_leak", "release": "V1.3.4 rehearsal 3", "value": "4", "detail": "raw provider error events posted to the room by the SDK failure path -> B2 send_failure suppression", "cite": "contract 19 D2", "label": "verified_claude"},
+  {"id": "suite_b1", "release": "V1.3.6 B1.1", "value": "421", "detail": "tests passing at 405eefe", "cite": "validation 18", "label": "verified_claude"},
+  {"id": "suite_b2", "release": "V1.3.6 B2.1", "value": "490", "detail": "tests passing at 8d5f3d0 (99 reference + 391 factory)", "cite": "validation 21", "label": "verified_claude"}
+ ]
+}

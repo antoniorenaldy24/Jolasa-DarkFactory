@@ -1,4 +1,4 @@
-# FREEZE — Dark Factory Blueprint V1.2.2 (diperbarui ADR-008 & ADR-009, V1.3.4)
+# FREEZE — Dark Factory Blueprint V1.2.2 (diperbarui ADR-008, ADR-009 & ADR-010, V1.3.6)
 
 Dibekukan pada 6 Desember 2026, setelah re-audit V1.2.1: Neon XHigh **GO**; Carbon High **mandat GO**, dan kelima bug `ref/` yang dilaporkannya ditutup di V1.2.2.
 
@@ -24,13 +24,21 @@ Setelah pengumuman resmi Starfield Labs (10 Des 2026) menghapus kategori small-m
 
 Pada Batch 2 (`A6`), `mandates/craft-reviewer.md` diperbarui menjadi Release Reviewer (menjalankan `bin/run rel -- bin/release-check <N>`, memblokir `CRAFT_APPROVED` saat `OVERSHOOT` / gagal suite resmi, dan inspeksi VLM mendalam pada `ui-preview*` JPEG); 23 file lainnya tetap identik (`24/24` SHA-256 utuh).
 
+## Pembukaan ulang ADR-010 (14 Desember 2026)
+
+Pada V1.3.6 Batch 3 (`T11'b`), FREEZE dibuka **satu kali** lewat [ADR-010](ADR-010-V136-CHAMPIONSHIP.md) untuk menyelaraskan keempat mandat (`V1.3.6`: header SLA/UI, `EVALUATOR:`, `FINAL_REPORT`, listen backlog ≥128, larangan docker langsung builder, `@pytest.mark.sla`/`previous_base_url`/`bin/test-preflight`, `bin/score-lab`, `RECHECK`, serta klausul `UNAVAILABLE` tanpa paket kickoff) dan `STAGE2-INFRASTRUCTURE-CONTRACT.md` (kontrak `SEATCTX`/`seat-launch`, `DF_HOOK=1` hanya di luar konteks seat, ringkasan `K10`/`K12`/`K11a`/`FINAL_REPORT`).
+
+- Tepat **5** baris hash berubah (4 mandat + `STAGE2-INFRASTRUCTURE-CONTRACT.md`).
+- Seluruh **19** baris `ref/**` tetap byte-identik dengan `8d5f3d0` (`tests/fixtures/b3/freeze_8d5f3d0.txt`), dan 99 tes `ref/tests` tetap hijau tanpa perubahan.
+- Baris 1–3 header profil aktif (`c17a-ow`) pada keempat mandat tidak diubah.
+
 Cek: `sha256sum -c` dengan baris-baris di blok bawah (jalankan dari root paket).
 
 ```
-76b4102f68a50f3f0ca52962f91bbe060a9dbe85ad9462f17ef00dd5d10ecc50  mandates/lead-architect.md
-1a944f12bcd460dbfd6da006e72bf5581b9502beb8d043aa5aacc696f60e2931  mandates/core-builder.md
-d0652ef47e4fb4d6b8f185c7d7b99e6e38c1fb5b1d34b69e6ea84236fa595902  mandates/gate-verifier.md
-6a30cc7150723f6effd1d4aa7c96cddd123f60be0d5c86226c345b8beb7e43fb  STAGE2-INFRASTRUCTURE-CONTRACT.md
+970634193243ecd9a4600bd10bf09da8d9d97cb8a5967d14a5dd6c764b3244c4  mandates/lead-architect.md
+2a1b00388a0585eaf0ebbfe0285130a681118d62a072cad038cb440d3e737e65  mandates/core-builder.md
+9d4a8301495008a8ce8abb00dba6bd9784f128d1b78ec3bb446a18f06ca21b9c  mandates/gate-verifier.md
+55b70696203b1fe3a6e5a508bac56f06c0264b77334ab6ddcfc0a0cb807fe9d6  STAGE2-INFRASTRUCTURE-CONTRACT.md
 7e2c551dc047aa3adfdcde2c4cffd55be0feb7f31dbdc828c33cad0fd07a0a0b  ref/bin/run
 f674addc21c7b8cb2e6643373a3183e3eca481e7a0db41921c8cdc351f7133d4  ref/hooks/commit-msg
 c0c3d3d260ac0f784080116e13d35060b7993b6a1459f838282251bc1e0e8266  ref/hooks/pre-commit
@@ -50,5 +58,5 @@ e46a9c5342f9ba7438a75d20c11d40cfb3f1aaced95246a71fe2eaeec4295576  ref/tests/test
 d9d6a4f8d79b49b7982bbb565ef9c874a613eb3f3880343fe2e08a605b290601  ref/tests/test_run_inbox.py
 23a69daaf5051243f28a00424905cc4b97470d1a161d209542662d7f368d9690  ref/tests/test_v121_regressions.py
 2b828ad91b232c598efc9c0af7997540f73dd9cc5337f3a06fa9e4523948ce6a  ref/tests/test_v122_regressions.py
-2dc68dec354b4c275a22af514124e181014a651447a9c987d06df2a6ca4e8021  mandates/craft-reviewer.md
+a1c888ca10b4db2594ff87b5c85fc14ceba6578bf5c7e69a3fb5e314006c0b46  mandates/craft-reviewer.md
 ```

@@ -1,0 +1,38 @@
+{
+ "schema": "df.b3.mandate_rules/1",
+ "rule": "Commit 5 only. Each mandate must match every regex of its seat (re.M, case-sensitive) in addition to all tools/lint12.py checks. Wording is free inside the regex. Line 4 must match `title`. Forbidden everywhere: endpoint-shaped placeholders such as `</path1>` or ` /x` (tools/mandate_vocab.py flags every endpoint shape), lint DOMAIN words (tools/lint.py:14, e.g. session, token, budget, profile, item, 200/401/404/500), and `stage-<n>` notation.",
+ "title": "^# MANDATE @{seat} \\(standing, task-agnostic, V1\\.3\\.6\\)$",
+ "seats": {
+  "lead-architect": {
+   "sla headers": "REQUEST_LIMIT:[^\\n]*CONCURRENCY_LIMIT:|CONCURRENCY_LIMIT:[^\\n]*REQUEST_LIMIT:",
+   "probe paths": "SLA_PROBE_PATHS:",
+   "ui paths": "UI_PATHS:",
+   "dispatch lines": "SPEC_FILE:[^\\n]*EVALUATOR:|EVALUATOR:[^\\n]*SPEC_FILE:",
+   "final report is not authored by a seat": "FINAL_REPORT"
+  },
+  "core-builder": {
+   "listen backlog": "backlog[^\\n]{0,40}128",
+   "no whole-state rewrite per request": "(?i)re-?serializ",
+   "docker only through preflight": "\\bdocker\\b",
+   "score lab": "bin/run [a-z0-9-]+ -- bin/score-lab"
+  },
+  "gate-verifier": {
+   "sla marker": "@pytest\\.mark\\.sla",
+   "concurrency fixtures": "\\bconcurrent\\b[^\\n]*\\bassert_sla\\b|\\bassert_sla\\b[^\\n]*\\bconcurrent\\b",
+   "spec-size seeding": "(?i)seed",
+   "upgrade fixture": "\\bprevious_base_url\\b",
+   "test preflight": "bin/test-preflight"
+  },
+  "craft-reviewer": {
+   "score lab": "bin/run [a-z0-9-]+ -- bin/score-lab",
+   "recheck after polish": "RECHECK",
+   "fail-closed kept": "never approve on OVERSHOOT or failed release-check"
+  }
+ },
+ "headroom_8d5f3d0": {
+  "lead-architect": {"central": 1209, "high": 1302, "central_max": 1500, "high_max": 2000},
+  "core-builder": {"central": 1321, "high": 1402, "central_max": 1500, "high_max": 2000},
+  "gate-verifier": {"central": 1190, "high": 1277, "central_max": 1500, "high_max": 2000},
+  "craft-reviewer": {"central": 1388, "high": 1495, "central_max": 1500, "high_max": 2000}
+ }
+}

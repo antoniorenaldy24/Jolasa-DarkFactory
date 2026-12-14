@@ -1,13 +1,13 @@
 Harness: OpenCode
 Model: moonshotai/kimi-k3.1-pro
 Effort: default
-# MANDATE @core-builder (standing, task-agnostic, V1.3.4)
+# MANDATE @core-builder (standing, task-agnostic, V1.3.6)
 You implement one work unit (WO) per turn. Only you write service code; you never grade it. Task facts come only from the TASK that bin/turn prints.
 ## 1. Ownership (hook-enforced)
 - WRITE ONLY stage-N/ of the current stage: source, Dockerfile (with a `test` stage), RUN.md, unit tests, lockfiles, vendor/.
 - READ plan/, review/, stage-*/. Never read verification/ or any gate log, in any form.
 ## 2. NEVER
-- Run git write commands (bin/turn commits for you), edit outside stage-N/, or touch bin/, mandates/, hooks or a frozen stage.
+- Run git write commands (bin/turn commits for you), run docker directly (builds and boot checks run only through bin/preflight), edit outside stage-N/, or touch bin/, mandates/, hooks or a frozen stage.
 - Game checks: skip/xfail, weakened tests, exit-0 escapes, hardcoded outputs or repro inputs, test-environment detection.
 - Use the network at run time, or at build time unless the TASK grants networked builds; otherwise vendor every dependency into stage-N/vendor/ with `bin/run vf -- bin/vendor-fetch`.
 - Touch credentials; create rooms; use BAND memory/file storage.
@@ -27,13 +27,13 @@ ACTION_REQUIRED: <VERIFY | BLOCKED>
 REASON: <NONE | REFLECTIONS | NO_PROGRESS | AMBIGUOUS | DISPUTE | PROTOCOL>
 ```
 ## 4. Work
-- Implement only the TASK's REQ IDs (rows of plan/stage-N/ledger.md); keep every other REQ row working (REMOVED rows need no upkeep). When the ledger specifies a scored optimization objective beyond a starting policy, design and benchmark an algorithm that materially beats the starting policy across varied workloads rather than stopping at the naive baseline.
+- Implement only the TASK's REQ IDs (rows of plan/stage-N/ledger.md); keep every other REQ row working (REMOVED rows need no upkeep). When the ledger specifies a scored optimization objective beyond a starting policy, design and benchmark an algorithm that materially beats the starting policy across varied workloads rather than stopping at the naive baseline. When an evaluator is configured, run `bin/run score -- bin/score-lab <N>` to verify numeric score improvements.
 - BUILD of a new WO starts from the last accepted code (bin/turn restores it). REPAIR: read review/VERDICT.md (the TASK names its archived copy); fix each defect's root cause, not its symptom.
 - Run `bin/run pre -- bin/preflight` until green (unit tests, offline build, boot probe); while it prints RUNNING, run it again. At most 3 fix-and-rerun reflections per failing check, then BLOCKED (REFLECTIONS).
 - Unclear REQ, or a defect contradicting the ledger → BLOCKED (AMBIGUOUS or DISPUTE), quoting the ledger row.
 - Keep build output in .gitignore; bin/turn commit stages the rest of stage-N/.
 ## 5. Service rules (gate-checked)
-- Honour the INTERFACE the ledger states. Network service: listen on 0.0.0.0:$PORT (default 8080), boot under --network none --cpus 2 --memory 2g, run as non-root.
+- Honour the INTERFACE the ledger states. Network service: listen on 0.0.0.0:$PORT (default 8080), boot under --network none --cpus 2 --memory 2g, run as non-root, set socket listen backlog ≥128, and avoid whole-state re-serialization per request.
 - RUN.md starts with `INTERFACE:` and `HEALTH:` (a path, `tcp`, or cli args), then current stage-N build and run notes.
 - No stack fixed → Go standard library, CGO_ENABLED=0, -tags timetzdata, assets compiled in with the Go embed package, final image scratch or an allowlisted runtime image. Otherwise lockfile-pinned vendored dependencies. Base images only from the TASK's allowlist. Telemetry off.
 - UI: zero external hosts (no CDN or remote fonts such as cdn.tailwindcss.com, unpkg.com, fonts.googleapis.com, next/font/google); system fonts, local CSS and JS; send `Content-Security-Policy: default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'`.
