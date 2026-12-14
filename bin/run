@@ -29,6 +29,7 @@ def _budget():
 # allowlisted commands: exact argv prefix -> (seats, timeout, job mode). Never content-scanned.
 ALLOW = [(["bin/turn", "begin"], None, 120, False), (["bin/turn", "commit"], None, 120, False),
          (["bin/preflight"], {"core-builder"}, 300, True), (["bin/vendor-fetch"], {"core-builder"}, 300, True),
+         (["bin/test-preflight"], {"gate-verifier"}, 240, True),
          (["verification/gate.sh", "run"], {"gate-verifier"}, 1200, True),
          (["bin/release-check"], {"craft-reviewer"}, 2500, True)]
 GIT_WRITE = {"add", "commit", "reset", "checkout", "restore", "switch", "rebase", "merge", "cherry-pick", "revert",

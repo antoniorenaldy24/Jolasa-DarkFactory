@@ -1,0 +1,606 @@
+#!/usr/bin/env python3
+"""V1.3.6 Batch 1 (T3): Verifier test-suite preflight runner (attachable job via bin/run).
+
+Usage: bin/run tp -- bin/test-preflight <stage_n>
+
+Runs static AST checks (always, even when DF_SKIP_DOCKER_PREFLIGHT=1) plus a
+single offline `df-runner:v1` (`--network none`, NO `DF_CONTROL_DIR`) execution:
+  1. `pytest --collect-only --strict-markers -W error::pytest.PytestUnknownMarkWarning`
+  2. 2-stub differential vacuity & TEST_DEFECT check (for HTTP suites, excluding
+     Playwright `page` tests):
+       - Stub A: HTTP 503 `{}` (Content-Type: application/json) for all methods/paths
+       - Stub B: HTTP 200 `{}` (Content-Type: application/json) for all methods/paths
+  3. Hard wall budget (60s inside container) -> `status: PARTIAL` with `unchecked` list.
+
+Writes `$DF_STATE/preflight/stage-<n>-tests.json` atomically.
+Python 3.10.12 compatible.
+"""
+from __future__ import annotations
+
+import http.server
+import importlib.util
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+
+_HERE = os.path.dirname(os.path.abspath(__file__))
+_ROOT = os.path.dirname(_HERE)
+sys.path[:0] = [os.path.join(_HERE, "lib")]
+
+from dfref import gitops  # noqa: E402
+from dfref.atomic import read_json  # noqa: E402
+from dfref.paths import state_dir  # noqa: E402
+from dfturn import engine, protocol, secretscan  # noqa: E402
+from dfturn.plan import parse_ledger  # noqa: E402
+
+RUNNER_IMAGE = os.environ.get("DF_RUNNER_IMAGE", "df-runner:v1")
+PREFLIGHT_BUDGET_S = float(os.environ.get("DF_PREFLIGHT_BUDGET_S", "55.0"))
+
+
+def _repo() -> str:
+    return os.environ.get("DF_REPO", os.getcwd())
+
+
+def _load_gate_core(repo: str):
+    cand = os.path.join(repo, "verification", "lib", "gate_core.py")
+    if not os.path.isfile(cand):
+        cand = os.path.join(_ROOT, "verification", "lib", "gate_core.py")
+    spec = importlib.util.spec_from_file_location("df_gate_core_preflight", cand)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def _df_req_plugin_path(repo: str) -> str:
+    p = os.path.join(repo, "verification", "lib", "df_req.py")
+    return p if os.path.isfile(p) else os.path.join(_ROOT, "verification", "lib", "df_req.py")
+
+
+def _make_stub_handler(status_code: int):
+    class _StubHandler(http.server.BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def log_message(self, format, *args):  # noqa: A002
+            return
+
+        def _respond(self, head_only: bool = False):
+            # Drain any request body cleanly so keep-alive/requests don't reset.
+            cl = self.headers.get("Content-Length")
+            if cl and cl.isdigit():
+                try:
+                    self.rfile.read(int(cl))
+                except OSError:
+                    pass
+            body = b"" if head_only else b"{}"
+            self.send_response(status_code)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Connection", "close")
+            self.end_headers()
+            if body:
+                self.wfile.write(body)
+
+        def do_HEAD(self):
+            self._respond(head_only=True)
+
+        def __getattr__(self, name: str):
+            if name.startswith("do_"):
+                return lambda: self._respond(head_only=False)
+            raise AttributeError(name)
+
+    return _StubHandler
+
+
+def start_stub_server(status_code: int, host: str = "127.0.0.1", port: int = 0):
+    """Start a ThreadingHTTPServer returning `status_code` with `{}` + application/json for all methods/paths."""
+    srv = http.server.ThreadingHTTPServer((host, port), _make_stub_handler(status_code))
+    thr = threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.1}, daemon=True)
+    thr.start()
+    return srv, thr
+
+
+# Container-side pytest plugin: deselects `page`-fixture tests and streams per-test outcomes to JSONL
+_CONTAINER_PLUGIN_SRC = r'''import json, os
+import pytest
+
+@pytest.hookimpl(trylast=True)
+def pytest_collection_modifyitems(config, items):
+    skip_page = os.environ.get("DF_PF_SKIP_PAGE") == "1"
+    kept = []
+    deselected = []
+    skipped_page = []
+    for item in items:
+        fnames = getattr(item, "fixturenames", ()) or ()
+        if skip_page and "page" in fnames:
+            deselected.append(item)
+            skipped_page.append(item.nodeid)
+        else:
+            kept.append(item)
+    if deselected:
+        config.hook.pytest_deselected(items=deselected)
+        items[:] = kept
+    sel_path = os.environ.get("DF_PF_SELECTED_OUT", "").strip()
+    if sel_path:
+        with open(sel_path, "w", encoding="utf-8") as f:
+            json.dump({"selected": [i.nodeid for i in kept], "skipped_page": skipped_page}, f)
+
+def pytest_runtest_logreport(report):
+    ev_path = os.environ.get("DF_PF_EVENTS_OUT", "").strip()
+    if not ev_path:
+        return
+    rec = {"nodeid": report.nodeid, "when": report.when, "outcome": report.outcome}
+    with open(ev_path, "a", encoding="utf-8") as f:
+        f.write(json.dumps(rec) + "\n")
+        f.flush()
+'''
+
+
+# Container-side driver: runs collect-only, then Stub A (503 {}) and Stub B (200 {}) under shared budget.
+_CONTAINER_DRIVER_SRC = r'''import http.server, json, os, subprocess, sys, threading, time
+
+class _BaseStub(http.server.BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+    status_code = 503
+
+    def log_message(self, format, *args):
+        return
+
+    def _respond(self, head_only=False):
+        cl = self.headers.get("Content-Length")
+        if cl and cl.isdigit():
+            try:
+                self.rfile.read(int(cl))
+            except OSError:
+                pass
+        body = b"" if head_only else b"{}"
+        self.send_response(self.status_code)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Connection", "close")
+        self.end_headers()
+        if body:
+            self.wfile.write(body)
+
+    def do_HEAD(self):
+        self._respond(head_only=True)
+
+    def __getattr__(self, name):
+        if name.startswith("do_"):
+            return lambda: self._respond(head_only=False)
+        raise AttributeError(name)
+
+def _start_stub(code):
+    cls = type(f"_Stub{code}", (_BaseStub,), {"status_code": code})
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), cls)
+    thr = threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.1}, daemon=True)
+    thr.start()
+    return srv, srv.server_address[1]
+
+def _base_env(extra):
+    env = dict(os.environ)
+    env.pop("DF_CONTROL_DIR", None)  # df_restart skips cleanly during preflight
+    env["PYTHONPATH"] = "/df-plugins:/df-pf-driver" + (":" + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
+    env["COLUMNS"] = "240"
+    env["DF_REQUEST_LIMIT"] = "2.0"
+    env.update(extra)
+    return env
+
+def main():
+    stage = os.environ["DF_PF_STAGE"]
+    iface = os.environ.get("DF_PF_IFACE", "http")
+    scope = os.environ.get("DF_PF_SCOPE", "")
+    changed = os.environ.get("DF_PF_CHANGED", "")
+    budget_s = float(os.environ.get("DF_PF_BUDGET_S", "55.0"))
+    target_dir = f"/work/verification/stage-{stage}"
+
+    summary = {
+        "collect_rc": None,
+        "collect_output": "",
+        "stub_a_rc": None,
+        "stub_b_rc": None,
+        "stub_a_timeout": False,
+        "stub_b_timeout": False,
+        "stub_a_port": None,
+        "stub_b_port": None,
+        "ran_stubs": False,
+    }
+
+    collect_cmd = [
+        sys.executable, "-m", "pytest",
+        target_dir,
+        "--collect-only",
+        "--import-mode=importlib",
+        "--strict-markers",
+        "-W", "error::pytest.PytestUnknownMarkWarning",
+        "-p", "df_req",
+        "-p", "no:cacheprovider",
+        "--junitxml=/df-out/collect.xml",
+        "--df-req-report=/df-out/collect-report.json",
+        "-q",
+    ]
+    if scope:
+        collect_cmd.append(f"--df-req-scope={scope}")
+    if changed:
+        collect_cmd.append(f"--df-req-changed={changed}")
+
+    rc_c = subprocess.run(collect_cmd, capture_output=True, text=True, timeout=30, env=_base_env({}))
+    summary["collect_rc"] = rc_c.returncode
+    summary["collect_output"] = ((rc_c.stdout or "") + "\n" + (rc_c.stderr or ""))[-4000:]
+    if rc_c.returncode != 0 or iface != "http":
+        with open("/df-out/summary.json", "w", encoding="utf-8") as f:
+            json.dump(summary, f)
+        return 0
+
+    summary["ran_stubs"] = True
+    srv_a, port_a = _start_stub(503)
+    srv_b, port_b = _start_stub(200)
+    summary["stub_a_port"] = port_a
+    summary["stub_b_port"] = port_b
+    start_mono = time.monotonic()
+
+    try:
+        for tag, port, half_cap in (("a", port_a, budget_s / 2.0), ("b", port_b, budget_s)):
+            elapsed = time.monotonic() - start_mono
+            rem = budget_s - elapsed
+            if tag == "a":
+                tmo = max(1.0, min(half_cap, rem))
+            else:
+                tmo = max(1.0, rem)
+            if rem <= 0.5:
+                summary[f"stub_{tag}_timeout"] = True
+                summary[f"stub_{tag}_rc"] = 124
+                continue
+            cmd = [
+                sys.executable, "-m", "pytest",
+                target_dir,
+                "--import-mode=importlib",
+                "--strict-markers",
+                "-W", "error::pytest.PytestUnknownMarkWarning",
+                "-p", "df_req",
+                "-p", "pf_plugin",
+                "-p", "no:cacheprovider",
+                f"--junitxml=/df-out/junit-{tag}.xml",
+                "-q",
+                "--tb=short",
+            ]
+            if scope:
+                cmd.append(f"--df-req-scope={scope}")
+            if changed:
+                cmd.append(f"--df-req-changed={changed}")
+            env = _base_env({
+                "DF_BASE_URL": f"http://127.0.0.1:{port}",
+                "DF_PF_SKIP_PAGE": "1",
+                "DF_PF_SELECTED_OUT": f"/df-out/selected-{tag}.json",
+                "DF_PF_EVENTS_OUT": f"/df-out/events-{tag}.jsonl",
+            })
+            try:
+                r = subprocess.run(cmd, capture_output=True, text=True, timeout=tmo, env=env)
+                summary[f"stub_{tag}_rc"] = r.returncode
+            except subprocess.TimeoutExpired:
+                summary[f"stub_{tag}_timeout"] = True
+                summary[f"stub_{tag}_rc"] = 124
+    finally:
+        srv_a.shutdown()
+        srv_b.shutdown()
+        srv_a.server_close()
+        srv_b.server_close()
+
+    with open("/df-out/summary.json", "w", encoding="utf-8") as f:
+        json.dump(summary, f)
+    return 0
+
+if __name__ == "__main__":
+    sys.exit(main())
+'''
+
+
+def _parse_events_jsonl(path: str) -> dict[str, dict[str, str]]:
+    """Map nodeid -> {when: outcome} from streamed pytest_runtest_logreport JSONL."""
+    out: dict[str, dict[str, str]] = {}
+    if not os.path.isfile(path):
+        return out
+    try:
+        with open(path, encoding="utf-8") as f:
+            for line in f:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    rec = json.loads(line)
+                except ValueError:
+                    continue
+                nid = str(rec.get("nodeid") or "")
+                when = str(rec.get("when") or "")
+                outcome = str(rec.get("outcome") or "")
+                if nid and when:
+                    out.setdefault(nid, {})[when] = outcome
+    except OSError:
+        pass
+    return out
+
+
+def _write_receipt(stage: int, doc: dict) -> str:
+    pf_dir = os.path.join(state_dir(), "preflight")
+    os.makedirs(pf_dir, exist_ok=True)
+    path = os.path.join(pf_dir, f"stage-{stage}-tests.json")
+    raw = (secretscan.safe_json_text(json.dumps(doc, indent=2, sort_keys=True)) + "\n").encode("utf-8")
+    tmp = f"{path}.tmp.{os.getpid()}"
+    with open(tmp, "wb") as f:
+        f.write(raw)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp, path)
+    return path
+
+
+def _export_stage_tests(repo: str, stage: int, dst_dir: str) -> tuple[str, dict[str, str]]:
+    for s in range(1, stage + 1):
+        prefix = f"verification/stage-{s}/"
+        files = engine._read_worktree_files(repo, prefix) if s == stage else engine._read_head_tree_files(repo, prefix)
+        for rel, data in files.items():
+            sub_rel = rel[len("verification/"):]
+            full = os.path.join(dst_dir, sub_rel)
+            os.makedirs(os.path.dirname(full), exist_ok=True)
+            with open(full, "wb") as f:
+                f.write(data)
+    cur_files = engine._read_worktree_files(repo, f"verification/stage-{stage}/")
+    wt_py = {p: b.decode("utf-8", errors="replace") for p, b in cur_files.items() if p.endswith(".py")}
+    return protocol.hash_file_map(cur_files), wt_py
+
+
+def run_preflight(stage: int, *, repo: str | None = None, budget_s: float | None = None) -> tuple[dict, int]:
+    repo = repo or _repo()
+    budget = PREFLIGHT_BUDGET_S if budget_s is None else float(budget_s)
+    v_prefix = f"verification/stage-{stage}/"
+    wt_files = engine._read_worktree_files(repo, v_prefix)
+    wt_py = {p: b.decode("utf-8", errors="replace") for p, b in wt_files.items() if p.endswith(".py")}
+    if not wt_py:
+        doc = {
+            "stage": stage,
+            "status": "REFUSE",
+            "tests_sha": "",
+            "docker_skipped": False,
+            "reasons": [f"no Python test files found in {v_prefix}"],
+            "advisories": [],
+            "unchecked": [],
+        }
+        _write_receipt(stage, doc)
+        return doc, 1
+
+    tests_sha = protocol.hash_file_map(wt_files)
+
+    # Read ledger/state for interface and CHANGED/BASELINE AST checks (best-effort if standalone)
+    plan_raw = engine._read_head_file(repo, f"plan/stage-{stage}/state.json")
+    if not plan_raw:
+        wt_st = os.path.join(repo, f"plan/stage-{stage}/state.json")
+        if os.path.isfile(wt_st):
+            plan_raw = open(wt_st, encoding="utf-8", errors="replace").read()
+    plan_st = json.loads(plan_raw) if plan_raw else {}
+
+    ledger_raw = engine._read_head_file(repo, f"plan/stage-{stage}/ledger.md")
+    if not ledger_raw:
+        wt_ld = os.path.join(repo, f"plan/stage-{stage}/ledger.md")
+        if os.path.isfile(wt_ld):
+            ledger_raw = open(wt_ld, encoding="utf-8", errors="replace").read()
+    parsed_ledger, _ = parse_ledger(ledger_raw) if ledger_raw else (None, [])
+
+    iface = str(plan_st.get("interface") or (parsed_ledger or {}).get("interface") or "http")
+    cur_changed = {
+        rid for rid in ((parsed_ledger or {}).get("req_order") or [])
+        if parsed_ledger["reqs"][rid]["status"] == "CHANGED"
+    }
+    cur_baseline = {
+        rid for rid in ((parsed_ledger or {}).get("req_order") or [])
+        if parsed_ledger["reqs"][rid]["status"] == "BASELINE"
+    }
+
+    # Step 1: Static AST check ALWAYS runs (even with DF_SKIP_DOCKER_PREFLIGHT=1)
+    ast_errs = engine._check_verifier_test_ast(
+        wt_py,
+        interface=iface,
+        changed_reqs=cur_changed or None,
+        baseline_reqs=cur_baseline or None,
+    )
+    skip_docker = os.environ.get("DF_SKIP_DOCKER_PREFLIGHT", "").strip() == "1"
+    if ast_errs:
+        doc = {
+            "stage": stage,
+            "status": "REFUSE",
+            "tests_sha": tests_sha,
+            "docker_skipped": skip_docker,
+            "reasons": ast_errs[:30],
+            "advisories": [],
+            "unchecked": [],
+        }
+        _write_receipt(stage, doc)
+        return doc, 1
+
+    if skip_docker:
+        doc = {
+            "stage": stage,
+            "status": "OK",
+            "tests_sha": tests_sha,
+            "docker_skipped": True,
+            "reasons": [],
+            "advisories": ["docker preflight skipped via DF_SKIP_DOCKER_PREFLIGHT=1"],
+            "unchecked": [],
+        }
+        _write_receipt(stage, doc)
+        return doc, 0
+
+    # Step 2: Offline df-runner:v1 execution (collect-only + 2-stub differential vacuity)
+    gc = _load_gate_core(repo)
+    tmp_root = tempfile.mkdtemp(prefix=f"df-testpf-s{stage}-")
+    try:
+        tests_dir = os.path.join(tmp_root, "tests")
+        out_dir = os.path.join(tmp_root, "out")
+        drv_dir = os.path.join(tmp_root, "driver")
+        os.makedirs(tests_dir)
+        os.makedirs(out_dir)
+        os.makedirs(drv_dir)
+        os.chmod(out_dir, 0o777)
+
+        _export_stage_tests(repo, stage, tests_dir)
+        with open(os.path.join(drv_dir, "pf_plugin.py"), "w", encoding="utf-8") as f:
+            f.write(_CONTAINER_PLUGIN_SRC)
+        with open(os.path.join(drv_dir, "driver.py"), "w", encoding="utf-8") as f:
+            f.write(_CONTAINER_DRIVER_SRC)
+
+        scope_reqs = []
+        if parsed_ledger:
+            scope_reqs = [
+                rid for rid in parsed_ledger["req_order"]
+                if parsed_ledger["reqs"][rid]["status"] != "REMOVED"
+            ]
+        changed_reqs = [f"{rid}:{stage}" for rid in sorted(cur_changed)]
+
+        run_id = f"testpf-s{stage}-{os.getpid()}"
+        cmd = [
+            "docker", "run", "--rm",
+            "--label", f"darkfactory.run={run_id}",
+            "--network", "none",
+            "-v", f"{tests_dir}:/work/verification:ro",
+            "-v", f"{_df_req_plugin_path(repo)}:/df-plugins/df_req.py:ro",
+            "-v", f"{drv_dir}:/df-pf-driver:ro",
+            "-v", f"{out_dir}:/df-out",
+            "-e", f"DF_PF_STAGE={stage}",
+            "-e", f"DF_PF_IFACE={iface}",
+            "-e", f"DF_PF_SCOPE={','.join(scope_reqs)}",
+            "-e", f"DF_PF_CHANGED={','.join(changed_reqs)}",
+            "-e", f"DF_PF_BUDGET_S={budget}",
+            "-e", "COLUMNS=240",
+            "--entrypoint", "python3",
+            RUNNER_IMAGE,
+            "/df-pf-driver/driver.py",
+        ]
+        t0 = time.monotonic()
+        timed_out_outer = False
+        try:
+            r = subprocess.run(cmd, capture_output=True, text=True, timeout=budget + 18.0)
+        except subprocess.TimeoutExpired:
+            timed_out_outer = True
+            cids = subprocess.run(
+                ["docker", "ps", "-aq", "--filter", f"label=darkfactory.run={run_id}"],
+                capture_output=True, text=True,
+            ).stdout.split()
+            if cids:
+                subprocess.run(["docker", "rm", "-f", *cids], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            r = subprocess.CompletedProcess(cmd, 124, stdout="", stderr="outer timeout")
+        wall_s = round(time.monotonic() - t0, 3)
+
+        summary = read_json(os.path.join(out_dir, "summary.json"), {}) or {}
+        collect_rc = summary.get("collect_rc")
+        reasons: list[str] = []
+        advisories: list[str] = []
+        unchecked: list[str] = []
+
+        if collect_rc is None and not timed_out_outer:
+            reasons.append(f"preflight container failed (rc={r.returncode}): {(r.stderr or r.stdout)[-400:]}")
+        elif collect_rc not in (0, None):
+            c_details = gc._parse_junit_details(os.path.join(out_dir, "collect.xml"))
+            if c_details:
+                for ce in c_details[:10]:
+                    reasons.append(f"collect error [{ce['nodeid']}]: {ce['message']}")
+            else:
+                reasons.append(f"pytest --collect-only failed (rc={collect_rc}): {summary.get('collect_output', '')[-400:]}")
+
+        sel_a = read_json(os.path.join(out_dir, "selected-a.json"), {}) or {}
+        sel_b = read_json(os.path.join(out_dir, "selected-b.json"), {}) or {}
+        selected_all = list(sel_a.get("selected") or sel_b.get("selected") or [])
+        skipped_page = list(sel_a.get("skipped_page") or sel_b.get("skipped_page") or [])
+
+        if summary.get("ran_stubs") or timed_out_outer:
+            ev_a = _parse_events_jsonl(os.path.join(out_dir, "events-a.jsonl"))
+            ev_b = _parse_events_jsonl(os.path.join(out_dir, "events-b.jsonl"))
+
+            passed_a = {nid for nid, ph in ev_a.items() if ph.get("call") == "passed"}
+            passed_b = {nid for nid, ph in ev_b.items() if ph.get("call") == "passed"}
+            vacuous = sorted(passed_a & passed_b)
+            for nid in vacuous:
+                reasons.append(f"vacuous test (passed against both 503 {{}} and 200 {{}} stubs): {nid}")
+
+            # Classify failures from Stub A & Stub B using T2 classifier
+            for tag, xml_name, rc_key in (("503", "junit-a.xml", "stub_a_rc"), ("200", "junit-b.xml", "stub_b_rc")):
+                xml_path = os.path.join(out_dir, xml_name)
+                details = gc._parse_junit_details(xml_path)
+                if not details:
+                    continue
+                cls_res = gc.classify_test_defect(
+                    details, rc=int(summary.get(rc_key) or 1), test_sources=wt_py
+                )
+                for d in cls_res["defects"]:
+                    loc = d["test_frames"][-1] if d.get("test_frames") else d["nodeid"]
+                    reasons.append(f"test defect on stub {tag} ({loc}): {d['message']}")
+                for pf in cls_res["product_failures"]:
+                    if pf.get("exc_class") not in ("AssertionError",):
+                        loc = pf["test_frames"][-1] if pf.get("test_frames") else pf["nodeid"]
+                        advisories.append(f"advisory on stub {tag} ({loc}): {pf['message']}")
+
+            timed_out = bool(timed_out_outer or summary.get("stub_a_timeout") or summary.get("stub_b_timeout"))
+            if timed_out:
+                done_a = {nid for nid, ph in ev_a.items() if "call" in ph or ph.get("setup") in ("skipped", "failed")}
+                done_b = {nid for nid, ph in ev_b.items() if "call" in ph or ph.get("setup") in ("skipped", "failed")}
+                done_both = done_a & done_b
+                unchecked = [nid for nid in selected_all if nid not in done_both]
+                if not unchecked and selected_all:
+                    unchecked = list(selected_all)
+                advisories.append(
+                    f"preflight budget ({budget:.0f}s) reached; {len(unchecked)} unchecked test(s)"
+                )
+
+        # Deduplicate while preserving order
+        reasons = list(dict.fromkeys(reasons))
+        advisories = list(dict.fromkeys(advisories))
+
+        if reasons:
+            status = "REFUSE"
+            exit_code = 1
+        elif timed_out_outer or summary.get("stub_a_timeout") or summary.get("stub_b_timeout"):
+            status = "PARTIAL"
+            exit_code = 0
+        else:
+            status = "OK"
+            exit_code = 0
+
+        doc = {
+            "stage": stage,
+            "status": status,
+            "tests_sha": tests_sha,
+            "docker_skipped": False,
+            "interface": iface,
+            "wall_s": wall_s,
+            "selected_count": len(selected_all),
+            "skipped_page": skipped_page,
+            "reasons": reasons[:30],
+            "advisories": advisories[:30],
+            "unchecked": unchecked[:100],
+        }
+        _write_receipt(stage, doc)
+        return doc, exit_code
+    finally:
+        shutil.rmtree(tmp_root, ignore_errors=True)
+
+
+def main(argv: list[str]) -> int:
+    if len(argv) != 1 or not argv[0].isdigit() or int(argv[0]) < 1:
+        print("usage: bin/test-preflight <stage_n>", file=sys.stderr)
+        return 2
+    stage = int(argv[0])
+    doc, code = run_preflight(stage)
+    print(f"TEST_PREFLIGHT: {doc['status']} stage={stage} sha={doc['tests_sha'][:12]}")
+    for r in doc.get("reasons") or []:
+        print(f"  REFUSE: {r}")
+    for a in doc.get("advisories") or []:
+        print(f"  ADVISORY: {a}")
+    if doc.get("unchecked"):
+        print(f"  UNCHECKED ({len(doc['unchecked'])}): {', '.join(doc['unchecked'][:10])}")
+    return code
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

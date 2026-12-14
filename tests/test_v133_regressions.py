@@ -113,6 +113,8 @@ def test_retest_and_weak_tests_preserve_changed_reqs_and_gate_cumulative(tmp_pat
 
     _preturn(repo, state, cfg, "gate-verifier", "@lead-architect", "m-wt", msg_wt)
     _write(repo, "verification/stage-1/test_s1.py", "import pytest\n@pytest.mark.req('REQ-01')\ndef test_1(http, base_url):\n    assert http.get(base_url + '/h').status_code == 200\n@pytest.mark.req('REQ-02')\ndef test_2(http, base_url):\n    assert http.get(base_url + '/old').status_code == 200\n")
+    from test_topology_d import _stamp_test_preflight
+    _stamp_test_preflight(repo, state, 1)
     rc, out = _commit(repo, state, cfg, "gate-verifier")
     assert rc == 0, out
     msg_tr = _extract_msg(out)
@@ -151,6 +153,7 @@ def test_retest_and_weak_tests_preserve_changed_reqs_and_gate_cumulative(tmp_pat
 
     _preturn(repo, state, cfg, "gate-verifier", "@lead-architect", "m-wt2", msg_wt2)
     _write(repo, "verification/stage-2/test_s2.py", "import pytest\n@pytest.mark.req('REQ-02')\ndef test_2b(http, base_url):\n    assert http.get(base_url + '/new').status_code == 200\n@pytest.mark.req('REQ-03')\ndef test_3(http, base_url):\n    assert http.get(base_url + '/r3').status_code == 200\n")
+    _stamp_test_preflight(repo, state, 2)
     rc, out = _commit(repo, state, cfg, "gate-verifier")
     assert rc == 0, out
     msg_tr2 = _extract_msg(out)

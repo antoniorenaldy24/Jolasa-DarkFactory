@@ -322,6 +322,7 @@ def build_handoff(
     lines: list[str] = [f"== HANDOFF {act} S{stage}/{wo} =="]
 
     if act == "WRITE_TESTS":
+        lines.append(f"Preflight (required before commit): `bin/run tp -- bin/test-preflight {stage}`")
         _append_contract_header(lines, ledger)
         retest_targets = list(dict.fromkeys(
             list(st.get("retest_reqs") or [])

@@ -114,6 +114,8 @@ def _open_stage(ctx, n, ledger, wo, tests_rel, tests):
     _confirm(repo, state, cfg, "lead-architect", parse_header(msg_wt)["commit_sha"])
     _preturn(repo, state, cfg, "gate-verifier", "@lead-architect", f"m-wt{n}", msg_wt)
     _write(repo, tests_rel, tests)
+    from test_topology_d import _stamp_test_preflight
+    _stamp_test_preflight(repo, state, n)
     rc2, out2 = _commit(repo, state, cfg, "gate-verifier")
     assert rc2 == 0, out2
     msg_tr = _extract_msg(out2)

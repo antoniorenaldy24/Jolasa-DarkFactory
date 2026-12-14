@@ -109,6 +109,17 @@ def _extract_message(output: str) -> str:
     return output[idx + len("MESSAGE:\n"):].strip()
 
 
+def _stamp_test_preflight(repo: str, state: str, stage: int) -> str:
+    from dfturn import engine as _eng, protocol as _proto
+    wt = _eng._read_worktree_files(repo, f"verification/stage-{stage}/")
+    t_sha = _proto.hash_file_map(wt)
+    p = os.path.join(state, "preflight", f"stage-{stage}-tests.json")
+    os.makedirs(os.path.dirname(p), exist_ok=True)
+    with open(p, "w", encoding="utf-8") as f:
+        json.dump({"stage": stage, "status": "OK", "tests_sha": t_sha, "docker_skipped": False}, f)
+    return t_sha
+
+
 def _stamp_preflight(repo: str, state: str, stage: int) -> str:
     old = os.environ.get("DF_STATE")
     os.environ["DF_STATE"] = state
@@ -202,6 +213,7 @@ def test_full_two_stage_flow_and_t1_replay_t2_crash_recovery(tmp_path):
         "    r = http.get(base_url + '/health')\n"
         "    assert r.status_code == 200\n"
     ))
+    _stamp_test_preflight(repo, state, 1)
     rc, out = _run_turn_commit(repo, state, cfg, "gate-verifier")
     assert rc == 0, out
     msg_tr = _extract_message(out)
@@ -324,6 +336,7 @@ def test_t25_clarify_retest_and_tests_escalation(tmp_path):
         "def test_add(http, base_url):\n"
         "    assert http.post(base_url + '/add', json={'a': 1, 'b': 2}).status_code == 200\n"
     ))
+    _stamp_test_preflight(repo, state, 1)
     rc, out = _run_turn_commit(repo, state, cfg, "gate-verifier")
     assert rc == 0, out
     msg_tr = _extract_message(out)
@@ -357,6 +370,7 @@ def test_t25_clarify_retest_and_tests_escalation(tmp_path):
     _outbox(repo, state, cfg, "lead-architect", "--confirm", hdr_clar["commit_sha"])
 
     _preturn(repo, state, cfg, "gate-verifier", "@lead-architect", "m-wt-3", _extract_message(out))
+    _stamp_test_preflight(repo, state, 1)
     rc, out = _run_turn_commit(repo, state, cfg, "gate-verifier")
     assert rc == 0, out
     _outbox(repo, state, cfg, "gate-verifier", "--confirm", parse_header(_extract_message(out))["commit_sha"])
@@ -439,6 +453,7 @@ def test_build_task_includes_ledger_constraints_and_dispatch_grammar_lists_const
         "def test_h(http, base_url):\n"
         "    assert http.get(base_url + '/health').status_code == 200\n"
     ))
+    _stamp_test_preflight(repo, state, 1)
     rc, out = _run_turn_commit(repo, state, cfg, "gate-verifier")
     assert rc == 0, out
     msg_tr = _extract_message(out)
@@ -561,6 +576,7 @@ def test_write_tests_commit_rejects_playwright_void_assert_and_syntax_errors(tmp
         "    page.wait_for_load_state('networkidle')\n"
         "    assert page.locator('h1').count() > 0\n"
     ))
+    _stamp_test_preflight(repo, state, 1)
     rc_ok, out_ok = _run_turn_commit(repo, state, cfg, "gate-verifier")
     assert rc_ok == 0, out_ok
 

@@ -119,6 +119,8 @@ def test_replay_v133_stage4_deadlock_is_resolved_by_routing(tmp_path):
     assert rc == 3 and "missing collected tests for REQs: REQ-02" in out
     with open(os.path.join(repo, "verification/stage-2/test_s2.py"), "a", encoding="utf-8") as f:
         f.write(_test_code([("REQ-02", "/notes")]).split("\n", 1)[1])
+    from test_topology_d import _stamp_test_preflight
+    _stamp_test_preflight(repo, state, 2)
     rc, out = _commit(repo, state, cfg, "gate-verifier")
     assert rc == 0, out
     msg_ready = _extract_msg(out)
@@ -158,6 +160,8 @@ def test_retest_with_byte_identical_tests_is_refused(tmp_path):
     assert rc == 3 and "TESTS_UNCHANGED: verification/stage-1/ is identical to HEAD" in out and "REQ-01" in out
     _write(repo, "verification/stage-1/test_s1.py", _test_code([("REQ-01", "/health")]).replace(
         "== 200\n", "== 200\n    assert http.get(base_url + '/health').headers.get('content-type')\n"))
+    from test_topology_d import _stamp_test_preflight
+    _stamp_test_preflight(repo, state, 1)
     rc, out = _commit(repo, state, cfg, "gate-verifier")
     assert rc == 0, out
 

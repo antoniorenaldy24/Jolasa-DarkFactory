@@ -115,6 +115,17 @@ def _extract_msg(out: str) -> str:
     return out[idx + len("MESSAGE:\n"):].strip()
 
 
+def _stamp_test_preflight(repo: str, state: str, stage: int) -> str:
+    from dfturn import engine as _eng, protocol as _proto
+    wt = _eng._read_worktree_files(repo, f"verification/stage-{stage}/")
+    t_sha = _proto.hash_file_map(wt)
+    p = os.path.join(state, "preflight", f"stage-{stage}-tests.json")
+    os.makedirs(os.path.dirname(p), exist_ok=True)
+    with open(p, "w", encoding="utf-8") as f:
+        json.dump({"stage": stage, "status": "OK", "tests_sha": t_sha, "docker_skipped": False}, f)
+    return t_sha
+
+
 def _stamp_preflight(repo: str, state: str, stage: int) -> str:
     old = os.environ.get("DF_STATE")
     os.environ["DF_STATE"] = state
@@ -192,6 +203,7 @@ def _bootstrap_to_craft_review(tmp_path):
 
     _preturn(repo, state, cfg, "gate-verifier", "@lead-architect", "m-wt", msg_wt)
     _write(repo, "verification/stage-1/test_s1.py", "import pytest\n@pytest.mark.req('REQ-01')\ndef test_h(http, base_url):\n    assert http.get(base_url + '/health').status_code == 200\n")
+    _stamp_test_preflight(repo, state, 1)
     rc, out = _commit(repo, state, cfg, "gate-verifier")
     assert rc == 0, out
     msg_tr = _extract_msg(out)
@@ -469,6 +481,7 @@ HTTPServer(("0.0.0.0", 8080), H).serve_forever()
         "    page.goto(base_url + '/')\n"
         "    assert page.locator('#out').text_content() == 'ready-7'\n"
     ))
+    _stamp_test_preflight(repo, state, 1)
     rc, out = _commit(repo, state, cfg, "gate-verifier")
     assert rc == 0, out
     msg_tr = _extract_msg(out)

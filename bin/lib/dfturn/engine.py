@@ -1454,6 +1454,7 @@ def _build_task_block(repo: str, case: str, stage: int, st: dict | None, wo: str
                 verdict_hint = "\n".join(hint_parts) + "\n"
         task = (
             f"Test dir: verification/stage-{stage}/ (files test_*.py, each test needs @pytest.mark.req('REQ-xx'); group tests into 1 file per WO rather than 1 file per REQ to conserve steps, while keeping 1 REQ per test fn so future CHANGED REQs supersede cleanly)\n"
+            f"Test preflight (REQUIRED before commit): after writing tests, run `bin/run tp -- bin/test-preflight {stage}` (attachable job; if RUNNING, re-run the same command) and fix any REFUSE before `bin/run commit -- bin/turn commit`.\n"
             "WO-boundary rule: tests marked with an early WO's REQs MUST NOT call endpoints or behaviors implemented only by later WOs; keep early-WO tests self-contained so incremental WO verification works cleanly.\n"
             "Incremental write rule: write ONE WO test file per step immediately (start by writing test_wo01.py right after reading ledger.md/wo.md — NEVER plan all test files in reasoning before calling write, or you will hit output truncation).\n"
             f"{prior_line}"
@@ -2098,6 +2099,84 @@ def _undefined_names(tree: ast.AST) -> list[tuple[str, int]]:
     return out
 
 
+_SAFE_ARITY_DECOS = frozenset({"staticmethod", "classmethod", "lru_cache", "cache", "fixture"})
+
+
+def _arity_deco_name(d: ast.AST) -> str:
+    if isinstance(d, ast.Call):
+        d = d.func
+    if isinstance(d, ast.Attribute):
+        return d.attr
+    if isinstance(d, ast.Name):
+        return d.id
+    return "?"
+
+
+def check_local_call_arity(src: str, rel: str = "<test>", tree: ast.AST | None = None) -> list[str]:
+    """V1.3.6 T3: Static call-arity check for top-level helpers defined in a test file.
+    Conservatively skips tainted names (reassigned, imported, class, non-safe decorator, global)
+    and calls using *args/**kwargs unpacking (0 false positives across sandbox corpus)."""
+    if tree is None:
+        tree = ast.parse(src, filename=rel)
+    defs: dict[str, ast.FunctionDef | ast.AsyncFunctionDef] = {}
+    tainted: set[str] = set()
+    for node in tree.body:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            if any(_arity_deco_name(d) not in _SAFE_ARITY_DECOS for d in node.decorator_list):
+                tainted.add(node.name)
+            defs[node.name] = node  # last top-level def wins
+        elif isinstance(node, (ast.Assign, ast.AnnAssign, ast.AugAssign)):
+            tg = node.targets if isinstance(node, ast.Assign) else [node.target]
+            for t in tg:
+                for n in ast.walk(t):
+                    if isinstance(n, ast.Name):
+                        tainted.add(n.id)
+        elif isinstance(node, (ast.Import, ast.ImportFrom)):
+            for a in node.names:
+                tainted.add((a.asname or a.name).split(".")[0])
+        elif isinstance(node, ast.ClassDef):
+            tainted.add(node.name)
+    for n in ast.walk(tree):
+        if isinstance(n, ast.Global):
+            tainted.update(n.names)
+    out: list[str] = []
+    for call in ast.walk(tree):
+        if not (isinstance(call, ast.Call) and isinstance(call.func, ast.Name)):
+            continue
+        name = call.func.id
+        if name not in defs or name in tainted:
+            continue
+        if any(isinstance(arg, ast.Starred) for arg in call.args) or any(kw.arg is None for kw in call.keywords):
+            continue
+        fn = defs[name]
+        a = fn.args
+        pos = a.posonlyargs + a.args
+        n_def = len(a.defaults)
+        required_pos = [p.arg for p in pos[: len(pos) - n_def]]
+        kwonly = {k.arg: d for k, d in zip(a.kwonlyargs, a.kw_defaults)}
+        given_pos = len(call.args)
+        given_kw = [k.arg for k in call.keywords]
+        posnames = [p.arg for p in pos]
+        posonly_names = [p.arg for p in a.posonlyargs]
+        errs: list[str] = []
+        if a.vararg is None and given_pos > len(pos):
+            errs.append(f"takes {len(pos)} positional but {given_pos} given")
+        for k in given_kw:
+            if k in posonly_names:
+                errs.append(f"positional-only {k} passed as keyword")
+            elif k not in posnames and k not in kwonly and a.kwarg is None:
+                errs.append(f"unexpected keyword {k}")
+            elif k in posnames[:given_pos]:
+                errs.append(f"multiple values for {k}")
+        missing = [p for p in required_pos[given_pos:] if p not in given_kw]
+        missing += [k for k, d in kwonly.items() if d is None and k not in given_kw]
+        if missing:
+            errs.append("missing " + ",".join(missing))
+        if errs:
+            out.append(f"{rel}:{call.lineno}: call to {name}() " + "; ".join(errs))
+    return out
+
+
 def _check_verifier_test_ast(
     wt_py: dict[str, str],
     interface: str = "",
@@ -2114,6 +2193,7 @@ def _check_verifier_test_ast(
             continue
         for name, lineno in _undefined_names(tree):
             errs.append(f"{rel}:{lineno}: name '{name}' is never defined or imported (NameError when the test runs)")
+        errs.extend(check_local_call_arity(src, rel, tree=tree))
         for node in ast.walk(tree):
             if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
                     and node.func.attr == "wait_for_function"):
@@ -2387,6 +2467,23 @@ def cmd_commit(argv: list[str]) -> tuple[str, int]:
                     f"TESTS_UNCHANGED: verification/stage-{n}/ is identical to HEAD; rewrite the tests of "
                     f"{', '.join(listed) or 'the listed REQs'} as the TASK asks, or if they are already right run "
                     "`bin/run commit -- bin/turn commit --action ESCALATE --reason NO_PROGRESS`")
+            pf_path = os.path.join(state_dir(), "preflight", f"stage-{n}-tests.json")
+            pf = read_json(pf_path)
+            if not isinstance(pf, dict) or pf.get("tests_sha") != tests_sha:
+                why_pf = "missing" if not isinstance(pf, dict) else "stale (tests changed since preflight)"
+                raise RefusedError(
+                    f"test-preflight receipt {why_pf} for stage-{n} — run `bin/run tp -- bin/test-preflight {n}` before committing"
+                )
+            if pf.get("status") not in ("OK", "PARTIAL"):
+                reasons_s = "; ".join(str(r) for r in (pf.get("reasons") or [])[:4])
+                raise RefusedError(
+                    f"test-preflight REFUSED stage-{n} ({reasons_s or pf.get('status')}) — fix tests and rerun `bin/run tp -- bin/test-preflight {n}`"
+                )
+            if pf.get("docker_skipped") is True and _config().get("allow_skip_preflight") is not True:
+                raise RefusedError(
+                    f"test-preflight receipt has docker_skipped=true (not permitted by host config allow_skip_preflight) — "
+                    f"run `bin/run tp -- bin/test-preflight {n}` without DF_SKIP_DOCKER_PREFLIGHT"
+                )
             rev_rel = f"review/stage-{n}/state.json"
             rev_raw = _read_head_file(repo, rev_rel)
             if rev_raw:
@@ -2492,7 +2589,8 @@ def cmd_commit(argv: list[str]) -> tuple[str, int]:
                 # V1.3.4 T13: a NameError or wait_for_function in a strengthened test is a test bug,
                 # not a builder defect; refuse it here instead of routing a REPAIR.
                 bug_errs = [e for e in _check_verifier_test_ast(wt_py, interface=str(st.get("interface") or ""))
-                            if "is never defined or imported" in e or "wait_for_function" in e]
+                            if "is never defined or imported" in e or "wait_for_function" in e
+                            or "call to " in e or "syntax error:" in e]
                 if bug_errs:
                     raise RefusedError("test bug during VERIFY (fix the test, rerun gate.sh): " + "; ".join(bug_errs))
                 if hash_file_map(wt_files) != rc.get("tests_sha256"):

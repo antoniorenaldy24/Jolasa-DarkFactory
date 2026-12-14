@@ -77,6 +77,8 @@ def test_dispatch_and_clarify_write_no_gate_env(tmp_path):
     _write(repo, "verification/stage-1/test_s1.py",
            "import pytest\n@pytest.mark.req('REQ-01')\ndef test_h(http, base_url):\n"
            "    assert http.get(base_url + '/health').status_code == 200\n")
+    from test_topology_d import _stamp_test_preflight
+    _stamp_test_preflight(repo, state, 1)
     rc, out = _commit(repo, state, cfg, "gate-verifier")
     assert rc == 0, out
     msg_tr = _extract_msg(out)

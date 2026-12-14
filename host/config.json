@@ -12,5 +12,6 @@
     "/home/wsl/kickoff",
     "/home/wsl/df-audit-bridge/refs"
   ],
-  "allow_build_net": true
+  "allow_build_net": true,
+  "allow_skip_preflight": false
 }
