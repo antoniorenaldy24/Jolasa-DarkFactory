@@ -24,7 +24,7 @@ from dfturn.plan import (  # noqa: E402
 )
 from dfturn.protocol import parse_header  # noqa: E402
 
-HDR = "INTERFACE: http\nHEALTH: /health\n"
+HDR = "INTERFACE: http\nHEALTH: /health\nREQUEST_LIMIT: none\nCONCURRENCY_LIMIT: none\n"
 
 
 def _led(text):

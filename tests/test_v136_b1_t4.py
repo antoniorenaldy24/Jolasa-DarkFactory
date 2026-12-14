@@ -58,7 +58,7 @@ def _setup_minimal_gate_repo(tmp_path):
     for sub in ("turn", "mutants", "receipts", "logs/gate"):
         (state / sub).mkdir(parents=True, exist_ok=True)
     (repo / "plan" / "stage-1" / "ledger.md").write_text(
-        'INTERFACE: http\nHEALTH: /health\nREQ-01 | NEW | ok | get /health | "ok"\n',
+        'INTERFACE: http\nHEALTH: /health\nREQUEST_LIMIT: none\nCONCURRENCY_LIMIT: none\nREQ-01 | NEW | ok | get /health | "ok"\n',
         encoding="utf-8",
     )
     (repo / "plan" / "stage-1" / "state.json").write_text(
@@ -95,7 +95,7 @@ def _setup_minimal_gate_repo(tmp_path):
     return repo, state, allow, sha
 
 
-def _capture_runner_cmd(tmp_path, gc, proxy_mode: str, pair_tag: str) -> list[str]:
+def _capture_runner_cmd(tmp_path, gc, proxy_mode: str, pair_tag: str, sla_cfg: dict | None = None) -> list[str]:
     seen: list[list[str]] = []
 
     def fake_run(cmd, **kw):
@@ -120,6 +120,7 @@ def _capture_runner_cmd(tmp_path, gc, proxy_mode: str, pair_tag: str) -> list[st
             cpus="1.0",
             memory="1536m",
             timeout_s=30,
+            sla_cfg=sla_cfg,
         )
     cmds = [c for c in seen if "/work/verification" in c]
     assert len(cmds) == 1
@@ -139,15 +140,17 @@ def test_t4_01_mutants_pass_dash_x_and_pb_does_not(tmp_path):
         assert "-x" in m_cmd[img_m + 1 :], (m, m_cmd)
 
 
-# T4-02 [U, R->G]
+# T4-02 [U, R->G] (updated in B2 T7 A2-7.3: pb honors ledger REQUEST_LIMIT, mutants always force 10.0)
 def test_t4_02_mutants_always_set_df_request_limit_10_and_pb_does_not_force_it(tmp_path):
     gc = _load_gate_core("t4_02")
-    pb_cmd = _capture_runner_cmd(tmp_path, gc, "pass", "pb")
+    sla = {"request_limit": 1.5}
+    pb_cmd = _capture_runner_cmd(tmp_path, gc, "pass", "pb", sla_cfg=sla)
     img_pb = pb_cmd.index(gc._runner_image())
+    assert "DF_REQUEST_LIMIT=1.5" in pb_cmd[:img_pb], pb_cmd
     assert "DF_REQUEST_LIMIT=10.0" not in pb_cmd[:img_pb], pb_cmd
 
     for m in ("M1", "M2", "M3"):
-        m_cmd = _capture_runner_cmd(tmp_path, gc, m, m.lower())
+        m_cmd = _capture_runner_cmd(tmp_path, gc, m, m.lower(), sla_cfg=sla)
         img_m = m_cmd.index(gc._runner_image())
         idx = m_cmd.index("DF_REQUEST_LIMIT=10.0")
         assert m_cmd[idx - 1] == "-e" and idx < img_m, (m, m_cmd)
@@ -263,7 +266,7 @@ def test_t4_05_weak_mutation_flag_visible_in_accepted_event_summary_and_state_js
         with open(full, "w", encoding="utf-8", newline="\n") as f:
             f.write(txt)
 
-    _w("plan/stage-1/ledger.md", 'INTERFACE: http\nHEALTH: /health\nREQ-01 | NEW | ok | get /health | "ok"\nREQ-02 | NEW | two | get /two | "two"\n')
+    _w("plan/stage-1/ledger.md", 'INTERFACE: http\nHEALTH: /health\nREQUEST_LIMIT: none\nCONCURRENCY_LIMIT: none\nREQ-01 | NEW | ok | get /health | "ok"\nREQ-02 | NEW | two | get /two | "two"\n')
     _w("plan/stage-1/wo.md", "WO-01 | REQ-01 | ok | green\nWO-02 | REQ-02 | two | green\n")
     st = {
         "schema": "df.plan/1.2", "stage": 1, "status": "OPEN", "interface": "http", "health": "/health",

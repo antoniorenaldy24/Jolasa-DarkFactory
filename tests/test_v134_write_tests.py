@@ -75,7 +75,7 @@ def test_write_tests_task_states_the_fixture_contract(tmp_path):
     from dfturn.protocol import parse_header
     repo, state, cfg = _setup_repo(tmp_path)
     _preturn(repo, state, cfg, "lead-architect", "@human", "m-d1", "Build a service with GET /health")
-    _write(repo, "plan/stage-1/ledger.md", 'INTERFACE: http\nHEALTH: /health\nREQ-01 | NEW | GET /health 200 | status 200 | "health"\n')
+    _write(repo, "plan/stage-1/ledger.md", 'INTERFACE: http\nHEALTH: /health\nREQUEST_LIMIT: none\nCONCURRENCY_LIMIT: none\nREQ-01 | NEW | GET /health 200 | status 200 | "health"\n')
     _write(repo, "plan/stage-1/wo.md", "WO-01 | REQ-01 | health | green\n")
     rc, out = _commit(repo, state, cfg, "lead-architect")
     assert rc == 0, out
@@ -100,7 +100,7 @@ def test_fixture_contract_matches_df_req():
         tree = ast.parse(f.read())
     fixtures = {n.name: n for n in tree.body if isinstance(n, ast.FunctionDef)
                 and any("fixture" in ast.unparse(d) for d in n.decorator_list) and not n.name.startswith("_")}
-    assert sorted(fixtures) == ["base_url", "df_restart", "http", "page", "run_cli"]
+    assert sorted(fixtures) == ["base_url", "concurrent", "df_restart", "http", "page", "previous_base_url", "request_limit", "run_cli"]
     inner = next(n for n in ast.walk(fixtures["run_cli"]) if isinstance(n, ast.FunctionDef) and n.name == "_run")
     assert ast.unparse(inner.args) == "args, stdin=None, timeout=20"
     assert "timeout=10.0" in ast.unparse(fixtures["http"])

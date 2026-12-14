@@ -274,7 +274,7 @@ def test_t1_04_gate_durations_use_monotonic_when_wall_clock_jumps_backward(tmp_p
     (state / "mutants").mkdir(parents=True)
 
     (repo / "plan" / "stage-1" / "ledger.md").write_text(
-        'INTERFACE: http\nHEALTH: /health\nREQ-01 | NEW | ok | get /health | "ok"\n',
+        'INTERFACE: http\nHEALTH: /health\nREQUEST_LIMIT: none\nCONCURRENCY_LIMIT: none\nREQ-01 | NEW | ok | get /health | "ok"\n',
         encoding="utf-8",
     )
     (repo / "plan" / "stage-1" / "state.json").write_text(
@@ -547,7 +547,7 @@ def test_t1_11_structured_failures_capped_at_10_and_secret_redacted(tmp_path):
     (state / "turn").mkdir(parents=True)
     (state / "mutants").mkdir(parents=True)
     (repo / "plan" / "stage-1" / "ledger.md").write_text(
-        'INTERFACE: http\nHEALTH: /health\nREQ-01 | NEW | ok | get /health | "ok"\n',
+        'INTERFACE: http\nHEALTH: /health\nREQUEST_LIMIT: none\nCONCURRENCY_LIMIT: none\nREQ-01 | NEW | ok | get /health | "ok"\n',
         encoding="utf-8",
     )
     (repo / "plan" / "stage-1" / "state.json").write_text(

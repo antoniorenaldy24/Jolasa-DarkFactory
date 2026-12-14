@@ -977,7 +977,7 @@ def test_t5_13_preflight_docker_daemon_down_infra_exit_75(tmp_path, monkeypatch)
     os.makedirs(os.path.join(repo, "plan", "stage-1"), exist_ok=True)
     os.makedirs(os.path.join(repo, "verification", "stage-1"), exist_ok=True)
     with open(os.path.join(repo, "plan", "stage-1", "ledger.md"), "w", encoding="utf-8") as f:
-        f.write('INTERFACE: http\nHEALTH: /health\n\nREQ-01 | NEW | Health returns 200 | GET /health 200 | "health returns 200"\n')
+        f.write('INTERFACE: http\nHEALTH: /health\nREQUEST_LIMIT: none\nCONCURRENCY_LIMIT: none\n\nREQ-01 | NEW | Health returns 200 | GET /health 200 | "health returns 200"\n')
     with open(os.path.join(repo, "plan", "stage-1", "state.json"), "w", encoding="utf-8") as f:
         json.dump(
             {

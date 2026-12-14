@@ -99,7 +99,7 @@ def _seed_stage2_state(repo, spec_path):
         "dispatch_source": {"path": str(spec_path), "bytes": 15, "sha256": "0" * 64},
     }
     _write(repo, "plan/stage-2/state.json", json.dumps(st, indent=2) + "\n")
-    _write(repo, "plan/stage-2/ledger.md", 'INTERFACE: http\nHEALTH: /health\nREQ-01 | NEW | ok | ok | "ok"\n')
+    _write(repo, "plan/stage-2/ledger.md", 'INTERFACE: http\nHEALTH: /health\nREQUEST_LIMIT: none\nCONCURRENCY_LIMIT: none\nREQ-01 | NEW | ok | ok | "ok"\n')
     _write(repo, "plan/stage-2/wo.md", "WO-01 | REQ-01 | ok | stage-2/app.py\n")
     _write(repo, "stage-2/Dockerfile", "FROM scratch\n")
     subprocess.run(["git", "-C", repo, "add", "-A"], check=True)

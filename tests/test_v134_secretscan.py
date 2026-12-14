@@ -207,7 +207,7 @@ def test_bin_turn_reports_hook_refusal_and_retry_succeeds(tmp_path):
     repo, state, cfg = _setup_repo(tmp_path)
     res = _preturn(repo, state, cfg, "lead-architect", "@human", "m-s1", "Build a small service")
     assert res["outcome"] == "WORK"
-    ledger = "INTERFACE: http\nHEALTH: /health\nREQ-01 | NEW | GET /health 200 | status 200 | \"health\"\n"
+    ledger = "INTERFACE: http\nHEALTH: /health\nREQUEST_LIMIT: none\nCONCURRENCY_LIMIT: none\nREQ-01 | NEW | GET /health 200 | status 200 | \"health\"\n"
     _write(repo, "plan/stage-1/ledger.md", f"ASSUMPTION-01: clients send {BEARER}\n" + ledger)
     _write(repo, "plan/stage-1/wo.md", "WO-01 | REQ-01 | Health | 200\n")
     rc, out = _commit(repo, state, cfg, "lead-architect")

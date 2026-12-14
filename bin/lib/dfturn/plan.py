@@ -16,10 +16,50 @@ ASSUMP_RX = re.compile(r"^(ASSUMPTION-[A-Za-z0-9.\-]+)\s*:\s*(.+)$")
 REQ_ID_RX = re.compile(r"^REQ-[A-Za-z0-9.\-]+$")
 
 
+_REQ_LIMIT_NUM_RX = re.compile(r"^\d+(?:\.\d+)?$")
+_CONC_LIMIT_NUM_RX = re.compile(r"^\d+$")
+_SLA_HEADER_SYNTAX = {
+    "REQUEST_LIMIT": "REQUEST_LIMIT: <float in (0, 600] or none>",
+    "CONCURRENCY_LIMIT": "CONCURRENCY_LIMIT: <int in [1, 256] or none>",
+    "SLA_PROBE_PATHS": "SLA_PROBE_PATHS: </path1, /path2, ...> (1-8 GET paths starting with '/', no spaces/'..', not HEALTH)",
+    "UI_PATHS": "UI_PATHS: </path1, ...> (1-4 paths starting with '/', no spaces/'..')",
+}
+
+
+def _parse_path_list(raw_val: str, header: str, *, max_items: int, lineno: int, errs: list[str]) -> list[str]:
+    parts = [p.strip() for p in raw_val.split(",")]
+    if not raw_val.strip() or any(not p for p in parts):
+        errs.append(f"ledger:{lineno}: invalid {header} — expected {_SLA_HEADER_SYNTAX[header]}")
+        return []
+    if len(parts) > max_items:
+        errs.append(f"ledger:{lineno}: {header} has {len(parts)} paths (max {max_items}) — expected {_SLA_HEADER_SYNTAX[header]}")
+        return []
+    seen: set[str] = set()
+    out: list[str] = []
+    for p in parts:
+        if not p.startswith("/") or any(ch.isspace() for ch in p) or ".." in p:
+            errs.append(f"ledger:{lineno}: invalid path {p!r} in {header} — expected {_SLA_HEADER_SYNTAX[header]}")
+            continue
+        if p in seen:
+            errs.append(f"ledger:{lineno}: duplicate path {p!r} in {header}")
+            continue
+        seen.add(p)
+        out.append(p)
+    return out
+
+
 def parse_ledger(text: str) -> tuple[dict | None, list[str]]:
     errs: list[str] = []
     interface = None
     health = None
+    req_limit_seen = False
+    request_limit: float | None = None
+    conc_limit_seen = False
+    concurrency_limit: int | None = None
+    sla_paths_seen = False
+    sla_probe_paths: list[str] = []
+    ui_paths_seen = False
+    ui_paths: list[str] = []
     constraints: list[str] = []
     organizer_checks: list[str] = []
     assumptions: dict[str, str] = {}
@@ -32,17 +72,77 @@ def parse_ledger(text: str) -> tuple[dict | None, list[str]]:
             continue
         if line.startswith("INTERFACE:"):
             val = line.split(":", 1)[1].strip()
-            if val not in ("http", "cli", "unspecified"):
+            if interface is not None:
+                errs.append(f"ledger:{lineno}: duplicate INTERFACE header")
+            elif val not in ("http", "cli", "unspecified"):
                 errs.append(f"ledger:{lineno}: INTERFACE must be http|cli|unspecified")
             else:
                 interface = val
             continue
         if line.startswith("HEALTH:"):
             val = line.split(":", 1)[1].strip()
-            if not val:
+            if health is not None:
+                errs.append(f"ledger:{lineno}: duplicate HEALTH header")
+            elif not val:
                 errs.append(f"ledger:{lineno}: HEALTH cannot be empty")
             else:
                 health = val
+            continue
+        if line.startswith("REQUEST_LIMIT:"):
+            val = line.split(":", 1)[1].strip()
+            if req_limit_seen:
+                errs.append(f"ledger:{lineno}: duplicate REQUEST_LIMIT header — expected {_SLA_HEADER_SYNTAX['REQUEST_LIMIT']}")
+            else:
+                req_limit_seen = True
+                if val == "none":
+                    request_limit = None
+                elif _REQ_LIMIT_NUM_RX.fullmatch(val):
+                    fval = float(val)
+                    if 0.0 < fval <= 600.0:
+                        request_limit = fval
+                    else:
+                        errs.append(f"ledger:{lineno}: REQUEST_LIMIT out of range (0, 600]: {val!r} — expected {_SLA_HEADER_SYNTAX['REQUEST_LIMIT']}")
+                else:
+                    errs.append(f"ledger:{lineno}: invalid REQUEST_LIMIT {val!r} — expected {_SLA_HEADER_SYNTAX['REQUEST_LIMIT']}")
+            continue
+        if line.startswith("CONCURRENCY_LIMIT:"):
+            val = line.split(":", 1)[1].strip()
+            if conc_limit_seen:
+                errs.append(f"ledger:{lineno}: duplicate CONCURRENCY_LIMIT header — expected {_SLA_HEADER_SYNTAX['CONCURRENCY_LIMIT']}")
+            else:
+                conc_limit_seen = True
+                if val == "none":
+                    concurrency_limit = None
+                elif _CONC_LIMIT_NUM_RX.fullmatch(val):
+                    ival = int(val)
+                    if 1 <= ival <= 256:
+                        concurrency_limit = ival
+                    else:
+                        errs.append(f"ledger:{lineno}: CONCURRENCY_LIMIT out of range [1, 256]: {val!r} — expected {_SLA_HEADER_SYNTAX['CONCURRENCY_LIMIT']}")
+                else:
+                    errs.append(f"ledger:{lineno}: invalid CONCURRENCY_LIMIT {val!r} — expected {_SLA_HEADER_SYNTAX['CONCURRENCY_LIMIT']}")
+            continue
+        if line.startswith("SLA_PROBE_PATHS:"):
+            val = line.split(":", 1)[1].strip()
+            if sla_paths_seen:
+                errs.append(f"ledger:{lineno}: duplicate SLA_PROBE_PATHS header — expected {_SLA_HEADER_SYNTAX['SLA_PROBE_PATHS']}")
+            else:
+                sla_paths_seen = True
+                if val == "none":
+                    sla_probe_paths = []
+                else:
+                    sla_probe_paths = _parse_path_list(val, "SLA_PROBE_PATHS", max_items=8, lineno=lineno, errs=errs)
+            continue
+        if line.startswith("UI_PATHS:"):
+            val = line.split(":", 1)[1].strip()
+            if ui_paths_seen:
+                errs.append(f"ledger:{lineno}: duplicate UI_PATHS header — expected {_SLA_HEADER_SYNTAX['UI_PATHS']}")
+            else:
+                ui_paths_seen = True
+                if val == "none":
+                    ui_paths = []
+                else:
+                    ui_paths = _parse_path_list(val, "UI_PATHS", max_items=4, lineno=lineno, errs=errs)
             continue
         if line.startswith("CONSTRAINT:"):
             constraints.append(line.split(":", 1)[1].strip())
@@ -83,6 +183,16 @@ def parse_ledger(text: str) -> tuple[dict | None, list[str]]:
             f"ledger: HEALTH for INTERFACE=http must be a URL path starting with '/' (e.g. '/health'), "
             f"'tcp', or 'unspecified', got {health!r}"
         )
+    if not req_limit_seen:
+        errs.append(f"ledger: missing required header — {_SLA_HEADER_SYNTAX['REQUEST_LIMIT']}")
+    if not conc_limit_seen:
+        errs.append(f"ledger: missing required header — {_SLA_HEADER_SYNTAX['CONCURRENCY_LIMIT']}")
+    if interface == "http" and request_limit is not None and not sla_probe_paths:
+        errs.append(f"ledger: SLA_PROBE_PATHS is required when INTERFACE: http and REQUEST_LIMIT is numeric — {_SLA_HEADER_SYNTAX['SLA_PROBE_PATHS']}")
+    if health and health.startswith("/") and health in sla_probe_paths:
+        errs.append(f"ledger: SLA_PROBE_PATHS must not include HEALTH path {health!r} — {_SLA_HEADER_SYNTAX['SLA_PROBE_PATHS']}")
+    if not ui_paths_seen:
+        ui_paths = ["/"] if interface == "http" else []
     if not reqs:
         errs.append("ledger: no REQ rows found")
 
@@ -91,12 +201,103 @@ def parse_ledger(text: str) -> tuple[dict | None, list[str]]:
     return {
         "interface": interface,
         "health": health,
+        "request_limit": request_limit,
+        "concurrency_limit": concurrency_limit,
+        "sla_probe_paths": sla_probe_paths,
+        "ui_paths": ui_paths,
         "constraints": constraints,
         "organizer_checks": organizer_checks,
         "assumptions": assumptions,
         "reqs": reqs,
         "req_order": req_order,
     }, []
+
+
+def resolve_sla(plan_state: dict | None, ledger_text: str | None = None) -> dict:
+    """Resolve SLA & UI_PATHS strictly from lead-owned state.json or ledger.md (A2-7.1/7.2).
+
+    NEVER reads RUN.md or stage-N/ candidate artifacts.
+    Legacy states lacking request_limit return none with source='legacy'.
+    """
+    st = plan_state if isinstance(plan_state, dict) else {}
+    iface = str(st.get("interface") or "").strip().lower()
+    if "request_limit" in st:
+        rl = st.get("request_limit")
+        cl = st.get("concurrency_limit")
+        sp = list(st.get("sla_probe_paths") or [])
+        up = st.get("ui_paths")
+        if up is None:
+            up = ["/"] if iface == "http" else []
+        else:
+            up = list(up)
+        return {
+            "request_limit": float(rl) if isinstance(rl, (int, float)) and not isinstance(rl, bool) and rl > 0 else None,
+            "concurrency_limit": int(cl) if isinstance(cl, int) and not isinstance(cl, bool) and cl >= 1 else None,
+            "sla_probe_paths": sp,
+            "ui_paths": up,
+            "source": "state",
+        }
+    if ledger_text:
+        parsed, _ = parse_ledger(ledger_text)
+        if parsed is not None:
+            return {
+                "request_limit": parsed["request_limit"],
+                "concurrency_limit": parsed["concurrency_limit"],
+                "sla_probe_paths": list(parsed["sla_probe_paths"]),
+                "ui_paths": list(parsed["ui_paths"]),
+                "source": "ledger",
+            }
+        # Soft extraction if ledger has SLA headers but partial rows
+        found_rl = False
+        rl_val = None
+        cl_val = None
+        sp_val: list[str] = []
+        up_val: list[str] | None = None
+        for raw in ledger_text.replace("\r\n", "\n").splitlines():
+            ln = raw.strip()
+            if ln.startswith("INTERFACE:") and not iface:
+                iface = ln.split(":", 1)[1].strip().lower()
+            elif ln.startswith("REQUEST_LIMIT:"):
+                found_rl = True
+                v = ln.split(":", 1)[1].strip()
+                if _REQ_LIMIT_NUM_RX.fullmatch(v) and 0.0 < float(v) <= 600.0:
+                    rl_val = float(v)
+            elif ln.startswith("CONCURRENCY_LIMIT:"):
+                v = ln.split(":", 1)[1].strip()
+                if _CONC_LIMIT_NUM_RX.fullmatch(v) and 1 <= int(v) <= 256:
+                    cl_val = int(v)
+            elif ln.startswith("SLA_PROBE_PATHS:"):
+                v = ln.split(":", 1)[1].strip()
+                if v and v != "none":
+                    sp_val = [p.strip() for p in v.split(",") if p.strip().startswith("/")]
+            elif ln.startswith("UI_PATHS:"):
+                v = ln.split(":", 1)[1].strip()
+                up_val = [] if v == "none" else [p.strip() for p in v.split(",") if p.strip().startswith("/")]
+        if found_rl:
+            return {
+                "request_limit": rl_val,
+                "concurrency_limit": cl_val,
+                "sla_probe_paths": sp_val,
+                "ui_paths": up_val if up_val is not None else (["/"] if iface == "http" else []),
+                "source": "ledger",
+            }
+    return {
+        "request_limit": None,
+        "concurrency_limit": None,
+        "sla_probe_paths": [],
+        "ui_paths": ["/"] if iface == "http" else [],
+        "source": "legacy",
+    }
+
+
+def request_timeout_for(state_or_sla: dict | None, pair: str = "pb") -> float:
+    """Shared request timeout resolver for gate pb, preflight, and mutants (A2-7.3)."""
+    if str(pair or "").lower() not in ("pb", "preflight"):
+        return 10.0
+    rl = (state_or_sla or {}).get("request_limit")
+    if isinstance(rl, (int, float)) and not isinstance(rl, bool) and rl > 0:
+        return float(rl)
+    return 10.0
 
 
 def parse_wo(text: str) -> tuple[list[dict] | None, list[str]]:
@@ -500,6 +701,18 @@ def render_stage_report(state: dict, receipts: list[dict], *, craft_summary: str
             )
     if craft_summary:
         lines.extend(["", "## Craft Review", craft_summary.strip()])
+    sla_advisories = []
+    for rc in receipts or []:
+        sla_m = (rc.get("metrics") or {}).get("sla") if isinstance(rc, dict) else None
+        if isinstance(sla_m, dict) and sla_m.get("status") == "INVALID_PATHS":
+            sla_advisories.append(
+                f"{rc.get('work_order')}-a{rc.get('attempt')}: INVALID_PATHS ({', '.join(sla_m.get('paths') or [])})"
+            )
+    if sla_advisories:
+        lines.append("")
+        lines.append("## SLA Advisories")
+        for adv in sla_advisories:
+            lines.append(f"- {adv}")
     return "\n".join(lines) + "\n"
 
 

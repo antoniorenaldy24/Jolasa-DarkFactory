@@ -105,7 +105,7 @@ def test_spec_file_dispatch_is_materialized_byte_for_byte(tmp_path):
     with open(os.path.join(state, "inbox", "dispatch-stage-1.md"), "rb") as f:
         assert f.read() == src
 
-    _write(repo, "plan/stage-1/ledger.md", "INTERFACE: http\nHEALTH: /health\nREQ-01 | NEW | GET /health 200 | status 200 | \"health\"\n")
+    _write(repo, "plan/stage-1/ledger.md", "INTERFACE: http\nHEALTH: /health\nREQUEST_LIMIT: none\nCONCURRENCY_LIMIT: none\nREQ-01 | NEW | GET /health 200 | status 200 | \"health\"\n")
     _write(repo, "plan/stage-1/wo.md", "WO-01 | REQ-01 | Health | 200\n")
     rc, out = _commit(repo, state, cfg, "lead-architect")
     assert rc == 0, out
@@ -151,7 +151,7 @@ def test_spec_without_trailing_newline_stays_exact_through_commit(tmp_path):
     repo, state, cfg = _setup_repo(tmp_path)
     _set_roots(cfg, [str(root)])
     assert _hook(repo, state, cfg, "m-nl", f"SPEC_FILE: {spec}")["outcome"] == "WORK"
-    _write(repo, "plan/stage-1/ledger.md", "INTERFACE: http\nHEALTH: /health\nREQ-01 | NEW | GET /health 200 | status 200 | \"Serve /health.\"\n")
+    _write(repo, "plan/stage-1/ledger.md", "INTERFACE: http\nHEALTH: /health\nREQUEST_LIMIT: none\nCONCURRENCY_LIMIT: none\nREQ-01 | NEW | GET /health 200 | status 200 | \"Serve /health.\"\n")
     _write(repo, "plan/stage-1/wo.md", "WO-01 | REQ-01 | Health | 200\n")
     rc, out = _commit(repo, state, cfg, "lead-architect")
     assert rc == 0, out

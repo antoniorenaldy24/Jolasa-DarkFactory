@@ -190,7 +190,7 @@ def _bootstrap_to_craft_review(tmp_path):
     assert res_d["outcome"] == "WORK"
     assert "ASSUMPTION-<xx>" in res_d["raw_output"]
     _write(repo, "plan/stage-1/ledger.md", (
-        "INTERFACE: http\nHEALTH: /health\n"
+        "INTERFACE: http\nHEALTH: /health\nREQUEST_LIMIT: none\nCONCURRENCY_LIMIT: none\n"
         "ASSUMPTION-01: JSON error responses use {\"error\": \"...\"}\n"
         "REQ-01 | NEW | GET /health 200 | status 200 | \"health\"\n"
     ))
@@ -466,7 +466,7 @@ class H(BaseHTTPRequestHandler):
 HTTPServer(("0.0.0.0", 8080), H).serve_forever()
 '''
     _preturn(repo, state, cfg, "lead-architect", "@human", "m-d1", "Build interactive HTML demo")
-    _write(repo, "plan/stage-1/ledger.md", "INTERFACE: http\nHEALTH: /health\nREQ-01 | NEW | GET / renders Interactive Demo | heading visible | \"demo\"\n")
+    _write(repo, "plan/stage-1/ledger.md", "INTERFACE: http\nHEALTH: /health\nREQUEST_LIMIT: none\nCONCURRENCY_LIMIT: none\nREQ-01 | NEW | GET / renders Interactive Demo | heading visible | \"demo\"\n")
     _write(repo, "plan/stage-1/wo.md", "WO-01 | REQ-01 | Demo UI | visible\n")
     rc, out = _commit(repo, state, cfg, "lead-architect")
     assert rc == 0, out

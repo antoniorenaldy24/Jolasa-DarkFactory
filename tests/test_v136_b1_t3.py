@@ -81,7 +81,7 @@ def _setup_write_tests_repo(tmp_path, *, allow_skip_preflight: bool = False):
     _write(
         repo,
         "plan/stage-1/ledger.md",
-        'INTERFACE: http\nHEALTH: /health\nREQ-01 | NEW | things endpoint | GET /things | "things"\n',
+        'INTERFACE: http\nHEALTH: /health\nREQUEST_LIMIT: none\nCONCURRENCY_LIMIT: none\nREQ-01 | NEW | things endpoint | GET /things | "things"\n',
     )
     _write(repo, "plan/stage-1/wo.md", "WO-01 | REQ-01 | things | green\n")
     st = {

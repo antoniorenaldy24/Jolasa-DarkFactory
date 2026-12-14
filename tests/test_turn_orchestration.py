@@ -184,6 +184,8 @@ def test_full_two_stage_flow_and_t1_replay_t2_crash_recovery(tmp_path):
     _write(repo, "plan/stage-1/ledger.md", (
         "INTERFACE: http\n"
         "HEALTH: /health\n"
+        "REQUEST_LIMIT: none\n"
+        "CONCURRENCY_LIMIT: none\n"
         'REQ-01 | NEW | GET /health returns 200 ok | GET /health status 200 | "returning 200 on /health"\n'
     ))
     _write(repo, "plan/stage-1/wo.md", (
@@ -266,6 +268,8 @@ def test_full_two_stage_flow_and_t1_replay_t2_crash_recovery(tmp_path):
     _write(repo, "plan/stage-2/ledger.md", (
         "INTERFACE: http\n"
         "HEALTH: /health\n"
+        "REQUEST_LIMIT: none\n"
+        "CONCURRENCY_LIMIT: none\n"
         'REQ-01 | BASELINE | GET /health returns 200 ok | GET /health status 200 | "stage-1"\n'
         'REQ-02 | NEW | GET /version returns 200 | GET /version status 200 | "add /version returning 200"\n'
     ))
@@ -309,6 +313,8 @@ def test_t25_clarify_retest_and_tests_escalation(tmp_path):
     _write(repo, "plan/stage-1/ledger.md", (
         "INTERFACE: http\n"
         "HEALTH: /health\n"
+        "REQUEST_LIMIT: none\n"
+        "CONCURRENCY_LIMIT: none\n"
         'REQ-01 | NEW | POST /add sums two ints | returns sum | "calculator"\n'
     ))
     _write(repo, "plan/stage-1/wo.md", "WO-01 | REQ-01 | Add endpoint | returns sum\n")
@@ -358,6 +364,8 @@ def test_t25_clarify_retest_and_tests_escalation(tmp_path):
     _write(repo, "plan/stage-1/ledger.md", (
         "INTERFACE: http\n"
         "HEALTH: /health\n"
+        "REQUEST_LIMIT: none\n"
+        "CONCURRENCY_LIMIT: none\n"
         'REQ-01 | NEW | POST /add sums two 64-bit integers | returns integer sum | "calculator"\n'
     ))
     rc, out = _run_turn_commit(repo, state, cfg, "lead-architect")
@@ -434,6 +442,8 @@ def test_build_task_includes_ledger_constraints_and_dispatch_grammar_lists_const
     _write(repo, "plan/stage-1/ledger.md", (
         "INTERFACE: http\n"
         "HEALTH: /health\n"
+        "REQUEST_LIMIT: none\n"
+        "CONCURRENCY_LIMIT: none\n"
         "CONSTRAINT: Python 3 standard library only, Dockerfile using FROM python:3.12-alpine\n"
         'REQ-01 | NEW | GET /health returns 200 | status 200 | "Build Python"\n'
     ))
@@ -539,6 +549,8 @@ def test_write_tests_commit_rejects_playwright_void_assert_and_syntax_errors(tmp
     _write(repo, "plan/stage-1/ledger.md", (
         "INTERFACE: http\n"
         "HEALTH: /health\n"
+        "REQUEST_LIMIT: none\n"
+        "CONCURRENCY_LIMIT: none\n"
         'REQ-01 | NEW | GET / shows heading | heading visible | "Build web page"\n'
     ))
     _write(repo, "plan/stage-1/wo.md", "WO-01 | REQ-01 | Render page | heading visible\n")
@@ -602,6 +614,8 @@ def test_dispatch_commit_rejects_ungrounded_organizer_check_and_accepts_verbatim
     _write(repo, "plan/stage-1/ledger.md", (
         "INTERFACE: http\n"
         "HEALTH: /health\n"
+        "REQUEST_LIMIT: none\n"
+        "CONCURRENCY_LIMIT: none\n"
         "ORGANIZER_CHECK: python -m http.server --version\n"
         'REQ-01 | NEW | GET /health returns 200 | curl /health | "GET /health returns 200."\n'
     ))
@@ -614,6 +628,8 @@ def test_dispatch_commit_rejects_ungrounded_organizer_check_and_accepts_verbatim
     _write(repo, "plan/stage-1/ledger.md", (
         "INTERFACE: http\n"
         "HEALTH: /health\n"
+        "REQUEST_LIMIT: none\n"
+        "CONCURRENCY_LIMIT: none\n"
         'REQ-01 | NEW | GET /health returns 200 | curl /health | "GET /health returns 200."\n'
     ))
     rc_ok, out_ok = _run_turn_commit(repo, state, cfg, "lead-architect")
@@ -625,6 +641,8 @@ def test_dispatch_commit_rejects_ungrounded_organizer_check_and_accepts_verbatim
     _write(repo2, "plan/stage-1/ledger.md", (
         "INTERFACE: http\n"
         "HEALTH: /health\n"
+        "REQUEST_LIMIT: none\n"
+        "CONCURRENCY_LIMIT: none\n"
         "ORGANIZER_CHECK: curl -sf $BASE_URL/health\n"
         'REQ-01 | NEW | GET /health returns 200 | curl /health | "Build service."\n'
     ))
@@ -638,6 +656,8 @@ def test_dispatch_commit_rejects_ungrounded_organizer_check_and_accepts_verbatim
     _write(repo3, "plan/stage-1/ledger.md", (
         "INTERFACE: http\n"
         "HEALTH: GET /health\n"
+        "REQUEST_LIMIT: none\n"
+        "CONCURRENCY_LIMIT: none\n"
         'REQ-01 | NEW | GET /health returns 200 | curl /health | "GET /health returns 200."\n'
     ))
     _write(repo3, "plan/stage-1/wo.md", "WO-01 | REQ-01 | Health endpoint | 200 ok\n")
@@ -734,7 +754,7 @@ def test_write_tests_retest_includes_verdict_context(monkeypatch):
         engine,
         "_read_head_file",
         lambda repo, rel: (
-            'INTERFACE: http\nHEALTH: /health\nREQ-07 | NEW | filter | curl | "filter"\n'
+            'INTERFACE: http\nHEALTH: /health\nREQUEST_LIMIT: none\nCONCURRENCY_LIMIT: none\nREQ-07 | NEW | filter | curl | "filter"\n'
             if rel.endswith("ledger.md")
             else "## DEFECTS\n1. REQ-07: AssertionError: assert 3 == 2\n"
             if rel == "review/VERDICT.md"

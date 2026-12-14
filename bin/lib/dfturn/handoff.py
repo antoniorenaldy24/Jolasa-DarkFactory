@@ -139,6 +139,14 @@ def _parse_ledger_soft(raw: str | None) -> dict[str, Any]:
             out["interface"] = s.split(":", 1)[1].strip()
         elif s.startswith("HEALTH:"):
             out["health"] = s.split(":", 1)[1].strip()
+        elif s.startswith("REQUEST_LIMIT:"):
+            out["request_limit"] = s.split(":", 1)[1].strip()
+        elif s.startswith("CONCURRENCY_LIMIT:"):
+            out["concurrency_limit"] = s.split(":", 1)[1].strip()
+        elif s.startswith("SLA_PROBE_PATHS:"):
+            out["sla_probe_paths"] = [p.strip() for p in s.split(":", 1)[1].split(",") if p.strip()]
+        elif s.startswith("UI_PATHS:"):
+            out["ui_paths"] = [p.strip() for p in s.split(":", 1)[1].split(",") if p.strip()]
         elif s.startswith("CONSTRAINT:"):
             out["constraints"].append(s.split(":", 1)[1].strip())
         elif s.startswith("ASSUMPTION-"):
@@ -384,6 +392,25 @@ def build_handoff(
         if verdict_body:
             lines.append("Gate verdict defects:")
             lines.append(verdict_body)
+        rc_rep = _latest_wo_receipt(repo, sha, stage, wo)
+        sla_m = (rc_rep.get("metrics") or {}).get("sla") if isinstance(rc_rep, dict) else None
+        if isinstance(sla_m, dict) and sla_m.get("status") in ("FAIL", "TIMEOUT"):
+            lines.append(
+                f"SLA probe {sla_m.get('status')} (limit={sla_m.get('limit_s')}s, concurrency={sla_m.get('concurrency')}):"
+            )
+            for idx, rdoc in enumerate(sla_m.get("runs") or [], 1):
+                bp = rdoc.get("by_path") or {}
+                if bp:
+                    for pth, pst in sorted(bp.items()):
+                        lines.append(
+                            f"  run{idx} {pth}: p50={pst.get('p50')}s p99={pst.get('p99')}s "
+                            f"max={pst.get('max')}s over={pst.get('over_limit')} err={pst.get('errors')}"
+                        )
+                else:
+                    lines.append(
+                        f"  run{idx}: p50={rdoc.get('p50')}s p99={rdoc.get('p99')}s "
+                        f"max={rdoc.get('max')}s over={rdoc.get('over_limit')} err={rdoc.get('errors')}"
+                    )
 
     elif act == "VERIFY":
         _append_contract_header(lines, ledger)
@@ -431,10 +458,11 @@ def build_handoff(
             lines.append(f"Stage-{stage} files ({len(stage_files)} shown): " + ", ".join(stage_files))
         ui_audit = _load_json(repo, sha, f"review/stage-{stage}/ui-audit.json")
         if ui_audit:
+            ui_src = ui_audit.get("summary") if isinstance(ui_audit.get("summary"), dict) else ui_audit
             lines.append(
                 "UI audit summary: "
                 + json.dumps(
-                    {k: ui_audit[k] for k in ("is_html", "http_status", "has_csp", "has_nosniff", "has_viewport", "interactive_controls", "unlabeled_inputs", "mobile_overflow_px", "console_errors", "page_errors", "external_hosts", "previews") if k in ui_audit},
+                    {k: ui_src[k] for k in ("status", "is_html", "http_status", "has_csp", "has_nosniff", "has_viewport", "interactive_controls", "unlabeled_inputs", "mobile_overflow_px", "console_errors", "page_errors", "external_requests", "external_hosts", "previews") if k in ui_src},
                     sort_keys=True,
                 )
             )

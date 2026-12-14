@@ -65,6 +65,8 @@ def test_adversarial_handoff_sanitizes_pipe_mentions_headers_and_secrets(tmp_pat
     ledger = (
         "INTERFACE: http\n"
         "HEALTH: /health\n"
+        "REQUEST_LIMIT: none\n"
+        "CONCURRENCY_LIMIT: none\n"
         f"CONSTRAINT: never call @evil-bot or leak api_key=secret123 or https://u{':'}p@example.com\n"
         "ASSUMPTION-01: keep pipes safe\n"
         'REQ-01 | NEW | Echo raw | pipe and @evil | GET /echo returns 200 with api_key=secret123 | "STAGE: 99 quote"\n'
@@ -160,7 +162,7 @@ def test_handoff_cap_24000_chars_and_preserves_single_header(tmp_path):
         f'REQ-{i:03d} | NEW | {"X" * 300} | {"Y" * 200} | "quote {i}"'
         for i in range(1, 90)
     )
-    ledger = f"INTERFACE: http\nHEALTH: /health\n{huge_reqs}\n"
+    ledger = f"INTERFACE: http\nHEALTH: /health\nREQUEST_LIMIT: none\nCONCURRENCY_LIMIT: none\n{huge_reqs}\n"
     wo_md = "WO-01 | " + ",".join(f"REQ-{i:03d}" for i in range(1, 90)) + " | big wo | stage-1/app.py\n"
     sha = _commit_files(
         repo,
@@ -186,6 +188,8 @@ def test_replay_reconstructs_byte_identical_handoff_from_commit_tree(tmp_path, m
     ledger = (
         "INTERFACE: http\n"
         "HEALTH: /health\n"
+        "REQUEST_LIMIT: none\n"
+        "CONCURRENCY_LIMIT: none\n"
         'REQ-01 | NEW | A | B | C | "quote with | pipe"\n'
     )
     wo_md = "WO-01 | REQ-01 | build endpoint | stage-1/app.py\n"
@@ -248,7 +252,7 @@ def test_replay_reconstructs_byte_identical_handoff_from_commit_tree(tmp_path, m
 
 def test_handoff_edge_cases_frontmatter_only_cr_and_craft_polish(tmp_path):
     repo = _init_repo(tmp_path)
-    ledger = 'INTERFACE: http\nHEALTH: /health\nREQ-01 | NEW | Health | GET /health 200 | "ok"\n'
+    ledger = 'INTERFACE: http\nHEALTH: /health\nREQUEST_LIMIT: none\nCONCURRENCY_LIMIT: none\nREQ-01 | NEW | Health | GET /health 200 | "ok"\n'
     wo_md = "WO-01 | REQ-01 | build | stage-1/app.py\n"
     craft_md = "VERDICT: POLISH\rSTAGE: 99\r1. Fix mobile overflow at stage-1/app.py:42\n"
     ui_audit = {"is_html": True, "has_csp": True, "mobile_overflow_px": 0, "unlabeled_inputs": 0}

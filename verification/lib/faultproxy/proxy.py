@@ -4,8 +4,10 @@ import json
 import os
 import re
 import select
+import signal
 import socket
 import threading
+import time
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -24,25 +26,48 @@ HOP_BY_HOP = {
 STATIC_CT_FRAGMENTS = ("text/css", "javascript", "image/", "font/", "audio/", "video/")
 
 LOCK = threading.Lock()
+FLUSH_LOCK = threading.Lock()
 STATS = {"requests_seen": 0, "mutant_applied": 0, "by_test": {}}
+_DIRTY = False
+STATS_FLUSH_INTERVAL_S = float(os.environ.get("STATS_FLUSH_INTERVAL_S", "0.25"))
 
 
 def flush_stats() -> None:
-    os.makedirs(os.path.dirname(STATS_PATH), exist_ok=True)
-    tmp = f"{STATS_PATH}.tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(STATS, f)
-    os.replace(tmp, STATS_PATH)
+    global _DIRTY
+    with FLUSH_LOCK:
+        with LOCK:
+            snap = {
+                "requests_seen": STATS["requests_seen"],
+                "mutant_applied": STATS["mutant_applied"],
+                "by_test": dict(STATS["by_test"]),
+            }
+            _DIRTY = False
+        os.makedirs(os.path.dirname(STATS_PATH), exist_ok=True)
+        tmp = f"{STATS_PATH}.tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(snap, f)
+        os.replace(tmp, STATS_PATH)
+
+
+def _bg_flusher() -> None:
+    while True:
+        time.sleep(STATS_FLUSH_INTERVAL_S)
+        if _DIRTY:
+            try:
+                flush_stats()
+            except OSError:
+                pass
 
 
 def record_req(test_id: str, applied: bool) -> None:
+    global _DIRTY
     with LOCK:
         STATS["requests_seen"] += 1
         if applied:
             STATS["mutant_applied"] += 1
         key = test_id or "_unknown"
         STATS["by_test"][key] = STATS["by_test"].get(key, 0) + 1
-        flush_stats()
+        _DIRTY = True
 
 
 def seed_index(tag: str, n: int) -> int:
@@ -250,6 +275,13 @@ class FaultProxyHandler(BaseHTTPRequestHandler):
                 pass
 
     def _handle(self) -> None:
+        if urllib.parse.urlsplit(self.path).path == "/__df_flush":
+            flush_stats()
+            self.send_response(204)
+            self.send_header("Content-Length", "0")
+            self.send_header("Connection", "close")
+            self.end_headers()
+            return
         parsed_up = urllib.parse.urlparse(UPSTREAM)
         test_id = self.headers.get("X-DF-Test-Id", "")
         if (self.headers.get("Upgrade") or "").strip().lower() == "websocket":
@@ -354,6 +386,15 @@ class FaultProxyHandler(BaseHTTPRequestHandler):
 
 if __name__ == "__main__":
     flush_stats()
+
+    def _on_term(_signum, _frame):
+        try:
+            flush_stats()
+        finally:
+            os._exit(0)
+
+    signal.signal(signal.SIGTERM, _on_term)
+    threading.Thread(target=_bg_flusher, daemon=True).start()
     ThreadingHTTPServer.allow_reuse_address = True
     ThreadingHTTPServer.daemon_threads = True
     ThreadingHTTPServer.request_queue_size = 128

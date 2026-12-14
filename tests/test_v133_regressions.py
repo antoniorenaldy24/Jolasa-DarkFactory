@@ -104,7 +104,7 @@ def test_retest_and_weak_tests_preserve_changed_reqs_and_gate_cumulative(tmp_pat
 
     repo, state, cfg = _setup_repo(tmp_path, craft_enabled=False)
     _preturn(repo, state, cfg, "lead-architect", "@human", "m-d1", "Build v1")
-    _write(repo, "plan/stage-1/ledger.md", 'INTERFACE: http\nHEALTH: /health\nREQ-01 | NEW | a | a | "a"\nREQ-02 | NEW | old | old | "old"\n')
+    _write(repo, "plan/stage-1/ledger.md", 'INTERFACE: http\nHEALTH: /health\nREQUEST_LIMIT: none\nCONCURRENCY_LIMIT: none\nREQ-01 | NEW | a | a | "a"\nREQ-02 | NEW | old | old | "old"\n')
     _write(repo, "plan/stage-1/wo.md", "WO-01 | REQ-01, REQ-02 | v1 | v1\n")
     rc, out = _commit(repo, state, cfg, "lead-architect")
     assert rc == 0, out
@@ -144,7 +144,7 @@ def test_retest_and_weak_tests_preserve_changed_reqs_and_gate_cumulative(tmp_pat
 
     # Open Stage 2 with REQ-01 BASELINE, REQ-02 CHANGED, REQ-03 NEW
     _preturn(repo, state, cfg, "lead-architect", "@human", "m-d2", "Stage 2 update")
-    _write(repo, "plan/stage-2/ledger.md", 'INTERFACE: http\nHEALTH: /health\nREQ-01 | BASELINE | a | a | "a"\nREQ-02 | CHANGED | new | new | "new"\nREQ-03 | NEW | r3 | r3 | "r3"\n')
+    _write(repo, "plan/stage-2/ledger.md", 'INTERFACE: http\nHEALTH: /health\nREQUEST_LIMIT: none\nCONCURRENCY_LIMIT: none\nREQ-01 | BASELINE | a | a | "a"\nREQ-02 | CHANGED | new | new | "new"\nREQ-03 | NEW | r3 | r3 | "r3"\n')
     _write(repo, "plan/stage-2/wo.md", "WO-01 | REQ-02, REQ-03 | s2 | s2\n")
     rc, out = _commit(repo, state, cfg, "lead-architect")
     assert rc == 0, out
@@ -181,9 +181,9 @@ def test_retest_and_weak_tests_preserve_changed_reqs_and_gate_cumulative(tmp_pat
         gate_core,
         "_read_head_file",
         lambda _r, rel: (
-            'INTERFACE: http\nHEALTH: /health\nREQ-02 | CHANGED | c2 | c2 | "c2"\n'
+            'INTERFACE: http\nHEALTH: /health\nREQUEST_LIMIT: none\nCONCURRENCY_LIMIT: none\nREQ-02 | CHANGED | c2 | c2 | "c2"\n'
             if rel == "plan/stage-2/ledger.md"
-            else 'INTERFACE: http\nHEALTH: /health\nREQ-02 | BASELINE | c2 | c2 | "c2"\n'
+            else 'INTERFACE: http\nHEALTH: /health\nREQUEST_LIMIT: none\nCONCURRENCY_LIMIT: none\nREQ-02 | BASELINE | c2 | c2 | "c2"\n'
             if rel == "plan/stage-3/ledger.md"
             else None
         ),

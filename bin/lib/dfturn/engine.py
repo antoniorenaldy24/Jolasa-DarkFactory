@@ -485,18 +485,33 @@ def _find_last_verify_builder_commit(events: list[dict], st: dict, stage: int, w
     return None
 
 
-# V1.3.4 T12: the gate writes viewport JPEGs; ui-preview.png is the V1.3.3 full-page capture.
+# V1.3.4 T12 + V1.3.6 B2 T7 (A2-7.7): viewport JPEGs for up to 4 UI_PATHS (indices 0, 1..3).
 UI_PREVIEW_FILES = ("ui-preview.jpg", "ui-preview-mobile.jpg", "ui-preview.png")
+UI_PREVIEW_NAME_RX = re.compile(r"^ui-preview(?:-[1-3])?(?:-mobile)?\.(?:jpg|jpeg|png)$")
+
+
+def _preview_sort_key(rel: str) -> tuple[int, int, str]:
+    name = rel.rsplit("/", 1)[-1]
+    m = re.match(r"^ui-preview(?:-([1-3]))?(-mobile)?\.", name)
+    idx = int(m.group(1)) if (m and m.group(1)) else 0
+    mob = 1 if (m and m.group(2)) else 0
+    return (idx, mob, name)
 
 
 def _stage_previews(repo: str, n: int) -> list[str]:
-    """Screenshot files of stage n that are committed or waiting in the working tree."""
-    out = []
-    for name in UI_PREVIEW_FILES:
-        rel = f"review/stage-{n}/{name}"
-        if _head_file_exists(repo, rel) or os.path.isfile(os.path.join(repo, rel)):
-            out.append(rel)
-    return out
+    """Screenshot files of stage n (matching UI_PREVIEW_NAME_RX) committed or in working tree."""
+    prefix = f"review/stage-{n}/"
+    found: set[str] = set()
+    for rel in _read_head_tree_files(repo, prefix):
+        name = rel[len(prefix):]
+        if "/" not in name and UI_PREVIEW_NAME_RX.fullmatch(name):
+            found.add(rel)
+    wt_dir = os.path.join(repo, "review", f"stage-{n}")
+    if os.path.isdir(wt_dir):
+        for name in os.listdir(wt_dir):
+            if UI_PREVIEW_NAME_RX.fullmatch(name) and os.path.isfile(os.path.join(wt_dir, name)):
+                found.add(f"{prefix}{name}")
+    return sorted(found, key=_preview_sort_key)
 
 
 def _latest_lineage_receipts(repo: str, n: int, wo: str) -> list[dict]:
@@ -1361,6 +1376,9 @@ FIXTURE_CONTRACT = (
     "or request to another host\n"
     "  run_cli(args: list[str], stdin: str | None = None, timeout: int = 20) -> (exit_code: int, stdout: str, stderr: str)\n"
     "  df_restart(timeout: float = 75.0) -> None: abruptly SIGKILLs and restarts the service container on the same disk, then waits for health (use whenever a REQ requires crash/restart durability)\n"
+    "  request_limit -> float | None (declared REQUEST_LIMIT seconds from DF_SLA_LIMIT, or None)\n"
+    "  previous_base_url -> str (stage N-1 service URL from DF_PREVIOUS_BASE_URL; stage >= 2, auto-marked @pytest.mark.upgrade)\n"
+    "  concurrent(n, fn, total=None) -> dict with nearest-rank stats (n, p50, p99, max, over_limit, errors) and .assert_sla()\n"
     "Runner image: pytest 9.0.2, requests 2.32.3, playwright 1.50.0 (no httpx); import every module you use."
 )
 # V1.3.4 T3: the organizers scan the repo and the room log for credential shapes.
@@ -2521,6 +2539,10 @@ def cmd_commit(argv: list[str]) -> tuple[str, int]:
                 "dispatch_tag": turn["dispatch_tag"],
                 "interface": ledger["interface"],
                 "health": ledger["health"],
+                "request_limit": ledger["request_limit"],
+                "concurrency_limit": ledger["concurrency_limit"],
+                "sla_probe_paths": ledger["sla_probe_paths"],
+                "ui_paths": ledger["ui_paths"],
                 "current": "TESTS",
                 "n_wo_initial": w_count,
                 "icap": max(5, w_count),
@@ -2848,8 +2870,9 @@ def cmd_commit(argv: list[str]) -> tuple[str, int]:
 
             paths = ["review/VERDICT.md", archive_rel, receipt_copy_rel, *td_extra_paths, rev_rel]
             if rc["verdict"] == "ACCEPT":
-                for aux_rel in (f"review/stage-{n}/ui-audit.json", *(f"review/stage-{n}/{p}" for p in UI_PREVIEW_FILES)):
-                    if os.path.isfile(os.path.join(repo, aux_rel)):
+                aux_candidates = [f"review/stage-{n}/ui-audit.json", *_stage_previews(repo, n)]
+                for aux_rel in aux_candidates:
+                    if os.path.isfile(os.path.join(repo, aux_rel)) and aux_rel not in paths:
                         paths.append(aux_rel)
             if tests_changed:
                 paths.append(v_prefix)
@@ -3025,6 +3048,12 @@ def cmd_commit(argv: list[str]) -> tuple[str, int]:
                         removed_now.append(rid)
                     elif old_status == "REMOVED":
                         raise RefusedError(f"{rid} was REMOVED at dispatch; a returning behavior is NEW under a fresh id")
+                st_new["interface"] = new_ledger["interface"]
+                st_new["health"] = new_ledger["health"]
+                st_new["request_limit"] = new_ledger["request_limit"]
+                st_new["concurrency_limit"] = new_ledger["concurrency_limit"]
+                st_new["sla_probe_paths"] = new_ledger["sla_probe_paths"]
+                st_new["ui_paths"] = new_ledger["ui_paths"]
                 if removed_now:
                     # V1.3.4 T10: the dispatch dropped behavior a carried-forward BASELINE row still pinned.
                     # It leaves the regression scope; its earlier-stage tests are deselected by the gate.

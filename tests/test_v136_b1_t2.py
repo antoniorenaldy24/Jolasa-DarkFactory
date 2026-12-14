@@ -180,7 +180,7 @@ def _setup_gate_repo(tmp_path, *, test_src: str | None = None, rev_st: dict | No
         (state / sub).mkdir(parents=True, exist_ok=True)
 
     (repo / "plan" / "stage-1" / "ledger.md").write_text(
-        'INTERFACE: http\nHEALTH: /health\n'
+        'INTERFACE: http\nHEALTH: /health\nREQUEST_LIMIT: none\nCONCURRENCY_LIMIT: none\n'
         'REQ-01 | NEW | base endpoint | GET /things | "base"\n'
         'REQ-02 | NEW | second endpoint | POST /things | "second"\n',
         encoding="utf-8",
@@ -283,7 +283,7 @@ def _seed_stage_in_progress_wo02(repo: str, state: str, cfg: str):
     _write(
         repo,
         "plan/stage-1/ledger.md",
-        'INTERFACE: http\nHEALTH: /health\n'
+        'INTERFACE: http\nHEALTH: /health\nREQUEST_LIMIT: none\nCONCURRENCY_LIMIT: none\n'
         'REQ-01 | NEW | endpoint one | GET /one | "one"\n'
         'REQ-02 | NEW | endpoint two | POST /two | "two"\n'
         'REQ-03 | NEW | endpoint three | GET /three | "three"\n',

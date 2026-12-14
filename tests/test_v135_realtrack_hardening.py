@@ -118,7 +118,7 @@ def test_dispatch_inherits_prior_stage_health_and_interface(tmp_path, monkeypatc
     _git("config", "user.email", "lead@factory.local")
     (repo / "plan" / "stage-1").mkdir(parents=True)
     (repo / "plan" / "stage-1" / "ledger.md").write_text(
-        'INTERFACE: http\nHEALTH: /health\n'
+        'INTERFACE: http\nHEALTH: /health\nREQUEST_LIMIT: none\nCONCURRENCY_LIMIT: none\n'
         'REQ-01 | NEW | Health endpoint ok | GET /health 200 | "Serve /health"\n',
         encoding="utf-8",
     )
@@ -133,7 +133,7 @@ def test_dispatch_inherits_prior_stage_health_and_interface(tmp_path, monkeypatc
     (state_d / "inbox" / "dispatch-stage-2.md").write_text("Add /items endpoint.\n", encoding="utf-8")
     (repo / "plan" / "stage-2").mkdir(parents=True)
     (repo / "plan" / "stage-2" / "ledger.md").write_text(
-        'INTERFACE: http\nHEALTH: unspecified\n'
+        'INTERFACE: http\nHEALTH: unspecified\nREQUEST_LIMIT: none\nCONCURRENCY_LIMIT: none\n'
         'REQ-02 | NEW | Items endpoint ok | GET /items 200 | "Add /items"\n',
         encoding="utf-8",
     )
@@ -172,7 +172,7 @@ def test_build_and_write_tests_tasks_reflect_v135_rules(tmp_path, monkeypatch):
     subprocess.run(["git", "-C", str(repo), "config", "user.email", "lead@factory.local"], check=True)
     (repo / "plan" / "stage-1").mkdir(parents=True)
     (repo / "plan" / "stage-1" / "ledger.md").write_text(
-        'INTERFACE: http\nHEALTH: /health\n'
+        'INTERFACE: http\nHEALTH: /health\nREQUEST_LIMIT: none\nCONCURRENCY_LIMIT: none\n'
         'REQ-01 | NEW | Health endpoint ok | GET /health 200 | "Serve /health"\n',
         encoding="utf-8",
     )
@@ -448,7 +448,7 @@ def test_adapter_finish_length_circuit_breaker_and_incremental_write_rule(tmp_pa
     subprocess.run(["git", "-C", str(repo), "config", "user.email", "lead@factory.local"], check=True)
     (repo / "plan" / "stage-1").mkdir(parents=True)
     (repo / "plan" / "stage-1" / "ledger.md").write_text(
-        'INTERFACE: http\nHEALTH: /health\nREQ-01 | NEW | ok | get /health | "ok"\n', encoding="utf-8"
+        'INTERFACE: http\nHEALTH: /health\nREQUEST_LIMIT: none\nCONCURRENCY_LIMIT: none\nREQ-01 | NEW | ok | get /health | "ok"\n', encoding="utf-8"
     )
     subprocess.run(["git", "-C", str(repo), "add", "."], check=True)
     subprocess.run(["git", "-C", str(repo), "commit", "-q", "-m", "init"], check=True)

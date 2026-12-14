@@ -58,7 +58,7 @@ def test_dispatch_and_clarify_write_no_gate_env(tmp_path):
     repo, state, cfg = _setup_repo(tmp_path, craft_enabled=False)
     dispatch = f"# Stage 1\nServe /health.\nOrganizer check:\n    {ORG_CHECK}\n"
     assert _preturn(repo, state, cfg, "lead-architect", "@human", "m-d1", dispatch)["outcome"] == "WORK"
-    ledger = (f"INTERFACE: http\nHEALTH: /health\nORGANIZER_CHECK: {ORG_CHECK}\n"
+    ledger = (f"INTERFACE: http\nHEALTH: /health\nREQUEST_LIMIT: none\nCONCURRENCY_LIMIT: none\nORGANIZER_CHECK: {ORG_CHECK}\n"
               "REQ-01 | NEW | GET /health 200 | status 200 | \"Serve /health.\"\n")
     _write(repo, "plan/stage-1/ledger.md", ledger)
     _write(repo, "plan/stage-1/wo.md", "WO-01 | REQ-01 | Health | 200\n")

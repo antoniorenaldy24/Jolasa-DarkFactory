@@ -17,7 +17,8 @@ import time
 import uuid
 import xml.etree.ElementTree as ET
 
-_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+_HERE = os.path.dirname(os.path.abspath(__file__))
+_ROOT = os.path.dirname(os.path.dirname(_HERE))
 sys.path.insert(0, os.path.join(_ROOT, "bin", "lib"))
 
 import importlib.util as _ilu
@@ -41,6 +42,8 @@ from dfturn.plan import (
     extract_defects_section,
     parse_ledger,
     render_verdict_frontmatter,
+    request_timeout_for,
+    resolve_sla,
     resolve_interface,
     scope_hash,
     spec_allow_hosts,
@@ -71,6 +74,53 @@ def _airgap_bin(repo: str) -> str:
 def _df_req_plugin_path(repo: str) -> str:
     p = os.path.join(repo, "verification", "lib", "df_req.py")
     return p if os.path.isfile(p) else os.path.join(_ROOT, "verification", "lib", "df_req.py")
+
+
+def _sla_probe_script_path(repo: str) -> str:
+    p = os.path.join(repo, "verification", "lib", "sla_probe.py")
+    return p if os.path.isfile(p) else os.path.join(_HERE, "sla_probe.py")
+
+
+def _faultproxy_py_path(repo: str) -> str:
+    p = os.path.join(repo, "verification", "lib", "faultproxy", "proxy.py")
+    return p if os.path.isfile(p) else os.path.join(_HERE, "faultproxy", "proxy.py")
+
+
+def _load_sla_probe():
+    import importlib.util as _ilu
+    p = os.path.join(_HERE, "sla_probe.py")
+    spec = _ilu.spec_from_file_location("df_sla_probe_mod", p)
+    mod = _ilu.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def sla_decide(runs: list[dict], limit: float) -> dict:
+    return _load_sla_probe().decide(runs, limit)
+
+
+def sla_run_stats(run: dict, limit: float) -> dict:
+    return _load_sla_probe().run_stats(run, limit)
+
+
+def _format_sla_failure_lines(sla_doc: dict) -> list[str]:
+    lines = [
+        f"SLA probe {sla_doc.get('status')} (limit={sla_doc.get('limit_s')}s, concurrency={sla_doc.get('concurrency')}):"
+    ]
+    for idx, rdoc in enumerate(sla_doc.get("runs") or [], 1):
+        bp = rdoc.get("by_path") or {}
+        if bp:
+            for pth, pst in sorted(bp.items()):
+                lines.append(
+                    f"- run{idx} {pth}: p50={pst.get('p50')}s p99={pst.get('p99')}s "
+                    f"max={pst.get('max')}s over_limit={pst.get('over_limit')} errors={pst.get('errors')}"
+                )
+        else:
+            lines.append(
+                f"- run{idx}: p50={rdoc.get('p50')}s p99={rdoc.get('p99')}s "
+                f"max={rdoc.get('max')}s over_limit={rdoc.get('over_limit')} errors={rdoc.get('errors')}"
+            )
+    return lines
 
 
 def _manifest_path() -> str:
@@ -761,144 +811,234 @@ sys.exit(1)
 
 
 _UI_AUDIT_SCRIPT = r'''
-import json, re, sys
+import json, os, re, sys
 from playwright.sync_api import sync_playwright
 
-url = "http://sut:8080/"
-audit = {
-    "url": url,
-    "status": None,
-    "content_type": "",
-    "is_html": False,
-    "has_csp": False,
-    "has_nosniff": False,
-    "has_viewport": False,
-    "has_title": False,
-    "has_h1": False,
-    "interactive_controls": 0,
-    "control_breakdown": {},
-    "unlabeled_inputs": 0,
-    "mobile_overflow_px": 0,
-    "console_errors": [],
-    "page_errors": [],
-    "external_requests": [],
-    "text_length": 0,
-}
+base_url = os.environ.get("DF_UI_BASE_URL", "http://sut:8080").rstrip("/")
+try:
+    ui_paths = json.loads(os.environ.get("DF_UI_PATHS", '["/"]'))
+    if not isinstance(ui_paths, list) or not ui_paths:
+        ui_paths = ["/"]
+except Exception:
+    ui_paths = ["/"]
+ui_paths = [str(p) for p in ui_paths[:4] if isinstance(p, str) and p.startswith("/")] or ["/"]
+
+_EXT_URL_RX = re.compile(r"^https?://(?!(?:sut|localhost|127\.0\.0\.1)(?::|/|$))", re.IGNORECASE)
+pages = []
+
+def _preview_names(idx):
+    if idx == 0:
+        return "/df-out/ui-preview.jpg", "/df-out/ui-preview-mobile.jpg"
+    return f"/df-out/ui-preview-{idx}.jpg", f"/df-out/ui-preview-{idx}-mobile.jpg"
+
+def _shot(page, dst):
+    try:
+        page.screenshot(path=dst, full_page=False, type="jpeg", quality=75)
+        sz = os.path.getsize(dst)
+        if sz > 1024 * 1024:
+            page.screenshot(path=dst, full_page=False, type="jpeg", quality=50)
+            sz = os.path.getsize(dst)
+        return sz
+    except Exception as exc:
+        return {"error": str(exc)[:120]}
 
 try:
     with sync_playwright() as p:
         browser = p.chromium.launch()
-        ctx = browser.new_context(viewport={"width": 1280, "height": 800})
-        page = ctx.new_page()
+        for idx, path in enumerate(ui_paths):
+            url = base_url + path
+            audit = {
+                "path": path,
+                "url": url,
+                "status": None,
+                "content_type": "",
+                "is_html": False,
+                "has_csp": False,
+                "has_nosniff": False,
+                "has_viewport": False,
+                "has_title": False,
+                "has_h1": False,
+                "interactive_controls": 0,
+                "control_breakdown": {},
+                "unlabeled_inputs": 0,
+                "mobile_overflow_px": 0,
+                "console_errors": [],
+                "page_errors": [],
+                "external_requests": [],
+                "text_length": 0,
+                "previews": {},
+            }
+            ctx = browser.new_context(viewport={"width": 1280, "height": 800})
+            page = ctx.new_page()
 
-        _EXT_URL_RX = re.compile(r"^https?://(?!(?:sut|localhost|127\.0\.0\.1)(?::|/|$))", re.IGNORECASE)
+            def _make_route(cur_audit):
+                def _route_ext(route):
+                    cur_audit["external_requests"].append(route.request.url[:160])
+                    route.abort()
+                return _route_ext
 
-        def _route_ext(route):
-            audit["external_requests"].append(route.request.url[:160])
-            route.abort()
-
-        page.route(_EXT_URL_RX, _route_ext)
-        page.on("console", lambda m: audit["console_errors"].append(m.text[:160]) if m.type == "error" and "favicon" not in m.text.lower() else None)
-        page.on("pageerror", lambda e: audit["page_errors"].append(str(e)[:160]))
-        resp = page.goto(url, wait_until="networkidle", timeout=12000)
-        if resp is not None:
-            audit["status"] = resp.status
-            hdrs = {k.lower(): v for k, v in resp.headers.items()}
-            ct = hdrs.get("content-type", "")
-            audit["content_type"] = ct
-            audit["is_html"] = "text/html" in ct.lower()
-            audit["has_csp"] = bool(hdrs.get("content-security-policy"))
-            audit["has_nosniff"] = "nosniff" in hdrs.get("x-content-type-options", "").lower()
-        if audit["is_html"]:
-            info = page.evaluate("""() => {
-                const counts = {
-                    form: document.querySelectorAll('form').length,
-                    button: document.querySelectorAll('button, input[type="submit"], input[type="button"]').length,
-                    input: document.querySelectorAll('input:not([type="hidden"]):not([type="submit"]):not([type="button"]), textarea, select').length,
-                    link: document.querySelectorAll('a[href]').length,
-                };
-                const fields = Array.from(document.querySelectorAll('input:not([type="hidden"]):not([type="submit"]):not([type="button"]), textarea, select'));
-                let unlabeled = 0;
-                for (const el of fields) {
-                    const hasAria = !!(el.getAttribute('aria-label') || el.getAttribute('aria-labelledby'));
-                    const hasFor = el.id ? !!document.querySelector(`label[for="${CSS.escape(el.id)}"]`) : false;
-                    const inLabel = !!el.closest('label');
-                    if (!hasAria && !hasFor && !inLabel) unlabeled += 1;
-                }
-                return {
-                    has_viewport: !!document.querySelector('meta[name="viewport"]'),
-                    has_title: (document.title || '').trim().length > 0,
-                    has_h1: !!document.querySelector('h1'),
-                    counts,
-                    total_controls: counts.form + counts.button + counts.input + counts.link,
-                    unlabeled_inputs: unlabeled,
-                    text_length: (document.body ? (document.body.innerText || '').trim().length : 0),
-                };
-            }""")
-            audit["has_viewport"] = bool(info["has_viewport"])
-            audit["has_title"] = bool(info["has_title"])
-            audit["has_h1"] = bool(info["has_h1"])
-            audit["control_breakdown"] = info["counts"]
-            audit["interactive_controls"] = int(info["total_controls"])
-            audit["unlabeled_inputs"] = int(info["unlabeled_inputs"])
-            audit["text_length"] = int(info["text_length"])
-            # V1.3.4 T12: viewport-bounded JPEG previews (V1.3.3's full-page PNG reached 1,996,764 B on a
-            # test-polluted page, 100 KB under the 2 MiB pre-commit cap); each must stay <= 1 MiB.
-            import os
-            def _shot(path):
-                for q in (70, 45, 25):
-                    page.screenshot(path=path, type="jpeg", quality=q, full_page=False)
-                    if os.path.getsize(path) <= 1048576:
-                        return os.path.getsize(path)
-                os.unlink(path)
-                return None
-            audit["previews"] = {"ui-preview.jpg": _shot("/df-out/ui-preview.jpg")}
-            page.set_viewport_size({"width": 375, "height": 812})
-            page.wait_for_timeout(150)
-            ov = page.evaluate("() => Math.max(0, document.documentElement.scrollWidth - document.documentElement.clientWidth)")
-            audit["mobile_overflow_px"] = int(ov or 0)
-            audit["previews"]["ui-preview-mobile.jpg"] = _shot("/df-out/ui-preview-mobile.jpg")
+            page.route(_EXT_URL_RX, _make_route(audit))
+            page.on("console", lambda m, a=audit: a["console_errors"].append(m.text[:160]) if m.type == "error" and "favicon" not in m.text.lower() else None)
+            page.on("pageerror", lambda e, a=audit: a["page_errors"].append(str(e)[:160]))
+            try:
+                resp = page.goto(url, wait_until="networkidle", timeout=12000)
+                if resp is not None:
+                    audit["status"] = resp.status
+                    hdrs = {k.lower(): v for k, v in resp.headers.items()}
+                    ct = hdrs.get("content-type", "")
+                    audit["content_type"] = ct
+                    audit["is_html"] = "text/html" in ct.lower()
+                    audit["has_csp"] = bool(hdrs.get("content-security-policy"))
+                    audit["has_nosniff"] = "nosniff" in hdrs.get("x-content-type-options", "").lower()
+                if audit["is_html"]:
+                    info = page.evaluate("""() => {
+                        const counts = {
+                            form: document.querySelectorAll('form').length,
+                            button: document.querySelectorAll('button, input[type="submit"], input[type="button"]').length,
+                            input: document.querySelectorAll('input:not([type="hidden"]):not([type="submit"]):not([type="button"]), textarea, select').length,
+                            link: document.querySelectorAll('a[href]').length,
+                        };
+                        const fields = Array.from(document.querySelectorAll('input:not([type="hidden"]):not([type="submit"]):not([type="button"]), textarea, select'));
+                        let unlabeled = 0;
+                        for (const el of fields) {
+                            const hasAria = !!(el.getAttribute('aria-label') || el.getAttribute('aria-labelledby'));
+                            const hasFor = el.id ? !!document.querySelector(`label[for="${CSS.escape(el.id)}"]`) : false;
+                            const inLabel = !!el.closest('label');
+                            if (!hasAria && !hasFor && !inLabel) unlabeled += 1;
+                        }
+                        return {
+                            has_viewport: !!document.querySelector('meta[name="viewport"]'),
+                            has_title: (document.title || '').trim().length > 0,
+                            has_h1: !!document.querySelector('h1'),
+                            counts,
+                            total_controls: counts.form + counts.button + counts.input + counts.link,
+                            unlabeled_inputs: unlabeled,
+                            text_length: (document.body ? (document.body.innerText || '').trim().length : 0),
+                        };
+                    }""")
+                    audit["has_viewport"] = bool(info["has_viewport"])
+                    audit["has_title"] = bool(info["has_title"])
+                    audit["has_h1"] = bool(info["has_h1"])
+                    audit["control_breakdown"] = info["counts"]
+                    audit["interactive_controls"] = int(info["total_controls"])
+                    audit["unlabeled_inputs"] = int(info["unlabeled_inputs"])
+                    audit["text_length"] = int(info["text_length"])
+                    desk_path, mob_path = _preview_names(idx)
+                    audit["previews"][os.path.basename(desk_path)] = _shot(page, desk_path)
+                    page.set_viewport_size({"width": 375, "height": 812})
+                    page.wait_for_timeout(150)
+                    ov = page.evaluate("() => Math.max(0, document.documentElement.scrollWidth - window.innerWidth)")
+                    audit["mobile_overflow_px"] = int(ov or 0)
+                    audit["previews"][os.path.basename(mob_path)] = _shot(page, mob_path)
+            except Exception as exc:
+                audit["error"] = str(exc)[:200]
+            finally:
+                ctx.close()
+            pages.append(audit)
         browser.close()
 except Exception as exc:
-    audit["probe_error"] = str(exc)[:200]
+    pages.append({"path": ui_paths[0], "error": str(exc)[:200]})
 
+def _worst_status(ps):
+    codes = [p.get("status") for p in ps if p.get("status") is not None]
+    if not codes:
+        return None
+    bad = [c for c in codes if c >= 400]
+    return max(bad) if bad else codes[0]
+
+summary = {
+    "status": _worst_status(pages),
+    "is_html": all(bool(p.get("is_html")) for p in pages) if pages else False,
+    "interactive_controls": min((int(p.get("interactive_controls") or 0) for p in pages), default=0),
+    "mobile_overflow_px": max((int(p.get("mobile_overflow_px") or 0) for p in pages), default=0),
+    "console_errors": max((len(p.get("console_errors") or []) for p in pages), default=0),
+    "page_errors": max((len(p.get("page_errors") or []) for p in pages), default=0),
+    "external_requests": max((len(p.get("external_requests") or []) for p in pages), default=0),
+    "has_csp": all(bool(p.get("has_csp")) for p in pages) if pages else False,
+    "has_nosniff": all(bool(p.get("has_nosniff")) for p in pages) if pages else False,
+    "unlabeled_inputs": max((int(p.get("unlabeled_inputs") or 0) for p in pages), default=0),
+}
+payload = {"pages": pages, "summary": summary}
+if len(pages) == 1:
+    for _k, _v in pages[0].items():
+        if _k not in ("pages", "summary"):
+            payload[_k] = _v
 with open("/df-out/ui-audit.json", "w", encoding="utf-8") as f:
-    json.dump(audit, f, indent=2, sort_keys=True)
+    json.dump(payload, f, indent=2)
 '''
 
-
-UI_PREVIEWS = ("ui-preview.jpg", "ui-preview-mobile.jpg")       # 1280x800 and 375x812 viewports
+UI_PREVIEWS = ("ui-preview.jpg", "ui-preview-mobile.jpg")
+UI_PREVIEW_NAME_RX = re.compile(r"^ui-preview(?:-[1-3])?(?:-mobile)?\.jpg$")
 UI_PREVIEW_MAX_BYTES = 1024 * 1024
 
 
-def _capture_ui_audit(run_id: str, net_name: str, out_dir: str) -> tuple[dict | None, dict[str, bytes]]:
+def _ui_preview_names_for_index(idx: int) -> tuple[str, str]:
+    if idx == 0:
+        return "ui-preview.jpg", "ui-preview-mobile.jpg"
+    return f"ui-preview-{idx}.jpg", f"ui-preview-{idx}-mobile.jpg"
+
+
+def _summarize_ui_audit_pages(ui_audit: dict | None) -> dict | None:
+    if not isinstance(ui_audit, dict):
+        return None
+    if isinstance(ui_audit.get("summary"), dict):
+        return dict(ui_audit["summary"])
+    return {
+        "status": ui_audit.get("status"),
+        "is_html": ui_audit.get("is_html"),
+        "interactive_controls": ui_audit.get("interactive_controls", 0),
+        "mobile_overflow_px": ui_audit.get("mobile_overflow_px", 0),
+        "console_errors": len(ui_audit.get("console_errors") or []),
+        "page_errors": len(ui_audit.get("page_errors") or []),
+        "external_requests": len(ui_audit.get("external_requests") or []),
+        "has_csp": ui_audit.get("has_csp", False),
+        "has_nosniff": ui_audit.get("has_nosniff", False),
+        "unlabeled_inputs": ui_audit.get("unlabeled_inputs", 0),
+    }
+
+
+def _capture_ui_audit(
+    run_id: str,
+    net_name: str,
+    out_dir: str,
+    ui_paths: list[str] | None = None,
+) -> tuple[dict | None, dict[str, bytes]]:
+    paths = [p for p in (ui_paths or ["/"]) if isinstance(p, str) and p.startswith("/")][:4] or ["/"]
     try:
         subprocess.run(
             [
                 "docker", "run", "--rm",
                 "--label", f"darkfactory.run={run_id}",
                 "--network", net_name,
+                "--cpus", "1.0",
+                "--memory", "1024m",
+                "--pids-limit", "512",
+                "--cap-drop", "ALL",
+                "--security-opt", "no-new-privileges",
                 "-v", f"{out_dir}:/df-out",
+                "-e", "DF_UI_BASE_URL=http://sut:8080",
+                "-e", f"DF_UI_PATHS={json.dumps(paths)}",
                 "--entrypoint", "python3",
                 _runner_image(),
                 "-c", _UI_AUDIT_SCRIPT,
             ],
             capture_output=True,
             text=True,
-            timeout=25,
+            timeout=35 + 10 * len(paths),
         )
-    except Exception:
+    except (subprocess.TimeoutExpired, OSError):
         return None, {}
-    audit_path = os.path.join(out_dir, "ui-audit.json")
-    audit = read_json(audit_path) if os.path.isfile(audit_path) else None
+    audit = read_json(os.path.join(out_dir, "ui-audit.json"))
     previews: dict[str, bytes] = {}
-    for name in UI_PREVIEWS:
-        path = os.path.join(out_dir, name)
-        if os.path.isfile(path) and 0 < os.path.getsize(path) <= UI_PREVIEW_MAX_BYTES:
-            with open(path, "rb") as f:
-                data = f.read()
-            if data[:3] == b"\xff\xd8\xff":                  # JPEG, nothing else is committed
-                previews[name] = data
+    if os.path.isdir(out_dir):
+        for name in sorted(os.listdir(out_dir)):
+            if not UI_PREVIEW_NAME_RX.fullmatch(name):
+                continue
+            p = os.path.join(out_dir, name)
+            if os.path.isfile(p):
+                data = open(p, "rb").read()
+                if data and len(data) <= UI_PREVIEW_MAX_BYTES:
+                    previews[name] = data
     return audit, previews
 
 
@@ -1181,6 +1321,116 @@ def _spec_allow_hosts(repo: str, stage: int) -> set[str]:
     return spec_allow_hosts(repo, stage)
 
 
+def _wait_host_ready(net_name: str, run_id: str, host_alias: str, iface: str, health: str, timeout_s: float = 20.0) -> bool:
+    probe_script = (
+        "import os, socket, sys, time, urllib.request, urllib.error\n"
+        "host = os.environ['HOST_ALIAS']; iface = os.environ['IFACE']; health = os.environ['HEALTH']; end = time.time() + float(os.environ['TMO'])\n"
+        "while time.time() < end:\n"
+        "  try:\n"
+        "    if iface == 'http' and health.startswith('/'):\n"
+        "      with urllib.request.urlopen(f'http://{host}:8080' + health, timeout=2) as r:\n"
+        "        if 200 <= r.status < 300: sys.exit(0)\n"
+        "    else:\n"
+        "      s = socket.create_connection((host, 8080), timeout=2); s.close(); sys.exit(0)\n"
+        "  except Exception:\n"
+        "    time.sleep(0.25)\n"
+        "sys.exit(1)\n"
+    )
+    p = subprocess.run(
+        [
+            "docker", "run", "--rm",
+            "--label", f"darkfactory.run={run_id}",
+            "--network", net_name,
+            "-e", f"HOST_ALIAS={host_alias}",
+            "-e", f"IFACE={iface}",
+            "-e", f"HEALTH={health}",
+            "-e", f"TMO={timeout_s}",
+            "python:3.12-alpine", "python3", "-c", probe_script,
+        ],
+        capture_output=True,
+        text=True,
+    )
+    return p.returncode == 0
+
+
+def _flush_proxy_stats(run_id: str, net_name: str) -> None:
+    """Explicit synchronous flush handshake before reading proxy.json (A2-7.6 / T7-12b)."""
+    try:
+        subprocess.run(
+            [
+                "docker", "run", "--rm",
+                "--label", f"darkfactory.run={run_id}",
+                "--network", net_name,
+                "python:3.12-alpine", "python3", "-c",
+                "import urllib.request; urllib.request.urlopen('http://sut:8080' + '/__df_flush', timeout=5).read()",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+    except (subprocess.TimeoutExpired, OSError):
+        pass
+
+
+def _run_sla_probe_in_pair(
+    *,
+    run_id: str,
+    net_name: str,
+    out_dir: str,
+    sla_script_path: str,
+    sla_cfg: dict,
+) -> dict:
+    limit_s = float(sla_cfg["request_limit"])
+    conc = int(sla_cfg.get("concurrency_limit") or 1)
+    paths = list(sla_cfg.get("sla_probe_paths") or [])
+    out_file = os.path.join(out_dir, "sla-probe.json")
+    cmd = [
+        "docker", "run", "--rm",
+        "--label", f"darkfactory.run={run_id}",
+        "--network", net_name,
+        "--cpus", "2",
+        "--memory", "2g",
+        "--pids-limit", "512",
+        "--cap-drop", "ALL",
+        "--security-opt", "no-new-privileges",
+        "--read-only",
+        "--tmpfs", "/tmp:rw,size=256m",
+        "-e", "PYTHONDONTWRITEBYTECODE=1",
+        "-v", f"{sla_script_path}:/df-sla/sla_probe.py:ro",
+        "-v", f"{out_dir}:/df-out",
+        "--entrypoint", "python3",
+        _runner_image(),
+        "/df-sla/sla_probe.py",
+        "http://cand:8080",
+        str(limit_s),
+        str(conc),
+        "/df-out/sla-probe.json",
+        *paths,
+    ]
+    try:
+        subprocess.run(cmd, capture_output=True, text=True, timeout=95.0)
+    except subprocess.TimeoutExpired:
+        return {
+            "status": "TIMEOUT",
+            "limit_s": limit_s,
+            "concurrency": conc,
+            "paths": paths,
+            "runs": [],
+            "flaky_first": False,
+        }
+    doc = read_json(out_file)
+    if isinstance(doc, dict) and doc.get("status"):
+        return doc
+    return {
+        "status": "TIMEOUT",
+        "limit_s": limit_s,
+        "concurrency": conc,
+        "paths": paths,
+        "runs": [],
+        "flaky_first": False,
+    }
+
+
 def _build_runner_cmd(
     *,
     run_id: str,
@@ -1194,7 +1444,14 @@ def _build_runner_cmd(
     proxy_mode: str = "pass",
     extra_env: dict[str, str] | None = None,
     extra_pytest_args: list[str] | None = None,
+    pair_tag: str | None = None,
+    sla_cfg: dict | None = None,
+    previous_base_url: str | None = None,
 ) -> list[str]:
+    eff_pair = pair_tag if pair_tag is not None else ("pb" if proxy_mode == "pass" else proxy_mode.lower())
+    is_mutant = proxy_mode in ("M1", "M2", "M3") or eff_pair != "pb"
+    req_tmo = request_timeout_for(sla_cfg, "mutant" if is_mutant else "pb")
+    sla_lim = (sla_cfg or {}).get("request_limit")
     cmd = [
         "docker", "run", "--rm",
         "--label", f"darkfactory.run={run_id}",
@@ -1211,8 +1468,10 @@ def _build_runner_cmd(
         "-e", "COLUMNS=240",
     ]
     env_map = dict(extra_env or {})
-    if proxy_mode in ("M1", "M2", "M3"):
-        env_map["DF_REQUEST_LIMIT"] = "10.0"
+    env_map.setdefault("DF_REQUEST_LIMIT", str(req_tmo))
+    env_map.setdefault("DF_SLA_LIMIT", "" if (is_mutant or sla_lim is None) else str(sla_lim))
+    if previous_base_url and not is_mutant:
+        env_map.setdefault("DF_PREVIOUS_BASE_URL", previous_base_url)
     for ek, ev in sorted(env_map.items()):
         cmd.extend(["-e", f"{ek}={ev}"])
     cmd.extend([
@@ -1228,8 +1487,8 @@ def _build_runner_cmd(
         "-q",
         "--tb=short",
     ])
-    if proxy_mode in ("M1", "M2", "M3"):
-        cmd.append("-x")
+    if is_mutant:
+        cmd.extend(["-m", "not sla and not upgrade", "-x"])
     if extra_pytest_args:
         cmd.extend(extra_pytest_args)
     return cmd
@@ -1252,11 +1511,17 @@ def _run_suite_pair(
     memory: str,
     timeout_s: int,
     org_checks: list[str] | None = None,
+    sla_cfg: dict | None = None,
+    sla_script_path: str | None = None,
+    proxy_py_path: str | None = None,
+    prev_image: str | None = None,
+    prev_health: str | None = None,
 ) -> dict:
     sub_id = f"{run_id}-{pair_tag}"
     net_name = f"df-net-{sub_id}"
     cand_name = f"df-cand-{sub_id}"
     proxy_name = f"df-proxy-{sub_id}"
+    prev_name = f"df-prev-{sub_id}"
     tmp_out = tempfile.mkdtemp(prefix=f"df-pair-{pair_tag}-")
     os.chmod(tmp_out, 0o777)
     stats_dir = os.path.join(tmp_out, "stats")
@@ -1304,6 +1569,33 @@ def _run_suite_pair(
         if r_c.returncode != 0:
             raise InfraError(f"candidate start failed: {r_c.stderr}")
 
+        prev_base_url: str | None = None
+        if prev_image and pair_tag == "pb" and iface == "http":
+            prev_user = _resolve_non_root_user(prev_image)
+            prev_cmd = [
+                "docker", "run", "-d",
+                "--name", prev_name,
+                "--label", f"darkfactory.run={run_id}",
+                "--network", net_name,
+                "--network-alias", "prev",
+                "--cpus", cpus,
+                "--memory", memory,
+                "--pids-limit", "512",
+                "--cap-drop", "ALL",
+                "--security-opt", "no-new-privileges",
+                "--user", prev_user,
+                "-e", "PORT=8080",
+                prev_image,
+            ]
+            r_pv = subprocess.run(prev_cmd, capture_output=True, text=True)
+            if r_pv.returncode != 0:
+                raise InfraError(f"previous stage container start failed: {r_pv.stderr}")
+            if not _wait_host_ready(net_name, run_id, "prev", "http", prev_health or health, timeout_s=20.0):
+                p_logs = subprocess.run(["docker", "logs", prev_name], capture_output=True, text=True)
+                raise InfraError(f"previous stage container failed readiness check: {(p_logs.stdout + p_logs.stderr)[-600:]}")
+            prev_base_url = "http://prev:8080"
+
+        eff_proxy_py = proxy_py_path or os.path.join(_HERE, "faultproxy", "proxy.py")
         proxy_cmd = [
             "docker", "run", "-d",
             "--name", proxy_name,
@@ -1311,6 +1603,7 @@ def _run_suite_pair(
             "--network", net_name,
             "--network-alias", "sut",
             "-v", f"{stats_dir}:/df-stats",
+            *(["-v", f"{eff_proxy_py}:/proxy.py:ro"] if os.path.isfile(eff_proxy_py) else []),
             "-e", "UPSTREAM_URL=http://cand:8080",
             "-e", f"PROXY_MODE={proxy_mode if iface == 'http' else 'pass'}",
             "-e", f"PROXY_INTERFACE={iface}",
@@ -1355,6 +1648,9 @@ def _run_suite_pair(
             scope=scope,
             changed=changed,
             proxy_mode=proxy_mode,
+            pair_tag=pair_tag,
+            sla_cfg=sla_cfg,
+            previous_base_url=prev_base_url,
         )
         stop_restart = threading.Event()
         restart_thr = threading.Thread(
@@ -1401,15 +1697,39 @@ def _run_suite_pair(
                     org_ok = False
                     break
 
+        _flush_proxy_stats(run_id, net_name)
         report = read_json(os.path.join(out_dir, "report.json"), {}) or {}
         stats = read_json(os.path.join(stats_dir, "proxy.json"), {"requests_seen": 0, "mutant_applied": 0, "by_test": {}}) or {}
         junit_path = os.path.join(out_dir, "junit.xml")
         total, failed, failing_ids, first_class = _parse_junit(junit_path)
         failure_details = _parse_junit_details(junit_path)
+
+        sla_result = None
+        if (
+            pair_tag == "pb"
+            and iface == "http"
+            and rc == 0
+            and failed == 0
+            and org_ok
+            and isinstance(sla_cfg, dict)
+            and sla_cfg.get("request_limit") is not None
+            and sla_cfg.get("sla_probe_paths")
+        ):
+            eff_sla_script = sla_script_path or os.path.join(_HERE, "sla_probe.py")
+            sla_result = _run_sla_probe_in_pair(
+                run_id=run_id,
+                net_name=net_name,
+                out_dir=out_dir,
+                sla_script_path=eff_sla_script,
+                sla_cfg=sla_cfg,
+            )
+
         ui_audit = None
         ui_previews: dict[str, bytes] = {}
-        if pair_tag == "pb" and iface == "http" and rc == 0 and failed == 0 and org_ok:
-            ui_audit, ui_previews = _capture_ui_audit(run_id, net_name, out_dir)
+        sla_ok_for_ui = sla_result is None or sla_result.get("status") not in ("FAIL", "TIMEOUT")
+        if pair_tag == "pb" and iface == "http" and rc == 0 and failed == 0 and org_ok and sla_ok_for_ui:
+            ui_paths = (sla_cfg or {}).get("ui_paths") if isinstance(sla_cfg, dict) else None
+            ui_audit, ui_previews = _capture_ui_audit(run_id, net_name, out_dir, ui_paths=ui_paths)
         return {
             "rc": rc,
             "output": output,
@@ -1422,11 +1742,12 @@ def _run_suite_pair(
             "failure_details": failure_details,
             "organizer_checks_ok": org_ok,
             "organizer_output": org_out,
+            "sla_result": sla_result,
             "ui_audit": ui_audit,
             "ui_previews": ui_previews,
         }
     finally:
-        for cname in (proxy_name, cand_name):
+        for cname in (proxy_name, cand_name, prev_name):
             subprocess.run(["docker", "rm", "-f", cname], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         subprocess.run(["docker", "network", "rm", net_name], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         shutil.rmtree(tmp_out, ignore_errors=True)
@@ -1486,7 +1807,7 @@ def _write_outputs(
             with open(os.path.join(repo, f"review/stage-{n}/ui-audit.json"), "wb") as f:
                 f.write(audit_bytes)
     for name, data in sorted((ui_previews or {}).items()):
-        if name not in UI_PREVIEWS or not data or len(data) > UI_PREVIEW_MAX_BYTES:
+        if not UI_PREVIEW_NAME_RX.fullmatch(name) or not data or len(data) > UI_PREVIEW_MAX_BYTES:
             continue
         with open(os.path.join(master_dir, f"{n}-{wo}-a{k}-{name}"), "wb") as f:
             f.write(data)
@@ -1498,8 +1819,11 @@ def _write_outputs(
     fm = render_verdict_frontmatter(receipt, copy_rel)
     verdict_full = os.path.join(repo, "review", "VERDICT.md")
     os.makedirs(os.path.dirname(verdict_full), exist_ok=True)
+    sla_m = (receipt.get("metrics") or {}).get("sla") if isinstance(receipt.get("metrics"), dict) else None
     if receipt["verdict"] == "REJECT" and receipt.get("reason") == "TEST_DEFECT":
         body = "\n## DEFECTS\n\n- Test suite defect detected; verifier retest required.\n"
+    elif receipt["verdict"] == "REJECT" and isinstance(sla_m, dict) and sla_m.get("status") in ("FAIL", "TIMEOUT"):
+        body = "\n## DEFECTS\n\n" + "\n".join(_format_sla_failure_lines(sla_m)) + "\n"
     elif receipt["verdict"] == "REJECT":
         body = "\n## DEFECTS\n\n"
     else:
@@ -1572,12 +1896,15 @@ def _execute_gate_once(run_id: str) -> tuple[dict, str, dict | None, bytes | Non
     use_worktree = mut_rec.get("survivals", 0) >= 1
     tests_source = "worktree-after-mutant" if use_worktree else "HEAD"
 
+    ledger_head_raw = _read_head_file(repo, f"plan/stage-{n}/ledger.md")
+    sla_cfg = resolve_sla(plan_st, ledger_head_raw)
     exit_codes: dict[str, int | None] = {
         "diff_audit": None,
         "static_scan": None,
         "docker_build": None,
         "airgap_boot": None,
         "isolated_suite": None,
+        "sla_probe": None,
         "mutation_smoke": None,
     }
     durations: dict[str, float] = {}
@@ -1755,6 +2082,35 @@ def _execute_gate_once(run_id: str) -> tuple[dict, str, dict | None, bytes | Non
         exit_codes["airgap_boot"] = 0
         logs.append(f"[airgap_boot PASS] {r_pa.stdout.strip()}")
 
+        prev_tag: str | None = None
+        prev_health: str | None = None
+        if n >= 2 and iface == "http":
+            prev_dir = os.path.join(tmp_root, "prev")
+            os.makedirs(prev_dir, exist_ok=True)
+            prev_tree_sha = _export_candidate(repo, cand_sha, n - 1, prev_dir)
+            if not os.path.isfile(os.path.join(prev_dir, "Dockerfile")):
+                raise InfraError(f"previous stage-{n - 1}/ has no Dockerfile in candidate tree")
+            prev_tag = f"df-prev:{prev_tree_sha[:12]}"
+            if not _docker_image_exists(prev_tag):
+                r_pb = subprocess.run(
+                    [_airgap_bin(repo), "build", prev_dir, prev_tag],
+                    capture_output=True,
+                    text=True,
+                    timeout=600,
+                    env=_allow_build_net_env(),
+                )
+                if r_pb.returncode != 0:
+                    raise InfraError(f"previous stage-{n - 1} docker build failed: {(r_pb.stdout + r_pb.stderr)[-800:]}")
+            prev_st_raw = _read_head_file(repo, f"plan/stage-{n - 1}/state.json")
+            if prev_st_raw:
+                try:
+                    prev_health = json.loads(prev_st_raw).get("health")
+                except ValueError:
+                    prev_health = None
+            if not prev_health or prev_health == "unspecified":
+                prev_health = health
+            logs.append(f"[prev_stage PASS] stage={n - 1} tag={prev_tag} health={prev_health}")
+
         is_last_wo = all(
             wid == wo or winfo.get("status") in ("ACCEPTED", "SUPERSEDED")
             for wid, winfo in (plan_st.get("wo") or {}).items()
@@ -1776,6 +2132,11 @@ def _execute_gate_once(run_id: str) -> tuple[dict, str, dict | None, bytes | Non
             memory="3g",
             timeout_s=450,
             org_checks=org_checks if is_last_wo else None,
+            sla_cfg=sla_cfg,
+            sla_script_path=_sla_probe_script_path(repo),
+            proxy_py_path=_faultproxy_py_path(repo),
+            prev_image=prev_tag,
+            prev_health=prev_health,
         )
         durations["isolated_suite"] = max(0.0, round(time.monotonic() - t0, 3))
         metrics["tests_total"] = pb["tests_total"]
@@ -1824,7 +2185,20 @@ def _execute_gate_once(run_id: str) -> tuple[dict, str, dict | None, bytes | Non
 
         req_counts = (pb["report"] or {}).get("req_counts") or {}
         missing_scope = [r for r in scope if req_counts.get(r, 0) < 1]
+        def _sla_skipped(reason: str) -> dict:
+            return {
+                "status": "SKIPPED",
+                "limit_s": sla_cfg.get("request_limit"),
+                "concurrency": sla_cfg.get("concurrency_limit"),
+                "paths": list(sla_cfg.get("sla_probe_paths") or []),
+                "runs": [],
+                "flaky_first": False,
+                "skip_reason": reason,
+                "source": sla_cfg.get("source", "legacy"),
+            }
+
         if pb["rc"] != 0 or pb["tests_failed"] > 0 or not pb["organizer_checks_ok"] or missing_scope:
+            metrics["sla"] = _sla_skipped("suite_failed")
             fids = list(pb["failing_ids"])
             if missing_scope:
                 fids.extend(f"missing_req:{r}" for r in missing_scope)
@@ -1900,24 +2274,55 @@ def _execute_gate_once(run_id: str) -> tuple[dict, str, dict | None, bytes | Non
                 sig = _compute_signature("isolated_suite", fids, pb["first_class"])
                 return make_receipt("REJECT", "ESCALATE", "TEST_DEFECT", tree_sha, tests_sha, sig), "\n".join(logs), None, None
             return fail_step("isolated_suite", fids, pb["first_class"], msg, tree_sha, tests_sha)
-        ui_audit = pb.get("ui_audit")
-        ui_previews = pb.get("ui_previews") or {}
-        if isinstance(ui_audit, dict):
-            metrics["ui_audit"] = {
-                "status": ui_audit.get("status"),
-                "is_html": ui_audit.get("is_html"),
-                "interactive_controls": ui_audit.get("interactive_controls", 0),
-                "mobile_overflow_px": ui_audit.get("mobile_overflow_px", 0),
-                "console_errors": len(ui_audit.get("console_errors") or []),
-                "page_errors": len(ui_audit.get("page_errors") or []),
-                "external_requests": len(ui_audit.get("external_requests") or []),
-                "has_csp": ui_audit.get("has_csp", False),
-                "has_nosniff": ui_audit.get("has_nosniff", False),
-                "unlabeled_inputs": ui_audit.get("unlabeled_inputs", 0),
-            }
         metrics["requests_seen"] = wo_reqs_seen
         exit_codes["isolated_suite"] = 0
         logs.append(f"[isolated_suite PASS] total={pb['tests_total']} wo_requests_seen={wo_reqs_seen}")
+
+        sla_res = pb.get("sla_result")
+        if sla_cfg.get("request_limit") is None:
+            metrics["sla"] = _sla_skipped("no_request_limit")
+        elif iface != "http":
+            metrics["sla"] = _sla_skipped("non_http_interface")
+        elif not sla_cfg.get("sla_probe_paths"):
+            metrics["sla"] = _sla_skipped("no_probe_paths")
+        elif isinstance(sla_res, dict):
+            metrics["sla"] = {
+                "status": sla_res.get("status", "TIMEOUT"),
+                "limit_s": sla_cfg.get("request_limit"),
+                "concurrency": sla_cfg.get("concurrency_limit") or 1,
+                "paths": list(sla_cfg.get("sla_probe_paths") or []),
+                "runs": list(sla_res.get("runs") or []),
+                "flaky_first": bool(sla_res.get("flaky_first", False)),
+                "skip_reason": None,
+                "source": sla_cfg.get("source", "state"),
+            }
+            if metrics["sla"]["status"] in ("FAIL", "TIMEOUT"):
+                lim_v = float(sla_cfg["request_limit"])
+                bad_paths: list[str] = []
+                for rdoc in metrics["sla"]["runs"]:
+                    for pth, pst in (rdoc.get("by_path") or {}).items():
+                        if pst.get("over_limit", 0) >= 1 or pst.get("p99", 0.0) > 0.5 * lim_v or pst.get("errors", 0) >= 1:
+                            if pth not in bad_paths:
+                                bad_paths.append(pth)
+                if not bad_paths:
+                    bad_paths = list(metrics["sla"]["paths"])
+                sla_fids = [f"sla_probe::{p}" for p in bad_paths]
+                metrics["failing_ids"] = sla_fids
+                sla_msg = "\n".join(_format_sla_failure_lines(metrics["sla"]))
+                return fail_step("sla_probe", sla_fids, "SlaViolation", sla_msg, tree_sha, tests_sha)
+            exit_codes["sla_probe"] = 0
+            if metrics["sla"]["status"] == "INVALID_PATHS":
+                logs.append("[sla_probe ADVISORY] INVALID_PATHS (>=50% 404/405 in run 1; not rejecting)")
+            else:
+                logs.append(f"[sla_probe PASS] runs={len(metrics['sla']['runs'])} flaky_first={metrics['sla']['flaky_first']}")
+        else:
+            metrics["sla"] = _sla_skipped("probe_not_run")
+
+        ui_audit = pb.get("ui_audit")
+        ui_previews = pb.get("ui_previews") or {}
+        ui_sum = _summarize_ui_audit_pages(ui_audit)
+        if ui_sum is not None:
+            metrics["ui_audit"] = ui_sum
 
         t0 = time.monotonic()
         killed: dict[str, bool | None] = {}
@@ -1942,6 +2347,8 @@ def _execute_gate_once(run_id: str) -> tuple[dict, str, dict | None, bytes | Non
                     cpus="1.0",
                     memory="1536m",
                     timeout_s=180,
+                    sla_cfg=sla_cfg,
+                    proxy_py_path=_faultproxy_py_path(repo),
                 )
                 return m_name, res, max(0.0, round(time.monotonic() - mt0, 3))
 

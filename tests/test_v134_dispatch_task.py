@@ -111,7 +111,7 @@ def test_spec_file_source_line():
 
 
 def test_ledger_with_150_reqs_parses_and_validates_fast():
-    rows = ["INTERFACE: http", "HEALTH: /health"]
+    rows = ["INTERFACE: http", "HEALTH: /health", "REQUEST_LIMIT: none", "CONCURRENCY_LIMIT: none"]
     rows += [f'REQ-{i:03d} | NEW | GET /r/{i} returns field_{i} | status 200 and field_{i} | "field_{i} is returned"'
              for i in range(1, 151)]
     wos = [f"WO-{w:02d} | " + ", ".join(f"REQ-{i:03d}" for i in range(w * 3 - 2, w * 3 + 1)) + f" | part {w} | green"

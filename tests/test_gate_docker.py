@@ -173,7 +173,7 @@ def _bootstrap_to_verify(tmp_path, *, ledger_text: str, wo_text: str, test_file_
 def test_t7_unvendored_dep_fails_docker_build(tmp_path):
     repo, state, cfg = _bootstrap_to_verify(
         tmp_path,
-        ledger_text="INTERFACE: http\nHEALTH: /health\nREQ-01 | NEW | GET /health 200 | status 200 | \"health\"\n",
+        ledger_text="INTERFACE: http\nHEALTH: /health\nREQUEST_LIMIT: none\nCONCURRENCY_LIMIT: none\nREQ-01 | NEW | GET /health 200 | status 200 | \"health\"\n",
         wo_text="WO-01 | REQ-01 | Health | 200\n",
         test_file_rel="verification/stage-1/test_s1.py",
         test_code="import pytest\n@pytest.mark.req('REQ-01')\ndef test_h(http, base_url):\n    assert http.get(base_url + '/health').status_code == 200\n",
@@ -235,7 +235,7 @@ HTTPServer(("0.0.0.0", 8080), H).serve_forever()
     )
     repo, state, cfg = _bootstrap_to_verify(
         tmp_path,
-        ledger_text="INTERFACE: http\nHEALTH: /health\nREQ-01 | NEW | Home renders ready-42 | Playwright checks #msg | \"home\"\n",
+        ledger_text="INTERFACE: http\nHEALTH: /health\nREQUEST_LIMIT: none\nCONCURRENCY_LIMIT: none\nREQ-01 | NEW | Home renders ready-42 | Playwright checks #msg | \"home\"\n",
         wo_text="WO-01 | REQ-01 | Render home | ready-42\n",
         test_file_rel="verification/stage-1/test_ui.py",
         test_code=test_py,
@@ -253,7 +253,7 @@ HTTPServer(("0.0.0.0", 8080), H).serve_forever()
 def test_t9_external_host_and_t10_duplicate_tree_escalate(tmp_path):
     repo, state, cfg = _bootstrap_to_verify(
         tmp_path,
-        ledger_text="INTERFACE: http\nHEALTH: /health\nREQ-01 | NEW | Page | no CDN | \"page\"\n",
+        ledger_text="INTERFACE: http\nHEALTH: /health\nREQUEST_LIMIT: none\nCONCURRENCY_LIMIT: none\nREQ-01 | NEW | Page | no CDN | \"page\"\n",
         wo_text="WO-01 | REQ-01 | Page | no CDN\n",
         test_file_rel="verification/stage-1/test_s1.py",
         test_code="import pytest\n@pytest.mark.req('REQ-01')\ndef test_p(http, base_url):\n    assert http.get(base_url + '/').status_code == 200\n",
@@ -310,7 +310,7 @@ def test_t11_mutation_survival_and_zero_traffic(tmp_path):
     )
     repo, state, cfg = _bootstrap_to_verify(
         tmp_path,
-        ledger_text="INTERFACE: http\nHEALTH: /health\nREQ-01 | NEW | GET /data returns val=10 | json val==10 | \"data\"\n",
+        ledger_text="INTERFACE: http\nHEALTH: /health\nREQUEST_LIMIT: none\nCONCURRENCY_LIMIT: none\nREQ-01 | NEW | GET /data returns val=10 | json val==10 | \"data\"\n",
         wo_text="WO-01 | REQ-01 | Data endpoint | returns val=10\n",
         test_file_rel="verification/stage-1/test_data.py",
         test_code=weak_test,
@@ -366,7 +366,7 @@ ENTRYPOINT ["/srv"]
 """
     repo, state, cfg = _bootstrap_to_verify(
         tmp_path / "http_scratch",
-        ledger_text="INTERFACE: http\nHEALTH: tcp\nREQ-01 | NEW | GET /ping returns ok=true, n=7 | json check | \"ping\"\n",
+        ledger_text="INTERFACE: http\nHEALTH: tcp\nREQUEST_LIMIT: none\nCONCURRENCY_LIMIT: none\nREQ-01 | NEW | GET /ping returns ok=true, n=7 | json check | \"ping\"\n",
         wo_text="WO-01 | REQ-01 | Ping | ok=true\n",
         test_file_rel="verification/stage-1/test_ping.py",
         test_code="""import pytest
@@ -407,7 +407,7 @@ ENTRYPOINT ["/cli"]
 """
     repo2, state2, cfg2 = _bootstrap_to_verify(
         tmp_path / "cli_scratch",
-        ledger_text="INTERFACE: cli\nHEALTH: --version\nREQ-01 | NEW | CLI prints line1: 42 and line2: done | run_cli | \"cli\"\n",
+        ledger_text="INTERFACE: cli\nHEALTH: --version\nREQUEST_LIMIT: none\nCONCURRENCY_LIMIT: none\nREQ-01 | NEW | CLI prints line1: 42 and line2: done | run_cli | \"cli\"\n",
         wo_text="WO-01 | REQ-01 | CLI | prints two lines\n",
         test_file_rel="verification/stage-1/test_cli.py",
         test_code="""import pytest
@@ -435,7 +435,7 @@ def test_t20_verifier_deletes_failing_test_mid_verify_uses_head_and_refuses_comm
     )
     repo, state, cfg = _bootstrap_to_verify(
         tmp_path,
-        ledger_text="INTERFACE: http\nHEALTH: /health\nREQ-01 | NEW | GET / returns expected | body == expected | \"expected\"\n",
+        ledger_text="INTERFACE: http\nHEALTH: /health\nREQUEST_LIMIT: none\nCONCURRENCY_LIMIT: none\nREQ-01 | NEW | GET / returns expected | body == expected | \"expected\"\n",
         wo_text="WO-01 | REQ-01 | Root | returns expected\n",
         test_file_rel="verification/stage-1/test_root.py",
         test_code=(
@@ -476,7 +476,7 @@ HTTPServer(('0.0.0.0', 8080), H).serve_forever()
 """
     repo, state, cfg = _bootstrap_to_verify(
         tmp_path,
-        ledger_text='INTERFACE: http\nHEALTH: /health\nREQ-01 | NEW | GET /v1 returns v=1 | json v==1 | "v1"\n',
+        ledger_text='INTERFACE: http\nHEALTH: /health\nREQUEST_LIMIT: none\nCONCURRENCY_LIMIT: none\nREQ-01 | NEW | GET /v1 returns v=1 | json v==1 | "v1"\n',
         wo_text="WO-01 | REQ-01 | v1 endpoint | returns v=1\n",
         test_file_rel="verification/stage-1/test_v1.py",
         test_code="""import pytest
@@ -506,6 +506,8 @@ def test_v1(http, base_url):
     _write(repo, "plan/stage-2/ledger.md", (
         "INTERFACE: http\n"
         "HEALTH: /health\n"
+        "REQUEST_LIMIT: none\n"
+        "CONCURRENCY_LIMIT: none\n"
         'REQ-01 | BASELINE | GET /v1 returns v=1 | json v==1 | "s1"\n'
         'REQ-02 | NEW | GET /v2 returns v=2 | json v==2 | "add /v2"\n'
     ))
@@ -578,7 +580,7 @@ HTTPServer(('0.0.0.0', 8080), H).serve_forever()
 """
     repo, state, cfg = _bootstrap_to_verify(
         tmp_path,
-        ledger_text='INTERFACE: http\nHEALTH: /health\nREQ-01 | NEW | Page makes no external requests | Playwright loads / | "no-ext"\n',
+        ledger_text='INTERFACE: http\nHEALTH: /health\nREQUEST_LIMIT: none\nCONCURRENCY_LIMIT: none\nREQ-01 | NEW | Page makes no external requests | Playwright loads / | "no-ext"\n',
         wo_text="WO-01 | REQ-01 | Home | no external requests\n",
         test_file_rel="verification/stage-1/test_ext.py",
         test_code="""import pytest
@@ -612,7 +614,7 @@ HTTPServer(('0.0.0.0', 8080), H).serve_forever()
 """
     repo, state, cfg = _bootstrap_to_verify(
         tmp_path,
-        ledger_text='INTERFACE: http\nHEALTH: /health\nREQ-01 | NEW | Endpoint returns ok | real traffic required | "zero"\n',
+        ledger_text='INTERFACE: http\nHEALTH: /health\nREQUEST_LIMIT: none\nCONCURRENCY_LIMIT: none\nREQ-01 | NEW | Endpoint returns ok | real traffic required | "zero"\n',
         wo_text="WO-01 | REQ-01 | Endpoint | returns ok\n",
         test_file_rel="verification/stage-1/test_zero.py",
         test_code="""import pytest
@@ -666,6 +668,8 @@ HTTPServer(('0.0.0.0', 8080), H).serve_forever()
         ledger_text=(
             "INTERFACE: http\n"
             "HEALTH: /health\n"
+        "REQUEST_LIMIT: none\n"
+        "CONCURRENCY_LIMIT: none\n"
             f"ORGANIZER_CHECK: {org_http_cmd}\n"
             'REQ-01 | NEW | GET /health returns ok true | http get /health | "health"\n'
         ),
@@ -723,6 +727,8 @@ func main() {
         ledger_text=(
             "INTERFACE: cli\n"
             "HEALTH: --help\n"
+        "REQUEST_LIMIT: none\n"
+        "CONCURRENCY_LIMIT: none\n"
             f"ORGANIZER_CHECK: {org_cli_cmd}\n"
             'REQ-01 | NEW | mycli prints version JSON | mycli --version | "version"\n'
         ),

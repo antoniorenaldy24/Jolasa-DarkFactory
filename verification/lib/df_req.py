@@ -1,6 +1,9 @@
+import inspect
 import json
+import math
 import os
 import re
+import threading
 import time
 import urllib.parse
 import uuid
@@ -33,6 +36,18 @@ def _item_reqs(item) -> list[str]:
             if isinstance(arg, str) and arg.strip():
                 reqs.append(arg.strip())
     return list(dict.fromkeys(reqs))
+
+
+def pytest_itemcollected(item):
+    if "previous_base_url" in getattr(item, "fixturenames", ()):
+        if not list(item.iter_markers("upgrade")):
+            item.add_marker(pytest.mark.upgrade)
+
+
+def pytest_itemcollected(item):
+    if "previous_base_url" in getattr(item, "fixturenames", ()):
+        if not list(item.iter_markers("upgrade")):
+            item.add_marker(pytest.mark.upgrade)
 
 
 def pytest_collection_modifyitems(config, items):
@@ -103,6 +118,8 @@ def pytest_collection_modifyitems(config, items):
 
 _ACTIVE_TEST_ID: str | None = None
 _ORIG_SESSION_REQUEST = getattr(requests.Session, "request", None)
+_THREAD_LOCAL = threading.local()
+_THREAD_LOCAL = threading.local()
 
 
 def _default_request_timeout(default: float = 10.0) -> float:
@@ -127,12 +144,15 @@ def _patched_session_request(self, method, url, **kwargs):
             merged = dict(hdrs) if isinstance(hdrs, dict) else {}
             merged["X-DF-Test-Id"] = tid
             kwargs["headers"] = merged
-    kwargs.setdefault("timeout", getattr(self, "_df_timeout", _default_request_timeout()))
+    tl_tmo = getattr(_THREAD_LOCAL, "request_timeout", None)
+    kwargs.setdefault("timeout", tl_tmo if tl_tmo is not None else getattr(self, "_df_timeout", _default_request_timeout()))
     return _ORIG_SESSION_REQUEST(self, method, url, **kwargs)
 
 
 def pytest_configure(config) -> None:
     config.addinivalue_line("markers", "req(*ids): associate test with one or more REQ-xx IDs")
+    config.addinivalue_line("markers", "sla: latency/concurrency SLA test (excluded from mutant runs)")
+    config.addinivalue_line("markers", "upgrade: cross-stage upgrade test using previous_base_url (excluded from mutant runs)")
     if _ORIG_SESSION_REQUEST is not None and getattr(requests.Session, "request", None) is not _patched_session_request:
         requests.Session.request = _patched_session_request
 
@@ -160,13 +180,346 @@ class _TimedSession(requests.Session):
         self.headers["X-DF-Test-Id"] = test_id
 
     def request(self, method, url, **kwargs):
-        kwargs.setdefault("timeout", self._df_timeout)
+        tl_tmo = getattr(_THREAD_LOCAL, "request_timeout", None)
+        kwargs.setdefault("timeout", tl_tmo if tl_tmo is not None else self._df_timeout)
         return super().request(method, url, **kwargs)
 
 
 @pytest.fixture
 def base_url() -> str:
     return os.environ.get("DF_BASE_URL", "http://sut:8080").rstrip("/")
+
+
+def _sla_pct(values: list[float], q: float) -> float:
+    v = sorted(values)
+    if not v:
+        return 0.0
+    return v[max(0, math.ceil(q * len(v)) - 1)]
+
+
+def _sla_run_stats(latencies_s: list[float], errors: int, limit: float) -> dict:
+    lat = list(latencies_s)
+    return {
+        "n": len(lat),
+        "p50": _sla_pct(lat, 0.50),
+        "p99": _sla_pct(lat, 0.99),
+        "max": max(lat) if lat else 0.0,
+        "over_limit": sum(1 for x in lat if x > limit),
+        "errors": int(errors),
+    }
+
+
+def _sla_violates(stats: dict, limit: float) -> bool:
+    return stats["over_limit"] >= 1 or stats["p99"] > 0.5 * limit or stats["errors"] >= 1
+
+
+class _ConcurrentResult(dict):
+    """Nearest-rank stats dict returned by concurrent(), with two-run assert_sla() (A2-7.4)."""
+
+    def __init__(self, stats: dict, *, limit: float, rerun_fn):
+        super().__init__(stats)
+        self._limit = float(limit)
+        self._rerun_fn = rerun_fn
+        self.flaky_first = False
+        self.runs = [dict(stats)]
+
+    def assert_sla(self, limit: float | None = None):
+        lim = float(limit) if limit is not None else self._limit
+        s1 = _sla_run_stats(self.get("latencies_s") or [], int(self.get("errors") or 0), lim)
+        self.runs = [s1]
+        if not _sla_violates(s1, lim):
+            self.flaky_first = False
+            return self
+        if self._rerun_fn is None:
+            pytest.fail(
+                f"SLA violated (limit={lim}s): p99={s1['p99']:.4f}s max={s1['max']:.4f}s "
+                f"over_limit={s1['over_limit']} errors={s1['errors']}"
+            )
+        r2 = self._rerun_fn(lim)
+        s2 = _sla_run_stats(r2.get("latencies_s") or [], int(r2.get("errors") or 0), lim)
+        self.runs = [s1, s2]
+        if not _sla_violates(s2, lim):
+            self.flaky_first = True
+            self.update(s2)
+            self["latencies_s"] = r2.get("latencies_s") or []
+            return self
+        pytest.fail(
+            f"SLA violated across 2 runs (limit={lim}s): "
+            f"run1(p99={s1['p99']:.4f}s max={s1['max']:.4f}s over={s1['over_limit']} err={s1['errors']}), "
+            f"run2(p99={s2['p99']:.4f}s max={s2['max']:.4f}s over={s2['over_limit']} err={s2['errors']})"
+        )
+
+
+@pytest.fixture
+def request_limit() -> float | None:
+    raw = os.environ.get("DF_SLA_LIMIT", "").strip()
+    if not raw:
+        return None
+    try:
+        val = float(raw)
+        return val if val > 0 else None
+    except ValueError:
+        return None
+
+
+@pytest.fixture
+def previous_base_url() -> str:
+    val = os.environ.get("DF_PREVIOUS_BASE_URL", "").strip().rstrip("/")
+    if not val:
+        pytest.skip("previous_base_url requires stage >= 2 with DF_PREVIOUS_BASE_URL")
+    return val
+
+
+@pytest.fixture
+def concurrent(request_limit):
+    """Barrier-synchronized concurrent load helper with nearest-rank stats and 2-run assert_sla() (A2-7.4)."""
+
+    def _accepts_index(fn) -> bool:
+        try:
+            sig = inspect.signature(fn)
+            params = [
+                p for p in sig.parameters.values()
+                if p.kind in (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD)
+            ]
+            return len(params) >= 1 or any(p.kind == inspect.Parameter.VAR_POSITIONAL for p in sig.parameters.values())
+        except (TypeError, ValueError):
+            return False
+
+    def _exec(n: int, fn, total: int | None, lim: float) -> dict:
+        conc = max(1, int(n))
+        tot = int(total) if total is not None else (max(50, 4 * conc) if conc > 1 else 20)
+        per_req_tmo = min(3.0 * lim, 30.0)
+        takes_idx = _accepts_index(fn)
+        barrier = threading.Barrier(conc)
+        lat: list[float] = []
+        errs = [0]
+        lock = threading.Lock()
+
+        def _worker(k: int) -> None:
+            prev_tmo = getattr(_THREAD_LOCAL, "request_timeout", None)
+            _THREAD_LOCAL.request_timeout = per_req_tmo
+            try:
+                try:
+                    barrier.wait(timeout=15.0)
+                except threading.BrokenBarrierError:
+                    return
+                for i in range(k, tot, conc):
+                    t0 = time.monotonic()
+                    try:
+                        res = fn(i) if takes_idx else fn()
+                        dt = time.monotonic() - t0
+                        code = getattr(res, "status_code", None)
+                        if isinstance(code, int) and code >= 500:
+                            with lock:
+                                errs[0] += 1
+                        else:
+                            with lock:
+                                lat.append(dt)
+                    except Exception:
+                        with lock:
+                            errs[0] += 1
+            finally:
+                _THREAD_LOCAL.request_timeout = prev_tmo
+
+        threads = [threading.Thread(target=_worker, args=(k,)) for k in range(conc)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        st = _sla_run_stats(lat, errs[0], lim)
+        st["latencies_s"] = lat
+        return st
+
+    def _run(n: int, fn, total: int | None = None, *, limit: float | None = None) -> _ConcurrentResult:
+        lim = float(limit) if limit is not None else (float(request_limit) if request_limit is not None else 10.0)
+        st = _exec(n, fn, total, lim)
+        return _ConcurrentResult(st, limit=lim, rerun_fn=lambda l2: _exec(n, fn, total, l2))
+
+    def _from_samples(latencies_s: list[float], errors: int = 0, limit: float | None = None, rerun_samples=None) -> _ConcurrentResult:
+        lim = float(limit) if limit is not None else (float(request_limit) if request_limit is not None else 10.0)
+        st = _sla_run_stats(list(latencies_s), int(errors), lim)
+        st["latencies_s"] = list(latencies_s)
+        rerun = None
+        if rerun_samples is not None:
+            def _rr(l2):
+                r_lat, r_err = rerun_samples()
+                s2 = _sla_run_stats(list(r_lat), int(r_err), l2)
+                s2["latencies_s"] = list(r_lat)
+                return s2
+            rerun = _rr
+        return _ConcurrentResult(st, limit=lim, rerun_fn=rerun)
+
+    _run.stats = lambda latencies_s, errors=0, limit=None: _sla_run_stats(
+        list(latencies_s), int(errors), float(limit) if limit is not None else (float(request_limit) if request_limit is not None else 10.0)
+    )
+    _run.from_samples = _from_samples
+    return _run
+
+
+def _sla_pct(values: list[float], q: float) -> float:
+    v = sorted(values)
+    if not v:
+        return 0.0
+    return v[max(0, math.ceil(q * len(v)) - 1)]
+
+
+def _sla_run_stats(latencies_s: list[float], errors: int, limit: float) -> dict:
+    lat = list(latencies_s)
+    return {
+        "n": len(lat),
+        "p50": _sla_pct(lat, 0.50),
+        "p99": _sla_pct(lat, 0.99),
+        "max": max(lat) if lat else 0.0,
+        "over_limit": sum(1 for x in lat if x > limit),
+        "errors": int(errors),
+    }
+
+
+def _sla_violates(stats: dict, limit: float) -> bool:
+    return stats["over_limit"] >= 1 or stats["p99"] > 0.5 * limit or stats["errors"] >= 1
+
+
+class _ConcurrentResult(dict):
+    """Nearest-rank stats dict returned by concurrent(), with two-run assert_sla() (A2-7.4)."""
+
+    def __init__(self, stats: dict, *, limit: float, rerun_fn):
+        super().__init__(stats)
+        self._limit = float(limit)
+        self._rerun_fn = rerun_fn
+        self.flaky_first = False
+        self.runs = [dict(stats)]
+
+    def assert_sla(self, limit: float | None = None):
+        lim = float(limit) if limit is not None else self._limit
+        s1 = _sla_run_stats(self.get("latencies_s") or [], int(self.get("errors") or 0), lim)
+        self.runs = [s1]
+        if not _sla_violates(s1, lim):
+            self.flaky_first = False
+            return self
+        if self._rerun_fn is None:
+            pytest.fail(
+                f"SLA violated (limit={lim}s): p99={s1['p99']:.4f}s max={s1['max']:.4f}s "
+                f"over_limit={s1['over_limit']} errors={s1['errors']}"
+            )
+        r2 = self._rerun_fn(lim)
+        s2 = _sla_run_stats(r2.get("latencies_s") or [], int(r2.get("errors") or 0), lim)
+        self.runs = [s1, s2]
+        if not _sla_violates(s2, lim):
+            self.flaky_first = True
+            self.update(s2)
+            self["latencies_s"] = r2.get("latencies_s") or []
+            return self
+        pytest.fail(
+            f"SLA violated across 2 runs (limit={lim}s): "
+            f"run1(p99={s1['p99']:.4f}s max={s1['max']:.4f}s over={s1['over_limit']} err={s1['errors']}), "
+            f"run2(p99={s2['p99']:.4f}s max={s2['max']:.4f}s over={s2['over_limit']} err={s2['errors']})"
+        )
+
+
+@pytest.fixture
+def request_limit() -> float | None:
+    raw = os.environ.get("DF_SLA_LIMIT", "").strip()
+    if not raw:
+        return None
+    try:
+        val = float(raw)
+        return val if val > 0 else None
+    except ValueError:
+        return None
+
+
+@pytest.fixture
+def previous_base_url() -> str:
+    val = os.environ.get("DF_PREVIOUS_BASE_URL", "").strip().rstrip("/")
+    if not val:
+        pytest.skip("previous_base_url requires stage >= 2 with DF_PREVIOUS_BASE_URL")
+    return val
+
+
+@pytest.fixture
+def concurrent(request_limit):
+    """Barrier-synchronized concurrent load helper with nearest-rank stats and 2-run assert_sla() (A2-7.4)."""
+
+    def _accepts_index(fn) -> bool:
+        try:
+            sig = inspect.signature(fn)
+            params = [
+                p for p in sig.parameters.values()
+                if p.kind in (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD)
+            ]
+            return len(params) >= 1 or any(p.kind == inspect.Parameter.VAR_POSITIONAL for p in sig.parameters.values())
+        except (TypeError, ValueError):
+            return False
+
+    def _exec(n: int, fn, total: int | None, lim: float) -> dict:
+        conc = max(1, int(n))
+        tot = int(total) if total is not None else (max(50, 4 * conc) if conc > 1 else 20)
+        per_req_tmo = min(3.0 * lim, 30.0)
+        takes_idx = _accepts_index(fn)
+        barrier = threading.Barrier(conc)
+        lat: list[float] = []
+        errs = [0]
+        lock = threading.Lock()
+
+        def _worker(k: int) -> None:
+            prev_tmo = getattr(_THREAD_LOCAL, "request_timeout", None)
+            _THREAD_LOCAL.request_timeout = per_req_tmo
+            try:
+                try:
+                    barrier.wait(timeout=15.0)
+                except threading.BrokenBarrierError:
+                    return
+                for i in range(k, tot, conc):
+                    t0 = time.monotonic()
+                    try:
+                        res = fn(i) if takes_idx else fn()
+                        dt = time.monotonic() - t0
+                        code = getattr(res, "status_code", None)
+                        if isinstance(code, int) and code >= 500:
+                            with lock:
+                                errs[0] += 1
+                        else:
+                            with lock:
+                                lat.append(dt)
+                    except Exception:
+                        with lock:
+                            errs[0] += 1
+            finally:
+                _THREAD_LOCAL.request_timeout = prev_tmo
+
+        threads = [threading.Thread(target=_worker, args=(k,)) for k in range(conc)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        st = _sla_run_stats(lat, errs[0], lim)
+        st["latencies_s"] = lat
+        return st
+
+    def _run(n: int, fn, total: int | None = None, *, limit: float | None = None) -> _ConcurrentResult:
+        lim = float(limit) if limit is not None else (float(request_limit) if request_limit is not None else 10.0)
+        st = _exec(n, fn, total, lim)
+        return _ConcurrentResult(st, limit=lim, rerun_fn=lambda l2: _exec(n, fn, total, l2))
+
+    def _from_samples(latencies_s: list[float], errors: int = 0, limit: float | None = None, rerun_samples=None) -> _ConcurrentResult:
+        lim = float(limit) if limit is not None else (float(request_limit) if request_limit is not None else 10.0)
+        st = _sla_run_stats(list(latencies_s), int(errors), lim)
+        st["latencies_s"] = list(latencies_s)
+        rerun = None
+        if rerun_samples is not None:
+            def _rr(l2):
+                r_lat, r_err = rerun_samples()
+                s2 = _sla_run_stats(list(r_lat), int(r_err), l2)
+                s2["latencies_s"] = list(r_lat)
+                return s2
+            rerun = _rr
+        return _ConcurrentResult(st, limit=lim, rerun_fn=rerun)
+
+    _run.stats = lambda latencies_s, errors=0, limit=None: _sla_run_stats(
+        list(latencies_s), int(errors), float(limit) if limit is not None else (float(request_limit) if request_limit is not None else 10.0)
+    )
+    _run.from_samples = _from_samples
+    return _run
 
 
 @pytest.fixture
