@@ -1,0 +1,469 @@
+#!/usr/bin/env python3
+"""V1.3.6 B3 T12 (K12.4): Isolated hardened Docker score-lab runner.
+
+Usage: bin/run sl -- bin/score-lab <stage_n>
+
+Allowed seats: core-builder, craft-reviewer (plus operator/factory-bot).
+Hard invariants:
+  - Python 3.10.12 compatible.
+  - Runner stdout/stderr discarded unread (DEVNULL) — anti-exfiltration.
+  - Only /out/score.json validated by strict numeric whitelist (`scorelab.validate`).
+  - All subprocess envs scrubbed of secrets + OPENCODE_SERVER_PASSWORD.
+  - Never writes to the repo; receipt written only to $DF_STATE/receipts/<N>-score-lab.json.
+  - Sweeps all containers, networks, and images labeled darkfactory.run=score-<id>
+    on normal exit, timeout, SIGINT, and SIGTERM.
+"""
+from __future__ import annotations
+
+import hashlib
+import importlib.util as _ilu
+import json
+import os
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+
+_HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path[:0] = [os.path.join(_HERE, "lib")]
+
+from dfref import gitops  # noqa: E402
+from dfref.atomic import read_json  # noqa: E402
+try:
+    from dfref import seatctx  # noqa: E402
+except ImportError:
+    if "dfref.seatctx" in sys.modules:
+        seatctx = sys.modules["dfref.seatctx"]
+    else:
+        _sc_path = os.path.join(_HERE, "lib", "dfref", "seatctx.py")
+        _sc_spec = _ilu.spec_from_file_location("dfref.seatctx", _sc_path)
+        seatctx = _ilu.module_from_spec(_sc_spec)
+        sys.modules["dfref.seatctx"] = seatctx
+        _sc_spec.loader.exec_module(seatctx)
+from dfturn import releasegate, scorelab, secretscan  # noqa: E402
+
+
+class _Interrupted(BaseException):
+    def __init__(self, signum: int) -> None:
+        self.signum = signum
+
+
+def _scrubbed_env(extra: dict[str, str] | None = None) -> dict[str, str]:
+    env = secretscan.without_secret_names(dict(os.environ))
+    env.pop("OPENCODE_SERVER_PASSWORD", None)
+    if extra:
+        env.update(extra)
+    return env
+
+
+def _config_dict() -> dict:
+    cfg_path = seatctx.trusted_env("DF_CONFIG", "/opt/darkfactory/config.json") or "/opt/darkfactory/config.json"
+    doc = read_json(cfg_path, {}) or {}
+    return doc if isinstance(doc, dict) else {}
+
+
+def _allow_build_net() -> bool:
+    v = (seatctx.trusted_env("DF_ALLOW_BUILD_NET", "") or "").strip()
+    if v in ("1", "true", "yes"):
+        return True
+    if v in ("0", "false", "no"):
+        return False
+    return _config_dict().get("allow_build_net") is True
+
+
+def _kill_proc_group(proc: subprocess.Popen | None, grace_s: float = 2.0) -> None:
+    if proc is None or proc.poll() is not None:
+        return
+    try:
+        os.killpg(proc.pid, signal.SIGTERM)
+    except ProcessLookupError:
+        return
+    try:
+        proc.wait(timeout=grace_s)
+        return
+    except subprocess.TimeoutExpired:
+        pass
+    try:
+        os.killpg(proc.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+    try:
+        proc.wait(timeout=2.0)
+    except subprocess.TimeoutExpired:
+        pass
+
+
+def _resolve_non_root_user(image: str) -> str:
+    try:
+        p = subprocess.run(
+            ["docker", "image", "inspect", "--format", "{{.Config.User}}", image],
+            env=_scrubbed_env(),
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+        u = (p.stdout or "").strip() if p.returncode == 0 else ""
+    except (OSError, subprocess.SubprocessError):
+        u = ""
+    if not u or u in ("root", "0", "0:0"):
+        return "65532:65532"
+    return u
+
+
+def _sweep_run(run_id: str, cand_name: str, net_name: str) -> None:
+    env = _scrubbed_env()
+    lbl = f"label=darkfactory.run={run_id}"
+    try:
+        p = subprocess.run(["docker", "ps", "-aq", "--filter", lbl], env=env, capture_output=True, text=True, timeout=20)
+        cids = [ln.strip() for ln in (p.stdout or "").splitlines() if ln.strip()] if p.returncode == 0 else []
+    except (OSError, subprocess.SubprocessError):
+        cids = []
+    if cand_name and cand_name not in cids:
+        cids.append(cand_name)
+    for cid in cids:
+        try:
+            subprocess.run(["docker", "rm", "-f", cid], env=env, capture_output=True, timeout=30)
+        except (OSError, subprocess.SubprocessError):
+            pass
+    try:
+        p = subprocess.run(["docker", "network", "ls", "-q", "--filter", lbl], env=env, capture_output=True, text=True, timeout=20)
+        nets = [ln.strip() for ln in (p.stdout or "").splitlines() if ln.strip()] if p.returncode == 0 else []
+    except (OSError, subprocess.SubprocessError):
+        nets = []
+    if net_name and net_name not in nets:
+        nets.append(net_name)
+    for net in nets:
+        try:
+            subprocess.run(["docker", "network", "rm", net], env=env, capture_output=True, timeout=30)
+        except (OSError, subprocess.SubprocessError):
+            pass
+    try:
+        p = subprocess.run(["docker", "images", "-q", "--filter", lbl], env=env, capture_output=True, text=True, timeout=20)
+        imgs = [ln.strip() for ln in (p.stdout or "").splitlines() if ln.strip()] if p.returncode == 0 else []
+    except (OSError, subprocess.SubprocessError):
+        imgs = []
+    for iid in imgs:
+        try:
+            subprocess.run(["docker", "rmi", "-f", iid], env=env, capture_output=True, timeout=60)
+        except (OSError, subprocess.SubprocessError):
+            pass
+
+
+def _write_receipt(state: str, stage: int, rec: dict) -> None:
+    raw = json.dumps(rec, indent=2, sort_keys=True) + "\n"
+    safe = secretscan.safe_json_text(raw)
+    master_dir = os.path.join(state, "receipts")
+    os.makedirs(master_dir, exist_ok=True)
+    master_path = os.path.join(master_dir, f"{stage}-score-lab.json")
+    tmp = f"{master_path}.{os.getpid()}.tmp"
+    with open(tmp, "wb") as f:
+        f.write(safe.encode("utf-8"))
+    os.replace(tmp, master_path)
+
+
+def _stage_tree(repo: str, stage: int) -> str | None:
+    stage_dir = os.path.join(repo, f"stage-{stage}")
+    if os.path.isdir(stage_dir):
+        try:
+            t = gitops.tree_of_worktree(repo, f"stage-{stage}")
+            if t:
+                return t
+        except Exception:
+            pass
+    return releasegate.stage_tree_sha(repo, stage)
+
+
+def _stage_health(repo: str, stage: int) -> str:
+    st = releasegate.read_stage_state(repo, stage)
+    h = st.get("health") if isinstance(st, dict) else None
+    if isinstance(h, str) and h.strip() and h.strip() != "unspecified":
+        return h.strip()
+    return "/health"
+
+
+def main(argv: list[str]) -> int:
+    try:
+        seatctx.check_seat_identity()
+    except (seatctx.SeatIdentityMismatch, seatctx.SeatCtxTamper) as exc:
+        print(f"REFUSED: {exc}", file=sys.stderr)
+        return 3
+
+    seat = (seatctx.trusted_env("DF_SEAT", "") or "").strip()
+    if seat and seat not in ("core-builder", "craft-reviewer", "operator", "factory-bot"):
+        print(f"DENIED: only core-builder and craft-reviewer may run bin/score-lab (DF_SEAT={seat})", file=sys.stderr)
+        return 126
+
+    if len(argv) != 1 or not argv[0].isdigit() or int(argv[0]) < 1:
+        print("usage: bin/score-lab <stage_n>", file=sys.stderr)
+        return 2
+
+    stage = int(argv[0])
+    repo = seatctx.trusted_env("DF_REPO", os.getcwd()) or os.getcwd()
+    state = seatctx.trusted_env("DF_STATE", "/var/factory") or "/var/factory"
+    runner_image = seatctx.trusted_env("DF_RUNNER_IMAGE", "df-runner:v1") or "df-runner:v1"
+    try:
+        timeout_s = max(1, int(seatctx.trusted_env("DF_SCORE_LAB_TIMEOUT", "180") or "180"))
+    except ValueError:
+        timeout_s = 180
+
+    t0 = time.monotonic()
+    tree_sha = _stage_tree(repo, stage)
+    eval_path = os.path.join(state, "inbox", f"evaluator-stage-{stage}")
+
+    if not os.path.isfile(eval_path):
+        rec = {
+            "schema": "df.score-lab/1",
+            "stage": stage,
+            "status": "UNAVAILABLE",
+            "evaluator_sha256": None,
+            "stage_tree": tree_sha,
+            "duration_s": round(time.monotonic() - t0, 3),
+        }
+        _write_receipt(state, stage, rec)
+        print(scorelab.summary_line("UNAVAILABLE"))
+        return 0
+
+    eval_bytes = open(eval_path, "rb").read()
+    eval_sha = hashlib.sha256(eval_bytes).hexdigest()
+    stage_dir = os.path.join(repo, f"stage-{stage}")
+    if not tree_sha or not os.path.isdir(stage_dir) or not os.path.isfile(os.path.join(stage_dir, "Dockerfile")):
+        rec = {
+            "schema": "df.score-lab/1",
+            "stage": stage,
+            "status": "BUILD_FAILED",
+            "evaluator_sha256": eval_sha,
+            "stage_tree": tree_sha,
+            "duration_s": round(time.monotonic() - t0, 3),
+        }
+        _write_receipt(state, stage, rec)
+        print(scorelab.summary_line("BUILD_FAILED"))
+        return 0
+
+    run_id = f"score-{stage}-{os.getpid()}-{int(time.time() * 1000) % 100000}"
+    net_name = f"df-net-{run_id}"
+    cand_name = f"df-cand-{run_id}"
+    cand_tag = f"df-cand:{tree_sha[:16]}"
+    tmp_out = tempfile.mkdtemp(prefix=f"df-score-s{stage}-")
+    os.chmod(tmp_out, 0o777)
+
+    active_proc: dict[str, subprocess.Popen | None] = {"proc": None}
+    interrupted = {"sig": None}
+
+    def _on_signal(signum, _frame):
+        interrupted["sig"] = signum
+        _kill_proc_group(active_proc["proc"], grace_s=1.0)
+        raise _Interrupted(signum)
+
+    prev_int = signal.signal(signal.SIGINT, _on_signal)
+    prev_term = signal.signal(signal.SIGTERM, _on_signal)
+
+    status = "ERROR"
+    norm: dict | None = None
+
+    try:
+        # 1. Build candidate image if not present
+        r_ins = subprocess.run(
+            ["docker", "image", "inspect", cand_tag],
+            env=_scrubbed_env(),
+            capture_output=True,
+            timeout=20,
+        )
+        if r_ins.returncode != 0:
+            airgap = os.path.join(repo, "bin", "lib", "airgap.sh")
+            build_env = _scrubbed_env({"DF_ALLOW_BUILD_NET": "1" if _allow_build_net() else "0"})
+            r_b = subprocess.run(
+                [airgap, "build", stage_dir, cand_tag],
+                env=build_env,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=600,
+            )
+            if r_b.returncode != 0:
+                status = "BUILD_FAILED"
+                raise StopIteration()
+
+        # 2. Create isolated internal network
+        r_net = subprocess.run(
+            ["docker", "network", "create", "--internal", "--label", f"darkfactory.run={run_id}", net_name],
+            env=_scrubbed_env(),
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        if r_net.returncode != 0:
+            status = "ERROR"
+            raise StopIteration()
+
+        # 3. Start candidate container on internal network as alias `cand`
+        cand_user = _resolve_non_root_user(cand_tag)
+        r_cand = subprocess.run(
+            [
+                "docker", "run", "-d",
+                "--name", cand_name,
+                "--label", f"darkfactory.run={run_id}",
+                "--network", net_name,
+                "--network-alias", "cand",
+                "--cpus", "2",
+                "--memory", "2g",
+                "--pids-limit", "512",
+                "--cap-drop", "ALL",
+                "--security-opt", "no-new-privileges",
+                "--user", cand_user,
+                "-e", "PORT=8080",
+                cand_tag,
+            ],
+            env=_scrubbed_env(),
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        if r_cand.returncode != 0:
+            status = "ERROR"
+            raise StopIteration()
+
+        # 4. Wait for candidate HTTP readiness before launching evaluator
+        health_path = _stage_health(repo, stage)
+        probe_code = "\n".join([
+            "import http.client, socket, sys, time",
+            "h = sys.argv[1]",
+            "dl = time.time() + 20.0",
+            "while time.time() < dl:",
+            "    try:",
+            "        if h == 'tcp':",
+            "            s = socket.create_connection(('cand', 8080), timeout=1.0)",
+            "            s.close()",
+            "            sys.exit(0)",
+            "        p = h if h.startswith('/') else '/' + h",
+            "        c = http.client.HTTPConnection('cand', 8080, timeout=1.5)",
+            "        c.request('GET', p)",
+            "        r = c.getresponse()",
+            "        r.read()",
+            "        c.close()",
+            "        if 200 <= r.status < 500:",
+            "            sys.exit(0)",
+            "    except Exception:",
+            "        pass",
+            "    time.sleep(0.2)",
+            "sys.exit(1)",
+        ])
+        r_ready = subprocess.run(
+            [
+                "docker", "run", "--rm",
+                "--label", f"darkfactory.run={run_id}",
+                "--network", net_name,
+                "--cap-drop", "ALL",
+                "--security-opt", "no-new-privileges",
+                "--read-only",
+                "--tmpfs", "/tmp:rw,size=64m",
+                "--user", "65532:65532",
+                "--entrypoint", "python3",
+                runner_image,
+                "-c", probe_code, health_path,
+            ],
+            env=_scrubbed_env(),
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=30,
+        )
+        if r_ready.returncode != 0:
+            status = "ERROR"
+            raise StopIteration()
+
+        # 5. Run evaluator in strictly hardened runner; stdout/stderr discarded unread (DEVNULL)
+        runner_user = _resolve_non_root_user(runner_image)
+        runner_cmd = [
+            "docker", "run", "--rm",
+            "--label", f"darkfactory.run={run_id}",
+            "--network", net_name,
+            "--cpus", "2",
+            "--memory", "2g",
+            "--pids-limit", "512",
+            "--cap-drop", "ALL",
+            "--security-opt", "no-new-privileges",
+            "--read-only",
+            "--tmpfs", "/tmp:rw,size=256m",
+            "--user", runner_user,
+            "-e", "TARGET_BASE_URL=http://cand:8080",
+            "-e", f"STAGE={stage}",
+            "-e", "SCORE_OUT=/out/score.json",
+            "-e", "PYTHONDONTWRITEBYTECODE=1",
+            "-v", f"{os.path.realpath(eval_path)}:/eval/evaluator.py:ro",
+            "-v", f"{tmp_out}:/out",
+            "--entrypoint", "python3",
+            runner_image,
+            "/eval/evaluator.py",
+        ]
+        proc = subprocess.Popen(
+            runner_cmd,
+            env=_scrubbed_env(),
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+        active_proc["proc"] = proc
+        try:
+            rc = proc.wait(timeout=timeout_s)
+        except subprocess.TimeoutExpired:
+            _kill_proc_group(proc, grace_s=1.0)
+            status = "TIMEOUT"
+            raise StopIteration()
+        finally:
+            active_proc["proc"] = None
+
+        if rc != 0:
+            status = "EVALUATOR_FAILED"
+            raise StopIteration()
+
+        out_file = os.path.join(tmp_out, "score.json")
+        if not os.path.isfile(out_file):
+            status = "INVALID_OUTPUT"
+            raise StopIteration()
+
+        with open(out_file, "rb") as f:
+            raw = f.read(scorelab.MAX_BYTES + 1)
+        ok, res = scorelab.validate(raw)
+        if not ok or not isinstance(res, dict):
+            status = "INVALID_OUTPUT"
+            raise StopIteration()
+        status = "PASS"
+        norm = res
+    except StopIteration:
+        pass
+    except _Interrupted:
+        status = "ERROR"
+    except (OSError, subprocess.SubprocessError):
+        status = "ERROR"
+    finally:
+        signal.signal(signal.SIGINT, prev_int)
+        signal.signal(signal.SIGTERM, prev_term)
+        _kill_proc_group(active_proc["proc"], grace_s=1.0)
+        _sweep_run(run_id, cand_name, net_name)
+        shutil.rmtree(tmp_out, ignore_errors=True)
+
+    rec: dict = {
+        "schema": "df.score-lab/1",
+        "stage": stage,
+        "status": status,
+        "evaluator_sha256": eval_sha,
+        "stage_tree": tree_sha,
+        "duration_s": round(time.monotonic() - t0, 3),
+    }
+    if norm is not None:
+        rec["normalized"] = norm
+        rec["value"] = norm["value"]
+        if "baseline_value" in norm:
+            rec["baseline_value"] = norm["baseline_value"]
+            rec["delta"] = scorelab._sig6(norm["value"] - norm["baseline_value"])
+
+    _write_receipt(state, stage, rec)
+    print(scorelab.summary_line(status, norm))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

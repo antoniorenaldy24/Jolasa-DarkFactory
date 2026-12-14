@@ -17,7 +17,8 @@ import re
 import subprocess
 from typing import Any
 
-from dfturn import plan, protocol, secretscan
+from dfref.paths import state_dir
+from dfturn import plan, protocol, scorelab, secretscan
 
 MAX_HANDOFF_CHARS = 24000
 TRUNC_NOTICE = "\n...[handoff truncated at 24000 chars; full artifacts in repo]"
@@ -466,6 +467,9 @@ def build_handoff(
                     sort_keys=True,
                 )
             )
+        sl_line = scorelab.handoff_line(repo, state_dir(), stage)
+        if sl_line:
+            lines.append(sl_line)
 
     elif act in ("CRAFT_POLISH", "CRAFT_APPROVED"):
         craft_md = _git_show_file(repo, sha, f"review/stage-{stage}/craft-review.md")
@@ -485,6 +489,9 @@ def build_handoff(
         if wo_order:
             lines.append("Work orders: " + ", ".join(wo_order))
         lines.extend(_release_check_summary(repo, sha, stage))
+        sl_line = scorelab.handoff_line(repo, state_dir(), stage)
+        if sl_line:
+            lines.append(sl_line)
         report_md = _git_show_file(repo, sha, f"plan/stage-{stage}/report.md")
         if report_md and report_md.strip():
             lines.append("Stage report:")

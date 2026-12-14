@@ -132,6 +132,49 @@ def _config(config_path: str | None = None) -> dict:
     return read_json(_config_path(config_path), {}) or {}
 
 
+def _materialize_evaluator(stage: int, text: str) -> str:
+    inbox_dir = os.path.join(state_dir(), "inbox")
+    os.makedirs(inbox_dir, exist_ok=True)
+    dst = os.path.join(inbox_dir, f"evaluator-stage-{stage}")
+    tmp = f"{dst}.{os.getpid()}.tmp"
+    with open(tmp, "wb") as f:
+        f.write(text.encode("utf-8"))
+    os.chmod(tmp, 0o444)
+    os.replace(tmp, dst)
+    return dst
+
+
+def _resolve_queued_evaluator_path(last_n: int, head_q: dict | None) -> str | None:
+    for k in range(last_n, 0, -1):
+        meta = read_json(os.path.join(state_dir(), "inbox", f"dispatch-stage-{k}.meta.json"), {}) or {}
+        if isinstance(meta, dict) and isinstance(meta.get("evaluator_path"), str) and meta["evaluator_path"]:
+            return meta["evaluator_path"]
+    ev_q = (head_q or {}).get("evaluator") if isinstance(head_q, dict) else None
+    if isinstance(ev_q, dict) and isinstance(ev_q.get("path"), str) and ev_q["path"]:
+        return ev_q["path"]
+    return None
+
+
+def _check_queued_evaluator(last_n: int, st: dict, head_q: dict, roots: list[str]) -> tuple[str | None, dict | None]:
+    """Re-load queued evaluator and verify sha256 matches original queue metadata.
+    Returns (eval_text, eval_info) or (None, None) if no evaluator; raises SpecFileError('evaluator changed since queue')."""
+    ev_meta = head_q.get("evaluator") if isinstance(head_q, dict) else None
+    if not isinstance(ev_meta, dict):
+        ev_meta = st.get("evaluator") if isinstance(st, dict) else None
+    if not isinstance(ev_meta, dict) or not ev_meta.get("sha256"):
+        return None, None
+    ev_path = _resolve_queued_evaluator_path(last_n, head_q)
+    if not ev_path:
+        raise specfile.SpecFileError("evaluator changed since queue")
+    try:
+        ev_text, ev_info = specfile.load(ev_path, roots)
+    except specfile.SpecFileError:
+        raise specfile.SpecFileError("evaluator changed since queue") from None
+    if ev_info.get("sha256") != ev_meta.get("sha256"):
+        raise specfile.SpecFileError("evaluator changed since queue")
+    return ev_text, ev_info
+
+
 def _kickoff_roots() -> list[str]:
     """Directories a SPEC_FILE dispatch may name (V1.3.4 T8): DF_KICKOFF_ROOTS (os.pathsep
     separated) when set, else config.json `kickoff_roots`."""
@@ -2150,16 +2193,21 @@ def _cmd_begin_impl() -> tuple[str, int]:
                     return _format_no_reply(f"stage {next_n - 1} blocked and not claimed"), 0
             head_q = q_list[0]
             roots = _kickoff_roots()
+            eval_text = None
+            eval_info = None
             try:
                 st_now = specfile.stat_spec(head_q["path"], roots)
                 if st_now["bytes"] != head_q.get("bytes") or st_now["mtime_ns"] != head_q.get("mtime_ns"):
                     raise specfile.SpecFileError("spec changed since queue")
                 dispatch_raw, spec_info = specfile.load(head_q["path"], roots)
+                eval_text, eval_info = _check_queued_evaluator(next_n - 1, prev_st, head_q, roots)
             except specfile.SpecFileError as exc:
                 outbox.set_slot(seat, dkey, "NO_REPLY")
                 _record_turn(seat, {"seat": seat, "key": dkey, "mode": "NO_REPLY", "message_id": msg_id, "began": time.time()})
                 _log_spec_file(f"REFUSED stage={next_n} message={msg_id} reason={exc}")
                 return _format_no_reply(f"SPEC_FILE refused: {exc}"), 0
+            if eval_text is not None and eval_info is not None:
+                _materialize_evaluator(next_n, eval_text)
             dtag = inbox.dispatch_tag(dispatch_raw)
             disp_path = inbox.save_dispatch(next_n, dispatch_raw)
             stage_init_sha = gitops.stage_init(repo, next_n) if next_n > 1 else None
@@ -2191,6 +2239,7 @@ def _cmd_begin_impl() -> tuple[str, int]:
                 "dispatch_tag": dtag,
                 "dispatch_message_id": msg_id,
                 "dispatch_source": spec_info,
+                "evaluator": eval_info,
                 "spec_queue": q_list[1:],
                 "queue_run": True,
                 "queue_opened": True,
@@ -2254,12 +2303,16 @@ def _cmd_begin_impl() -> tuple[str, int]:
                     _record_turn(seat, {"seat": seat, "key": dkey, "mode": "NO_REPLY", "message_id": msg_id, "began": time.time()})
                     return _format_no_reply(f"dispatch {dkey} already answered"), 0
 
-                # V1.3.4 T8 + V1.3.6 B2 T6: `SPEC_FILE: <path>` (1..8 lines) validated before any side effect;
-                # specs[1:] are validated with os.stat ONLY (0 bytes read).
+                # V1.3.4 T8 + V1.3.6 B2 T6 + B3 T12: `SPEC_FILE:` (1..8) + optional `EVALUATOR:` (0..1),
+                # validated completely before any side effect.
                 spec_info = None
+                eval_text = None
+                eval_info = None
                 spec_queue: list[dict] = []
                 try:
-                    spec_paths = specfile.requested_paths(body)
+                    directives = specfile.parse_dispatch_directives(body)
+                    spec_paths = directives["spec_paths"]
+                    eval_path = directives["evaluator_path"]
                     if spec_paths:
                         roots = _kickoff_roots()
                         seen_real: set[str] = set()
@@ -2270,12 +2323,24 @@ def _cmd_begin_impl() -> tuple[str, int]:
                             seen_real.add(rp)
                         queued_stats = [specfile.stat_spec(sp, roots) for sp in spec_paths[1:]]
                         dispatch_raw, spec_info = specfile.load(spec_paths[0], roots)
+                        if eval_path:
+                            eval_text, eval_info = specfile.load(eval_path, roots)
+                        pub_ev = (
+                            {
+                                "file": os.path.basename(eval_info["path"]),
+                                "bytes": eval_info["bytes"],
+                                "sha256": eval_info["sha256"],
+                            }
+                            if eval_info is not None
+                            else None
+                        )
                         spec_queue = [
                             {
                                 "stage": n + idx,
                                 "path": st_q["path"],
                                 "bytes": st_q["bytes"],
                                 "mtime_ns": st_q["mtime_ns"],
+                                **({"evaluator": dict(pub_ev)} if pub_ev is not None else {}),
                             }
                             for idx, st_q in enumerate(queued_stats, start=1)
                         ]
@@ -2287,6 +2352,8 @@ def _cmd_begin_impl() -> tuple[str, int]:
                     return _format_no_reply(f"SPEC_FILE refused: {exc}"), 0
                 if spec_info is None:
                     dispatch_raw = body
+                if eval_text is not None and eval_info is not None:
+                    _materialize_evaluator(n, eval_text)
                 disp_path = inbox.save_dispatch(n, dispatch_raw)
                 stage_init_sha = gitops.stage_init(repo, n) if n > 1 else None
                 if prev_turn.get("key") != dkey:
@@ -2318,6 +2385,7 @@ def _cmd_begin_impl() -> tuple[str, int]:
                     "dispatch_tag": dtag,
                     "dispatch_message_id": msg_id,
                     "dispatch_source": spec_info,
+                    "evaluator": eval_info,
                     "spec_queue": spec_queue,
                     "queue_run": bool(spec_queue),
                     "stage_opened_at": round(time.time(), 3),
@@ -2830,9 +2898,10 @@ def cmd_commit(argv: list[str]) -> tuple[str, int]:
             if turn.get("queue_run") or turn.get("spec_queue"):
                 new_state["spec_queue"] = list(turn.get("spec_queue") or [])
                 new_state["queue_run"] = True
+            meta_doc: dict = {}
             if turn.get("dispatch_source"):
                 src_raw = dict(turn["dispatch_source"])
-                write_json(os.path.join(state_dir(), "inbox", f"dispatch-stage-{n}.meta.json"), src_raw)
+                meta_doc.update(src_raw)
                 pub_src = {
                     "file": os.path.basename(str(src_raw.get("path") or src_raw.get("file") or "")),
                     "bytes": src_raw.get("bytes"),
@@ -2840,6 +2909,18 @@ def cmd_commit(argv: list[str]) -> tuple[str, int]:
                     "redacted": bool(src_raw.get("redacted", False)),
                 }
                 new_state["dispatch_source"] = pub_src  # V1.3.5: omit host absolute path from committed state.json
+            if turn.get("evaluator"):
+                ev_raw = dict(turn["evaluator"])
+                meta_doc["evaluator_path"] = ev_raw.get("path")
+                meta_doc["evaluator_bytes"] = ev_raw.get("bytes")
+                meta_doc["evaluator_sha256"] = ev_raw.get("sha256")
+                new_state["evaluator"] = {
+                    "file": os.path.basename(str(ev_raw.get("path") or ev_raw.get("file") or "")),
+                    "bytes": ev_raw.get("bytes"),
+                    "sha256": ev_raw.get("sha256"),
+                }
+            if meta_doc:
+                write_json(os.path.join(state_dir(), "inbox", f"dispatch-stage-{n}.meta.json"), meta_doc)
             state_rel = f"plan/stage-{n}/state.json"
             _write_repo_file(repo, state_rel, json.dumps(new_state, indent=2) + "\n")
             paths = [ledger_rel, wo_rel, disp_rel, state_rel]
@@ -3547,6 +3628,19 @@ def cmd_emergency(reason_override: str | None = None, evidence_override: str | N
             if turn.get("queue_run") or turn.get("spec_queue"):
                 st_block["spec_queue"] = list(turn.get("spec_queue") or [])
                 st_block["queue_run"] = True
+            if turn.get("evaluator"):
+                ev_raw = dict(turn["evaluator"])
+                st_block["evaluator"] = {
+                    "file": os.path.basename(str(ev_raw.get("path") or ev_raw.get("file") or "")),
+                    "bytes": ev_raw.get("bytes"),
+                    "sha256": ev_raw.get("sha256"),
+                }
+                meta_p = os.path.join(state_dir(), "inbox", f"dispatch-stage-{n}.meta.json")
+                meta_doc = read_json(meta_p, {}) or {}
+                meta_doc["evaluator_path"] = ev_raw.get("path")
+                meta_doc["evaluator_bytes"] = ev_raw.get("bytes")
+                meta_doc["evaluator_sha256"] = ev_raw.get("sha256")
+                write_json(meta_p, meta_doc)
             state_rel = f"plan/stage-{n}/state.json"
             report_rel = f"plan/stage-{n}/report.md"
             disp_rel = f"plan/stage-{n}/dispatch.md"
@@ -3654,9 +3748,10 @@ def inspect_queue_state(repo: str) -> dict:
             "tail": q[1:],
             "dispatch_author": st.get("dispatch_author"),
         }
-    # status == "DONE": check stat integrity before advancing
+    # status == "DONE": check spec stat & queued evaluator sha integrity before advancing
+    roots = _kickoff_roots()
     try:
-        st_now = specfile.stat_spec(head_q["path"], _kickoff_roots())
+        st_now = specfile.stat_spec(head_q["path"], roots)
         if st_now["bytes"] != head_q.get("bytes") or st_now["mtime_ns"] != head_q.get("mtime_ns"):
             return {
                 "action": "SPEC_CHANGED",
@@ -3671,6 +3766,16 @@ def inspect_queue_state(repo: str) -> dict:
             "stage": last_n,
             "next_stage": next_n,
             "stop_reason": "spec changed since queue",
+            "dispatch_author": st.get("dispatch_author"),
+        }
+    try:
+        _check_queued_evaluator(last_n, st, head_q, roots)
+    except specfile.SpecFileError:
+        return {
+            "action": "SPEC_CHANGED",
+            "stage": last_n,
+            "next_stage": next_n,
+            "stop_reason": "evaluator changed since queue",
             "dispatch_author": st.get("dispatch_author"),
         }
     return {

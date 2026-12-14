@@ -1232,12 +1232,16 @@ class DarkFactoryAdapter(OpencodeAdapter):
                 st_label = str(rec.get("status") or f"rc={rc}")
                 if isinstance(cs, int) and not isinstance(cs, bool) and cs >= n and rc == 0:
                     try:
-                        st_now = df_specfile.stat_spec(head_q["path"], df_engine._kickoff_roots())
+                        roots = df_engine._kickoff_roots()
+                        st_now = df_specfile.stat_spec(head_q["path"], roots)
                         if st_now["bytes"] != head_q.get("bytes") or st_now["mtime_ns"] != head_q.get("mtime_ns"):
                             raise df_specfile.SpecFileError("spec changed since queue")
-                    except df_specfile.SpecFileError:
-                        self._log_jsonl("queue_stop", f"S{n}", message="spec changed since queue")
-                        await self._emit_and_post_final_report(room_id, "spec changed since queue", tools=tools_override)
+                        prev_st = df_engine._head_stages(self._repo).get(n) or {}
+                        df_engine._check_queued_evaluator(n, prev_st, head_q, roots)
+                    except df_specfile.SpecFileError as exc:
+                        stop_msg = str(exc) if "evaluator" in str(exc) else "spec changed since queue"
+                        self._log_jsonl("queue_stop", f"S{n}", message=stop_msg)
+                        await self._emit_and_post_final_report(room_id, stop_msg, tools=tools_override)
                         return "spec_changed"
                     stages_map = rec.get("stages") if isinstance(rec.get("stages"), dict) else {}
                     passed = sum(1 for v in stages_map.values() if str(v).lower() == "pass")

@@ -63,6 +63,52 @@ def requested_paths(body, max_specs=MAX_QUEUE_SPECS):
     return paths
 
 
+def parse_dispatch_directives(body, max_specs=MAX_QUEUE_SPECS):
+    """V1.3.6 B3 T12 (K12.1): parse 1-8 `SPEC_FILE:` lines + 0-1 `EVALUATOR:` line in any order.
+    Returns `{"spec_paths": [...], "evaluator_path": str | None}` (empty/None for inline dispatch).
+    Raises SpecFileError on >1 EVALUATOR, EVALUATOR without SPEC_FILE, empty/relative path, duplicates, or mixed prose."""
+    lines = _clean_lines(body)
+    if not lines:
+        return {"spec_paths": [], "evaluator_path": None}
+    spec_hits = [l for l in lines if l.startswith(SPEC_FILE_PREFIX)]
+    eval_hits = [l for l in lines if l.upper().startswith(EVALUATOR_PREFIX)]
+    if not spec_hits and not eval_hits:
+        return {"spec_paths": [], "evaluator_path": None}
+    if len(spec_hits) + len(eval_hits) != len(lines):
+        raise SpecFileError(
+            "a SPEC_FILE dispatch may contain only directive lines "
+            "(single line or 1-8 SPEC_FILE and 0-1 EVALUATOR); put everything else in the file"
+        )
+    if eval_hits and not spec_hits:
+        raise SpecFileError("EVALUATOR: requires at least one SPEC_FILE: line")
+    if len(eval_hits) > 1:
+        raise SpecFileError(f"at most 1 EVALUATOR: line is allowed per dispatch (got {len(eval_hits)})")
+    if len(spec_hits) > max_specs:
+        raise SpecFileError(f"at most {max_specs} SPEC_FILE lines are allowed per dispatch (got {len(spec_hits)})")
+    spec_paths = []
+    seen = set()
+    for line in spec_hits:
+        p = line[len(SPEC_FILE_PREFIX):].strip()
+        if not p:
+            raise SpecFileError("SPEC_FILE names no path")
+        if not os.path.isabs(p):
+            raise SpecFileError(f"SPEC_FILE path must be absolute: {p}")
+        norm = os.path.normpath(p)
+        if norm in seen:
+            raise SpecFileError(f"duplicate SPEC_FILE path: {p}")
+        seen.add(norm)
+        spec_paths.append(p)
+    evaluator_path = None
+    if eval_hits:
+        ep = eval_hits[0][len(EVALUATOR_PREFIX):].strip()
+        if not ep:
+            raise SpecFileError("EVALUATOR names no path")
+        if not os.path.isabs(ep):
+            raise SpecFileError(f"EVALUATOR path must be absolute: {ep}")
+        evaluator_path = ep
+    return {"spec_paths": spec_paths, "evaluator_path": evaluator_path}
+
+
 def requested_path(body):
     """None for an ordinary dispatch; the path for a single-line `SPEC_FILE: <path>`.
     Kept compatible with V1.3.4 single-line callers."""
@@ -115,8 +161,12 @@ def load(path, roots, max_bytes=MAX_SPEC_BYTES):
     real = os.path.realpath(path)
     if not any(_inside(real, r) for r in roots):
         raise SpecFileError(f"{path} is outside the kickoff roots ({', '.join(roots)})")
-    if not os.path.isfile(real):
-        raise SpecFileError(f"{path} is not a readable file")
+    try:
+        st_info = os.stat(real)
+    except OSError as exc:
+        raise SpecFileError(f"{path} is not a readable file ({exc})") from None
+    if not stat.S_ISREG(st_info.st_mode):
+        raise SpecFileError(f"{path} is not a readable file (not a regular file)")
     with open(real, "rb") as f:
         data = f.read(max_bytes + 1)
     if not data:
