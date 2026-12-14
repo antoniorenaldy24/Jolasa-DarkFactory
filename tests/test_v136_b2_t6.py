@@ -108,8 +108,8 @@ def _seed_closed_stage(
         "retest_reqs": [],
         "last_accepted_sha": "a" * 40,
         "dispatch_message_id": f"m-s{stage}",
-        "dispatched_at": 1000.0,
-        "closed_at": 1045.5,
+        "stage_opened_at": 1000.0,
+        "stage_ended_at": 1045.5,
         "craft_review": "APPROVED" if status == "DONE" else "SKIPPED",
         "wo_order": ["WO-01"],
         "wo": {
@@ -587,9 +587,11 @@ def test_t6_07_blocked_mid_queue_release_check_decision(tmp_path, monkeypatch):
             "stages": {"1": "pass" if claimed else "fail"},
         }
         rc_code = 1 if status == "ERROR" else 0
+        env_dump = os.path.join(state, "rc_env_keys.json")
         open(rc_path, "w", encoding="utf-8").write(
             "#!/usr/bin/env python3\n"
             "import json, os, sys, time\n"
+            f"open({env_dump!r}, 'w').write(json.dumps(sorted(os.environ.keys())))\n"
             f"time.sleep({sleep_s})\n"
             "st = os.environ['DF_STATE']\n"
             "os.makedirs(os.path.join(st, 'receipts'), exist_ok=True)\n"
@@ -600,14 +602,45 @@ def test_t6_07_blocked_mid_queue_release_check_decision(tmp_path, monkeypatch):
         )
         os.chmod(rc_path, 0o755)
 
+        # F1: seed dummy secrets in host adapter env and verify child release-check never receives them
+        sec_k1 = "BAND_API_" + "KEY"
+        sec_k2 = "OPENROUTER_API_" + "KEY"
+        sec_k3 = "OPENCODE_SERVER_" + "PASSWORD"
+        monkeypatch.setenv(sec_k1, "dummy-band-val")
+        monkeypatch.setenv(sec_k2, "dummy-or-val")
+        monkeypatch.setenv(sec_k3, "dummy-oc-pw")
         monkeypatch.setenv("DF_RELEASE_CHECK_TIMEOUT", "1" if sleep_s > 0 else "30")
         ad, rest = _make_lead_adapter(repo, monkeypatch, state, cfg, kroot=kroot)
 
         async def fake_super_on_turn(self_ad, messages, tools, *a, **kw):
             await tools.no_reply("stop_after_begin")
 
+        # F2: verify event loop stays responsive while release-check runs in worker thread
+        async def _run_with_heartbeat():
+            ticks = 0
+            stop_hb = asyncio.Event()
+
+            async def _hb():
+                nonlocal ticks
+                while not stop_hb.is_set():
+                    ticks += 1
+                    await asyncio.sleep(0.05)
+
+            hb_task = asyncio.create_task(_hb())
+            try:
+                out = await ad._evaluate_lead_queue(UUID_A)
+            finally:
+                stop_hb.set()
+                await hb_task
+            return out, ticks
+
         with mock.patch.object(df_adapter.OpencodeAdapter, "on_turn", new=fake_super_on_turn):
-            res = asyncio.run(ad._evaluate_lead_queue(UUID_A))
+            res, hb_ticks = asyncio.run(_run_with_heartbeat())
+
+        child_keys = set(json.loads(open(env_dump, encoding="utf-8").read()))
+        assert sec_k1 not in child_keys and sec_k2 not in child_keys and sec_k3 not in child_keys, child_keys
+        if sleep_s >= 1.0:
+            assert hb_ticks >= 5, f"event loop blocked during release-check (ticks={hb_ticks})"
 
         assert any("[QUEUE] stage 1 blocked; running release-check" in p["content"] for p in rest.posted), (case_name, rest.posted)
         if expect_advance:
@@ -961,19 +994,30 @@ def test_t6_14_release_check_selftest(tmp_path):
     )
     assert r_unav.returncode == 0 and "UNAVAILABLE" in r_unav.stdout, r_unav.stdout + r_unav.stderr
 
-    # 2. Runnable fake harness package -> PASS exit 0
+    # 2. Runnable fake harness package -> PASS exit 0 AND secrets scrubbed from harness child env (F1)
     pkg = tmp_path / "fake_harness_pkg"
     (pkg / "harness").mkdir(parents=True)
     (pkg / "harness" / "__init__.py").write_text("", encoding="utf-8")
     (pkg / "harness" / "cli.py").write_text("# mock\n", encoding="utf-8")
-    (pkg / "harness" / "__main__.py").write_text("import sys; print('usage: harness'); sys.exit(0)\n", encoding="utf-8")
+    env_out = tmp_path / "harness_child_env.json"
+    (pkg / "harness" / "__main__.py").write_text(
+        f"import json, os, sys; open({str(env_out)!r}, 'w').write(json.dumps(sorted(os.environ.keys()))); print('usage: harness'); sys.exit(0)\n",
+        encoding="utf-8",
+    )
+    sec_env = dict(base_env, DF_HARNESS_PKG=str(pkg))
+    sec_env["BAND_API_" + "KEY"] = "dummy-band-val"
+    sec_env["OPENROUTER_API_" + "KEY"] = "dummy-or-val"
+    sec_env["OPENCODE_SERVER_" + "PASSWORD"] = "dummy-oc-pw"
     r_pass = subprocess.run(
         [script, "--selftest"],
-        env=dict(base_env, DF_HARNESS_PKG=str(pkg)),
+        env=sec_env,
         capture_output=True,
         text=True,
     )
     assert r_pass.returncode == 0 and "PASS" in r_pass.stdout, r_pass.stdout + r_pass.stderr
+    h_keys = set(json.loads(env_out.read_text(encoding="utf-8")))
+    for sk in ("BAND_API_" + "KEY", "OPENROUTER_API_" + "KEY", "OPENCODE_SERVER_" + "PASSWORD"):
+        assert sk not in h_keys, f"F1 leak: {sk} reached harness child env"
 
     # 3. Broken harness package -> ERROR exit != 0
     bad_pkg = tmp_path / "bad_pkg"

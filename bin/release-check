@@ -444,7 +444,8 @@ def _cmd_selftest() -> int:
     if not harness_py:
         print(f"RELEASE_CHECK_SELFTEST: ERROR reason={py_err}")
         return 1
-    child_env = os.environ.copy()
+    child_env = secretscan.without_secret_names(dict(os.environ))
+    child_env.pop("OPENCODE_SERVER_PASSWORD", None)
     child_env["PYTHONDONTWRITEBYTECODE"] = "1"
     try:
         proc = subprocess.run(
@@ -559,7 +560,8 @@ def main(argv: list[str]) -> int:
             "--mode", "isolated",
             "--out", run_out,
         ]
-        child_env = os.environ.copy()
+        child_env = secretscan.without_secret_names(dict(os.environ))
+        child_env.pop("OPENCODE_SERVER_PASSWORD", None)
         child_env["PYTHONDONTWRITEBYTECODE"] = "1"
         proc = subprocess.Popen(
             cmd,

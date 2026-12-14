@@ -87,7 +87,7 @@ def test_t7_01_parse_ledger_sla_headers_and_validation():
         "REQUEST_LIMIT: 1.0\n"
         "CONCURRENCY_LIMIT: 50\n"
         "SLA_PROBE_PATHS: /records, /records/7\n"
-        "UI_PATHS: /, /console\n"
+        "UI_PATHS: /, /panel\n"
         + req_line
     )
     parsed, errs = parse_ledger(good)
@@ -95,7 +95,7 @@ def test_t7_01_parse_ledger_sla_headers_and_validation():
     assert parsed["request_limit"] == 1.0
     assert parsed["concurrency_limit"] == 50
     assert parsed["sla_probe_paths"] == ["/records", "/records/7"]
-    assert parsed["ui_paths"] == ["/", "/console"]
+    assert parsed["ui_paths"] == ["/", "/panel"]
 
     # Valid none + default UI_PATHS
     good_none = "INTERFACE: http\nHEALTH: /health\nREQUEST_LIMIT: none\nCONCURRENCY_LIMIT: none\n" + req_line
@@ -194,7 +194,7 @@ def test_t7_02_dispatch_requires_request_limit_and_persists_state(tmp_path, monk
             "REQUEST_LIMIT: 1.0\n"
             "CONCURRENCY_LIMIT: 50\n"
             "SLA_PROBE_PATHS: /records, /records/7\n"
-            "UI_PATHS: /, /console\n"
+            "UI_PATHS: /, /panel\n"
             'REQ-01 | NEW | List records | GET /records 200 | "Build records API"\n'
         )
     _, rc = engine.cmd_commit([])
@@ -203,7 +203,7 @@ def test_t7_02_dispatch_requires_request_limit_and_persists_state(tmp_path, monk
     assert st["request_limit"] == 1.0
     assert st["concurrency_limit"] == 50
     assert st["sla_probe_paths"] == ["/records", "/records/7"]
-    assert st["ui_paths"] == ["/", "/console"]
+    assert st["ui_paths"] == ["/", "/panel"]
 
 
 # ---------------------------------------------------------------------------

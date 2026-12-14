@@ -1129,7 +1129,8 @@ class DarkFactoryAdapter(OpencodeAdapter):
             return self._release_check_runner(stage)
         script = os.path.join(self._repo, "bin", "release-check")
         tmo = int(seatctx.trusted_env("DF_RELEASE_CHECK_TIMEOUT", "2400") or "2400")
-        env = os.environ.copy()
+        env = secretscan.without_secret_names(dict(os.environ))
+        env.pop("OPENCODE_SERVER_PASSWORD", None)
         env["DF_REPO"] = self._repo
         env["DF_STATE"] = state_dir()
         env["DF_SEAT"] = "operator"
@@ -1218,7 +1219,7 @@ class DarkFactoryAdapter(OpencodeAdapter):
                 head_q = info["head"]
                 notice_pre = f"[QUEUE] stage {n} blocked; running release-check to decide whether stage {n} is claimed"
                 await self._post_queue_notice(room_id, notice_pre, tools=tools_override)
-                rc, rec, _out = self._run_host_release_check(n)
+                rc, rec, _out = await asyncio.to_thread(self._run_host_release_check, n)
                 rec = rec if isinstance(rec, dict) else {}
                 cs = rec.get("claimed_stage")
                 st_label = str(rec.get("status") or f"rc={rc}")

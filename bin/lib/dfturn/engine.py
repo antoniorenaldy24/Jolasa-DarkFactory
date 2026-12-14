@@ -721,7 +721,7 @@ def _auto_block_stage(
     st.pop("test_defect_pending_verify", None)
     st["status"] = "BLOCKED"
     st["current"] = "BLOCKED"
-    st["closed_at"] = round(time.time(), 3)
+    st["stage_ended_at"] = round(time.time(), 3)
     state_rel = f"plan/stage-{n}/state.json"
     report_rel = f"plan/stage-{n}/report.md"
     receipts = _stage_receipts_from_head(repo, n)
@@ -1046,7 +1046,7 @@ def _close_stage_done(
     builder_sha = st_new.get("last_accepted_sha") or ""
     st_new["status"] = "DONE"
     st_new["current"] = "DONE"
-    st_new["closed_at"] = round(time.time(), 3)
+    st_new["stage_ended_at"] = round(time.time(), 3)
     frozen_old = _read_head_file(repo, "plan/frozen") or ""
     if frozen_old and not frozen_old.endswith("\n"):
         frozen_old += "\n"
@@ -2075,7 +2075,7 @@ def _cmd_begin_impl() -> tuple[str, int]:
                 "spec_queue": q_list[1:],
                 "queue_run": True,
                 "queue_opened": True,
-                "dispatched_at": round(time.time(), 3),
+                "stage_opened_at": round(time.time(), 3),
                 "stage_init_sha": stage_init_sha,
                 "message_id": msg_id,
                 "began": time.time(),
@@ -2201,7 +2201,7 @@ def _cmd_begin_impl() -> tuple[str, int]:
                     "dispatch_source": spec_info,
                     "spec_queue": spec_queue,
                     "queue_run": bool(spec_queue),
-                    "dispatched_at": round(time.time(), 3),
+                    "stage_opened_at": round(time.time(), 3),
                     "stage_init_sha": stage_init_sha,
                     "message_id": msg_id,
                     "began": time.time(),
@@ -2703,7 +2703,7 @@ def cmd_commit(argv: list[str]) -> tuple[str, int]:
                 "last_accepted_sha": None,
                 "stage_init_sha": turn.get("stage_init_sha"),
                 "dispatch_message_id": turn.get("dispatch_message_id", ""),
-                "dispatched_at": turn.get("dispatched_at") or round(float(turn.get("began") or time.time()), 3),
+                "stage_opened_at": turn.get("stage_opened_at") or round(float(turn.get("began") or time.time()), 3),
                 "craft_review": "PENDING",
                 "wo_order": [w["id"] for w in wos],
                 "wo": wo_dict,
@@ -3406,8 +3406,8 @@ def cmd_emergency(reason_override: str | None = None, evidence_override: str | N
                 "last_accepted_sha": None,
                 "stage_init_sha": turn.get("stage_init_sha"),
                 "dispatch_message_id": turn.get("dispatch_message_id", ""),
-                "dispatched_at": turn.get("dispatched_at") or round(float(turn.get("began") or time.time()), 3),
-                "closed_at": round(time.time(), 3),
+                "stage_opened_at": turn.get("stage_opened_at") or round(float(turn.get("began") or time.time()), 3),
+                "stage_ended_at": round(time.time(), 3),
                 "wo_order": [],
                 "wo": {},
             }
@@ -3572,8 +3572,8 @@ def _collect_final_report_rows(repo: str, stages: dict[int, dict]) -> list[dict]
             rc_doc = read_json(os.path.join(state_dir(), "receipts", f"{sn}-release-check.json"), {}) or {}
         if isinstance(rc_doc, dict) and rc_doc.get("claimed_stage") is not None:
             claimed = rc_doc.get("claimed_stage")
-        d_at = st.get("dispatched_at")
-        c_at = st.get("closed_at")
+        d_at = st.get("stage_opened_at")
+        c_at = st.get("stage_ended_at")
         wall_s = None
         if isinstance(d_at, (int, float)) and isinstance(c_at, (int, float)) and c_at >= d_at:
             wall_s = round(float(c_at) - float(d_at), 1)

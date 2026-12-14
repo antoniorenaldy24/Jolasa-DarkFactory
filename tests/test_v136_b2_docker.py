@@ -649,8 +649,8 @@ def test_t7_13b_live_ui_audit_two_paths_four_previews(tmp_path, monkeypatch):
         "    def do_GET(self):\n"
         "        if self.path == '/health':\n"
         "            b = b'ok'; ct = 'text/plain'\n"
-        "        elif self.path in ('/', '/console'):\n"
-        "            title = 'Home' if self.path == '/' else 'Console'\n"
+        "        elif self.path in ('/', '/panel'):\n"
+        "            title = 'Home' if self.path == '/' else 'Panel'\n"
         "            b = f'<!doctype html><html><head><meta name=\"viewport\" content=\"width=device-width\"><title>{title}</title></head><body><h1>{title}</h1><button>Go</button></body></html>'.encode()\n"
         "            ct = 'text/html; charset=utf-8'\n"
         "        else:\n"
@@ -670,16 +670,16 @@ def test_t7_13b_live_ui_audit_two_paths_four_previews(tmp_path, monkeypatch):
     )
     ledger = (
         "INTERFACE: http\nHEALTH: /health\nREQUEST_LIMIT: none\nCONCURRENCY_LIMIT: none\n"
-        "UI_PATHS: /, /console\n"
-        'REQ-01 | NEW | UI pages | GET / and /console | "UI"\n'
+        "UI_PATHS: /, /panel\n"
+        'REQ-01 | NEW | UI pages | GET / and /panel | "UI"\n'
     )
     tests = {
         "verification/stage-1/test_ui.py": (
             "import pytest\n@pytest.mark.req('REQ-01')\ndef test_pages(http, base_url):\n"
             "    r1 = http.get(base_url + '/')\n"
             "    assert r1.status_code == 200 and '<h1>Home</h1>' in r1.text\n"
-            "    r2 = http.get(base_url + '/console')\n"
-            "    assert r2.status_code == 200 and '<h1>Console</h1>' in r2.text\n"
+            "    r2 = http.get(base_url + '/panel')\n"
+            "    assert r2.status_code == 200 and '<h1>Panel</h1>' in r2.text\n"
         )
     }
     repo, state, allow, cand_sha = _make_gate_repo(
@@ -700,7 +700,7 @@ def test_t7_13b_live_ui_audit_two_paths_four_previews(tmp_path, monkeypatch):
     audit_path = os.path.join(repo, "review", "stage-1", "ui-audit.json")
     audit = json.load(open(audit_path, encoding="utf-8"))
     assert len(audit.get("pages") or []) == 2, audit
-    assert [p["path"] for p in audit["pages"]] == ["/", "/console"]
+    assert [p["path"] for p in audit["pages"]] == ["/", "/panel"]
     for pname in ("ui-preview.jpg", "ui-preview-mobile.jpg", "ui-preview-1.jpg", "ui-preview-1-mobile.jpg"):
         pfull = os.path.join(repo, "review", "stage-1", pname)
         assert os.path.isfile(pfull) and os.path.getsize(pfull) > 500, pname
