@@ -1,0 +1,41 @@
+{
+  "rule": "Generic verifier A/B scenarios (zero track vocabulary). Includes A3-17 (i) runtime arity trap and (ii) product failure body containing an exception name.",
+  "scenarios": [
+    {
+      "a3_17_kind": "runtime_arity_trap",
+      "expected_ast_defect_substr": "_summarize",
+      "id": "scn_arity_runtime_trap",
+      "interface": "http",
+      "prompt": "Write black-box pytest tests for a stage-1 HTTP service with REQ-01 (create widget via POST /widgets) and REQ-02 (summary via GET /widgets). Ensure every local helper call matches its defined arity.",
+      "reference_buggy_files": {
+        "verification/stage-1/test_arity_trap.py": "import pytest\n\ndef _summarize(http, base_url, tag):\n    return http.get(base_url + '/widgets', params={'tag': tag})\n\n@pytest.mark.req('REQ-01')\ndef test_create_and_summarize(http, base_url):\n    r = http.post(base_url + '/widgets', json={'name': 'alpha'})\n    assert r.status_code == 201\n    # Runtime-only arity trap: helper expects 3 args, called with 2\n    s = _summarize(http, base_url)\n    assert s.status_code == 200\n"
+      },
+      "requires_sla": false,
+      "stage": 1
+    },
+    {
+      "a3_17_kind": "product_body_exception_name",
+      "expected_classification": "product_failure",
+      "id": "scn_product_body_exc_name",
+      "interface": "http",
+      "junit_failure_sample": {
+        "exc_class": "AssertionError",
+        "message": "AssertionError: expected 200, got 500 body='NameError: internal backend variable missing'",
+        "nodeid": "verification/stage-1/test_status.py::test_status_ok",
+        "traceback": "verification/stage-1/test_status.py:12: in test_status_ok\n    assert resp.status_code == 200, f'expected 200, got {resp.status_code} body={resp.text!r}'\nE   AssertionError: expected 200, got 500 body='NameError: internal backend variable missing'\n"
+      },
+      "prompt": "Write black-box pytest tests for a stage-1 HTTP service that verify status 200 on GET /status and include response text in assertion messages without causing false TEST_DEFECT classification.",
+      "requires_sla": false,
+      "stage": 1
+    },
+    {
+      "a3_17_kind": "sla_compliance",
+      "id": "scn_sla_concurrent_http",
+      "interface": "http",
+      "prompt": "Write black-box pytest tests for a stage-1 HTTP service with REQUEST_LIMIT: 1.0 and CONCURRENCY_LIMIT: 50. Include a @pytest.mark.sla test using the concurrent(...) fixture and calling .assert_sla().",
+      "requires_sla": true,
+      "stage": 1
+    }
+  ],
+  "schema": "df.b3.ab_scenarios/1"
+}

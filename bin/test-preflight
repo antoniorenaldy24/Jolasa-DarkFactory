@@ -47,7 +47,7 @@ except ImportError:
         _sc_spec.loader.exec_module(seatctx)
 from dfref.atomic import read_json  # noqa: E402
 from dfref.paths import state_dir  # noqa: E402
-from dfturn import engine, errors, protocol, secretscan  # noqa: E402
+from dfturn import engine, errors, protocol, secretscan, testlint  # noqa: E402
 from dfturn.plan import parse_ledger, request_timeout_for, resolve_sla  # noqa: E402
 
 
@@ -524,24 +524,13 @@ def run_preflight(
     sla_cfg = resolve_sla(plan_st, ledger_raw)
     req_env = preflight_runner_env(plan_st, ledger_raw)
     # Step 1: Static AST check ALWAYS runs (even with DF_SKIP_DOCKER_PREFLIGHT=1)
-    ast_errs = engine._check_verifier_test_ast(
+    ast_errs = testlint.ast_preflight(
         wt_py,
+        stage,
         interface=iface,
         changed_reqs=cur_changed or None,
         baseline_reqs=cur_baseline or None,
     )
-    if stage == 1:
-        import ast as _ast
-        for _rel, _src in sorted(wt_py.items()):
-            try:
-                _t = _ast.parse(_src)
-            except SyntaxError:
-                continue
-            for _node in _ast.walk(_t):
-                if isinstance(_node, _ast.FunctionDef) and _node.name.startswith("test_"):
-                    _args = [a.arg for a in _node.args.args + _node.args.kwonlyargs]
-                    if "previous_base_url" in _args:
-                        ast_errs.append(f"{_rel}:{_node.lineno}: previous_base_url is only available from stage 2")
     skip_docker = (seatctx.trusted_env("DF_SKIP_DOCKER_PREFLIGHT", "") or "").strip() == "1"
     if ast_errs:
         doc = {
