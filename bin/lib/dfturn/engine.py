@@ -25,7 +25,7 @@ except ImportError:
         _sys.modules["dfref.seatctx"] = seatctx
         _sc_spec.loader.exec_module(seatctx)
 from dfref.paths import SEATS, state_dir
-from dfturn import handoff, secretscan, specfile
+from dfturn import handoff, releasegate, secretscan, specfile
 from dfturn.plan import (
     CARRY_FORWARD_HEADER,
     base_wo_id,
@@ -762,12 +762,15 @@ def _auto_protocol_reissue(
     st = json.loads(json.dumps(st))
     cur = st["current"]
     if cur == "CRAFT":
+        pu = _polish_used(st)
         st["craft_review"] = "SKIPPED"
-        return _close_stage_done(
+        return _gated_close_stage(
             repo,
             st,
             in_key,
             in_tag,
+            "PROTOCOL_RECOVERY",
+            polish_used=pu,
             extra_summary=[f"{summary_prefix}: auto-closed after CRAFT protocol recovery"],
             extra_env=extra_env,
         )
@@ -1096,6 +1099,84 @@ def _close_stage_done(
     )
 
 
+def _polish_used(st: dict) -> bool:
+    return (
+        "WO-POLISH" in (st.get("wo") or {})
+        or st.get("craft_review") in ("POLISH_IN_PROGRESS", "RECHECK")
+    )
+
+
+def _gated_close_stage(
+    repo: str,
+    st_new: dict,
+    in_key: str,
+    in_tag: str,
+    path: str,
+    *,
+    polish_used: bool | None = None,
+    extra_summary: list[str] | None = None,
+    extra_env: dict[str, str] | None = None,
+) -> tuple[str, str, str]:
+    """V1.3.6 B3 T10 (K10.4-K10.5): single lead-side release-gate check across all close paths."""
+    n = st_new["stage"]
+    craft_en = _craft_review_enabled()
+    pu = _polish_used(st_new) if polish_used is None else bool(polish_used)
+    ev = releasegate.evaluate_stage(repo, state_dir(), n, polish_used=pu, craft_enabled=craft_en)
+    outcome = releasegate.route(path, ev["official"], ev["status"], ev["fresh"], pu, craft_enabled=craft_en)
+    ev_line = ev["evidence_line"]
+
+    if outcome == "RECHECK":
+        st_new["current"] = "CRAFT"
+        st_new["craft_review"] = "RECHECK"
+        state_rel = f"plan/stage-{n}/state.json"
+        _write_repo_file(repo, state_rel, json.dumps(st_new, indent=2) + "\n")
+        return _commit_event(
+            repo=repo,
+            seat="lead-architect",
+            in_key=in_key,
+            in_tag=in_tag,
+            out_stage=n,
+            out_wo="CRAFT",
+            out_attempt=1,
+            out_action="CRAFT_REVIEW",
+            out_reason="NONE",
+            to=route_for("CRAFT_REVIEW"),
+            paths=[state_rel],
+            summary_lines=[
+                "Polish accepted; RECHECK: re-run release-check (polish cap used)",
+                *(extra_summary or []),
+            ],
+            extra_env=extra_env,
+        )
+
+    if outcome.startswith("STAGE_BLOCKED:"):
+        why = outcome.split(":", 1)[1]
+        sum_lines = [ev_line, *(extra_summary or [])]
+        return _auto_block_stage(
+            repo,
+            st_new,
+            in_key,
+            in_tag,
+            why,
+            sum_lines,
+            extra_env=extra_env,
+        )
+
+    if path == "POLISH_ACCEPTED":
+        st_new["craft_review"] = "APPROVED"
+    sum_lines = list(extra_summary or [])
+    if ev["code"] == "CLAIMED_AFTER_POLISH":
+        sum_lines.append(ev_line)
+    return _close_stage_done(
+        repo,
+        st_new,
+        in_key,
+        in_tag,
+        extra_summary=sum_lines,
+        extra_env=extra_env,
+    )
+
+
 def _abort_polish_and_close_stage(
     repo: str,
     st: dict,
@@ -1136,11 +1217,13 @@ def _abort_polish_and_close_stage(
         if wid.startswith("WO-POLISH") and winfo.get("status") != "ACCEPTED":
             winfo["status"] = "SUPERSEDED"
     st_new["craft_review"] = "SKIPPED"
-    return _close_stage_done(
+    return _gated_close_stage(
         repo,
         st_new,
         in_key,
         in_tag,
+        "POLISH_ABORT",
+        polish_used=True,
         extra_summary=[f"Craft polish skipped after {why}; restored stage-{n}/ to verified {str(accepted_sha or '')[:7]}"],
         extra_env=extra_env,
     )
@@ -1308,6 +1391,16 @@ def _handle_auto_lead(repo: str, st: dict, events: list[dict], hdr: dict) -> tup
             )
 
         if st_new.get("craft_review") == "POLISH_IN_PROGRESS":
+            if _craft_review_enabled():
+                return _gated_close_stage(
+                    repo,
+                    st_new,
+                    in_key,
+                    in_tag,
+                    "POLISH_ACCEPTED",
+                    polish_used=True,
+                    extra_summary=_format_receipt_evidence(rc),
+                )
             st_new["craft_review"] = "APPROVED"
         elif st_new.get("craft_review", "PENDING") == "PENDING":
             st_new["craft_review"] = "SKIPPED"
@@ -1315,16 +1408,33 @@ def _handle_auto_lead(repo: str, st: dict, events: list[dict], hdr: dict) -> tup
 
     if action == "CRAFT_APPROVED":
         st_new = json.loads(json.dumps(st))
+        pu = _polish_used(st)
         st_new["craft_review"] = "SKIPPED" if reason == "NO_PROGRESS" else "APPROVED"
         craft_md = _read_head_file(repo, f"review/stage-{n}/craft-review.md") or ""
         highlights = _extract_markdown_highlights(craft_md, max_items=2)
-        return _close_stage_done(repo, st_new, in_key, in_tag, extra_summary=highlights)
+        return _gated_close_stage(
+            repo,
+            st_new,
+            in_key,
+            in_tag,
+            "LEAD_APPLY_APPROVED",
+            polish_used=pu,
+            extra_summary=highlights,
+        )
 
     if action == "CRAFT_POLISH":
         st_new = json.loads(json.dumps(st))
         if "WO-POLISH" in st_new.get("wo", {}) or st_new.get("craft_review") != "IN_REVIEW":
             st_new["craft_review"] = "APPROVED"
-            return _close_stage_done(repo, st_new, in_key, in_tag, extra_summary=["Polish cap (1 cycle) already used; closing stage"])
+            return _gated_close_stage(
+                repo,
+                st_new,
+                in_key,
+                in_tag,
+                "LEAD_POLISH_CAP",
+                polish_used=True,
+                extra_summary=["Polish cap (1 cycle) already used; closing stage"],
+            )
         ledger_raw = _read_head_file(repo, f"plan/stage-{n}/ledger.md") or ""
         parsed_ledger, _ = parse_ledger(ledger_raw)
         polish_reqs = []
@@ -1717,6 +1827,16 @@ def _build_task_block(repo: str, case: str, stage: int, st: dict | None, wo: str
         previews = _stage_previews(repo, stage)
         preview_line = (f"UI previews (open them with the read tool to see the page): {', '.join(previews)}"
                         if previews else "UI previews: none (CLI or non-HTML)")
+        if (st or {}).get("craft_review") == "RECHECK":
+            rel_line = (
+                f"RECHECK (polish cap used): run `bin/run rel -- bin/release-check {stage}`; "
+                f"approve only on fresh PASS, otherwise commit `--action CRAFT_APPROVED --reason NO_PROGRESS`.\n"
+            )
+        else:
+            rel_line = (
+                f"Release check: run `bin/run rel -- bin/release-check {stage}` (while it prints RUNNING, wait/re-run the same command; "
+                f"if OVERSHOOT: true or FAIL, request CRAFT_POLISH; if UNAVAILABLE without kickoff package, continue code/UX audit).\n"
+            )
         task = (
             f"Audit stage-{stage}/ (functional gate PASSED; last accepted {st.get('last_accepted_sha', '')[:12]})\n"
             f"{SHELL_BUDGET_RULE}\n"
@@ -1724,8 +1844,7 @@ def _build_task_block(repo: str, case: str, stage: int, st: dict | None, wo: str
             f"Stage source files ({len(stage_files)}): {', '.join(stage_files[:20])}\n"
             f"{preview_line}\n"
             f"UI audit JSON (review/stage-{stage}/ui-audit.json):\n{(audit_raw or 'none (CLI or non-HTML)')[:1200]}\n"
-            f"Release check: run `bin/run rel -- bin/release-check {stage}` (while it prints RUNNING, wait/re-run the same command; "
-            f"if OVERSHOOT: true or FAIL, request CRAFT_POLISH; if UNAVAILABLE, continue code/UX audit).\n"
+            f"{rel_line}"
             f"Write review/stage-{stage}/craft-review.md (VERDICT: APPROVED or POLISH + 1-5 concrete file:line items).\n"
             "Verify 375px mobile overflow=0, data-testid fidelity to ledger.md, SQLite WAL/BEGIN IMMEDIATE concurrency/SIGKILL durability, and <300 LOC modular hygiene. "
             "Approve immediately if strong; request CRAFT_POLISH (max 1 cycle) only for concrete UX/security/modularity wins strictly compatible with ledger.md (never request unrequested future-stage features)."
@@ -3083,6 +3202,20 @@ def cmd_commit(argv: list[str]) -> tuple[str, int]:
                 else:
                     _write_repo_file(repo, rel_rel, m_bytes)
                 commit_paths.append(rel_rel)
+            if act == "CRAFT_APPROVED":
+                gate_path = "SEAT_APPROVE_NO_PROGRESS" if reason == "NO_PROGRESS" else "SEAT_APPROVE"
+                pu = _polish_used(st)
+                craft_en = _craft_review_enabled()
+                ev = releasegate.evaluate_stage(repo, state_dir(), n, polish_used=pu, craft_enabled=craft_en)
+                if releasegate.route(gate_path, ev["official"], ev["status"], ev["fresh"], pu, craft_enabled=craft_en) == "REFUSE":
+                    hint_parts = [f"status={ev['status_label']} overshoot={ev['overshoot_label']} code={ev['code']}"]
+                    if ev["code"] in ("ABSENT", "STALE"):
+                        hint_parts.append(f"run `bin/run rel -- bin/release-check {n}`")
+                    if not pu:
+                        hint_parts.append("or request `--action CRAFT_POLISH`")
+                    else:
+                        hint_parts.append("or commit `--action CRAFT_APPROVED --reason NO_PROGRESS`")
+                    raise RefusedError("release-check gate denied CRAFT_APPROVED: " + "; ".join(hint_parts))
             highlights = _extract_markdown_highlights(review_text, max_items=5, max_len=150)
             _, target, text = _commit_event(
                 repo, seat, key, in_tag, n, "CRAFT", 1, act, reason,

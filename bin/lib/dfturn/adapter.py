@@ -40,6 +40,7 @@ except ImportError:
 from dfref.atomic import read_json, write_json
 from dfref.paths import SEATS, state_dir
 from dfturn import engine as df_engine
+from dfturn import releasegate as df_releasegate
 from dfturn import errors
 from dfturn import specfile as df_specfile, secretscan
 from dfturn.protocol import load_handle_map, matches_slot, resolve_band_handle
@@ -1217,10 +1218,16 @@ class DarkFactoryAdapter(OpencodeAdapter):
                 n = int(info["stage"])
                 next_n = int(info["next_stage"])
                 head_q = info["head"]
-                notice_pre = f"[QUEUE] stage {n} blocked; running release-check to decide whether stage {n} is claimed"
-                await self._post_queue_notice(room_id, notice_pre, tools=tools_override)
-                rc, rec, _out = await asyncio.to_thread(self._run_host_release_check, n)
-                rec = rec if isinstance(rec, dict) else {}
+                existing_rec = df_releasegate.load_master_receipt(state_dir(), n)
+                cur_tree = df_releasegate.stage_tree_sha(self._repo, n)
+                if df_releasegate.is_receipt_fresh(existing_rec, cur_tree):
+                    rc = 0
+                    rec = existing_rec if isinstance(existing_rec, dict) else {}
+                else:
+                    notice_pre = f"[QUEUE] stage {n} blocked; running release-check to decide whether stage {n} is claimed"
+                    await self._post_queue_notice(room_id, notice_pre, tools=tools_override)
+                    rc, rec, _out = await asyncio.to_thread(self._run_host_release_check, n)
+                    rec = rec if isinstance(rec, dict) else {}
                 cs = rec.get("claimed_stage")
                 st_label = str(rec.get("status") or f"rc={rc}")
                 if isinstance(cs, int) and not isinstance(cs, bool) and cs >= n and rc == 0:

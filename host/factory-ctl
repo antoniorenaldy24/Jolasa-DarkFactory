@@ -1082,6 +1082,10 @@ STG_PY
     echo "FAIL [step 9/release-check]: --selftest exited ${rel_rc}" >&2
     return 1
   fi
+  if printf '%s\n' "$rel_out" | grep -qE '^RELEASE_CHECK_SELFTEST_IMAGE:[[:space:]]*missing([[:space:]]|$)'; then
+    echo "FAIL [step 9/release-check]: runner image missing (RELEASE_CHECK_SELFTEST_IMAGE: missing)" >&2
+    return 1
+  fi
 
   "$PY_BIN" - "${STATE_DIR}/fresh-run.json" "$repo" "$room_uuid" "$utc_ts" "$skip_budget" "$budget_status" "$arch_dir" "$rel_out" <<'FR_PY'
 import json, os, sys, tempfile

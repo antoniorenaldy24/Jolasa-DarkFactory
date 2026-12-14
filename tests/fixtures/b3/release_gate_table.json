@@ -1,0 +1,3676 @@
+{
+ "schema": "df.b3.release_gate/1",
+ "rows": [
+  {
+   "official": false,
+   "status": null,
+   "fresh": true,
+   "polish_used": false,
+   "verdict": "ALLOW",
+   "block_reason": null,
+   "code": "NOT_OFFICIAL"
+  },
+  {
+   "official": false,
+   "status": null,
+   "fresh": true,
+   "polish_used": true,
+   "verdict": "ALLOW",
+   "block_reason": null,
+   "code": "NOT_OFFICIAL"
+  },
+  {
+   "official": false,
+   "status": "PASS",
+   "fresh": true,
+   "polish_used": false,
+   "verdict": "ALLOW",
+   "block_reason": null,
+   "code": "NOT_OFFICIAL"
+  },
+  {
+   "official": false,
+   "status": "PASS",
+   "fresh": true,
+   "polish_used": true,
+   "verdict": "ALLOW",
+   "block_reason": null,
+   "code": "NOT_OFFICIAL"
+  },
+  {
+   "official": false,
+   "status": "PASS",
+   "fresh": false,
+   "polish_used": false,
+   "verdict": "ALLOW",
+   "block_reason": null,
+   "code": "NOT_OFFICIAL"
+  },
+  {
+   "official": false,
+   "status": "PASS",
+   "fresh": false,
+   "polish_used": true,
+   "verdict": "ALLOW",
+   "block_reason": null,
+   "code": "NOT_OFFICIAL"
+  },
+  {
+   "official": false,
+   "status": "CLAIMED_WITH_FAILURES",
+   "fresh": true,
+   "polish_used": false,
+   "verdict": "ALLOW",
+   "block_reason": null,
+   "code": "NOT_OFFICIAL"
+  },
+  {
+   "official": false,
+   "status": "CLAIMED_WITH_FAILURES",
+   "fresh": true,
+   "polish_used": true,
+   "verdict": "ALLOW",
+   "block_reason": null,
+   "code": "NOT_OFFICIAL"
+  },
+  {
+   "official": false,
+   "status": "CLAIMED_WITH_FAILURES",
+   "fresh": false,
+   "polish_used": false,
+   "verdict": "ALLOW",
+   "block_reason": null,
+   "code": "NOT_OFFICIAL"
+  },
+  {
+   "official": false,
+   "status": "CLAIMED_WITH_FAILURES",
+   "fresh": false,
+   "polish_used": true,
+   "verdict": "ALLOW",
+   "block_reason": null,
+   "code": "NOT_OFFICIAL"
+  },
+  {
+   "official": false,
+   "status": "FAIL",
+   "fresh": true,
+   "polish_used": false,
+   "verdict": "ALLOW",
+   "block_reason": null,
+   "code": "NOT_OFFICIAL"
+  },
+  {
+   "official": false,
+   "status": "FAIL",
+   "fresh": true,
+   "polish_used": true,
+   "verdict": "ALLOW",
+   "block_reason": null,
+   "code": "NOT_OFFICIAL"
+  },
+  {
+   "official": false,
+   "status": "FAIL",
+   "fresh": false,
+   "polish_used": false,
+   "verdict": "ALLOW",
+   "block_reason": null,
+   "code": "NOT_OFFICIAL"
+  },
+  {
+   "official": false,
+   "status": "FAIL",
+   "fresh": false,
+   "polish_used": true,
+   "verdict": "ALLOW",
+   "block_reason": null,
+   "code": "NOT_OFFICIAL"
+  },
+  {
+   "official": false,
+   "status": "OVERSHOOT",
+   "fresh": true,
+   "polish_used": false,
+   "verdict": "ALLOW",
+   "block_reason": null,
+   "code": "NOT_OFFICIAL"
+  },
+  {
+   "official": false,
+   "status": "OVERSHOOT",
+   "fresh": true,
+   "polish_used": true,
+   "verdict": "ALLOW",
+   "block_reason": null,
+   "code": "NOT_OFFICIAL"
+  },
+  {
+   "official": false,
+   "status": "OVERSHOOT",
+   "fresh": false,
+   "polish_used": false,
+   "verdict": "ALLOW",
+   "block_reason": null,
+   "code": "NOT_OFFICIAL"
+  },
+  {
+   "official": false,
+   "status": "OVERSHOOT",
+   "fresh": false,
+   "polish_used": true,
+   "verdict": "ALLOW",
+   "block_reason": null,
+   "code": "NOT_OFFICIAL"
+  },
+  {
+   "official": false,
+   "status": "ERROR",
+   "fresh": true,
+   "polish_used": false,
+   "verdict": "ALLOW",
+   "block_reason": null,
+   "code": "NOT_OFFICIAL"
+  },
+  {
+   "official": false,
+   "status": "ERROR",
+   "fresh": true,
+   "polish_used": true,
+   "verdict": "ALLOW",
+   "block_reason": null,
+   "code": "NOT_OFFICIAL"
+  },
+  {
+   "official": false,
+   "status": "ERROR",
+   "fresh": false,
+   "polish_used": false,
+   "verdict": "ALLOW",
+   "block_reason": null,
+   "code": "NOT_OFFICIAL"
+  },
+  {
+   "official": false,
+   "status": "ERROR",
+   "fresh": false,
+   "polish_used": true,
+   "verdict": "ALLOW",
+   "block_reason": null,
+   "code": "NOT_OFFICIAL"
+  },
+  {
+   "official": false,
+   "status": "UNAVAILABLE",
+   "fresh": true,
+   "polish_used": false,
+   "verdict": "ALLOW",
+   "block_reason": null,
+   "code": "NOT_OFFICIAL"
+  },
+  {
+   "official": false,
+   "status": "UNAVAILABLE",
+   "fresh": true,
+   "polish_used": true,
+   "verdict": "ALLOW",
+   "block_reason": null,
+   "code": "NOT_OFFICIAL"
+  },
+  {
+   "official": false,
+   "status": "UNAVAILABLE",
+   "fresh": false,
+   "polish_used": false,
+   "verdict": "ALLOW",
+   "block_reason": null,
+   "code": "NOT_OFFICIAL"
+  },
+  {
+   "official": false,
+   "status": "UNAVAILABLE",
+   "fresh": false,
+   "polish_used": true,
+   "verdict": "ALLOW",
+   "block_reason": null,
+   "code": "NOT_OFFICIAL"
+  },
+  {
+   "official": false,
+   "status": "FORGED",
+   "fresh": true,
+   "polish_used": false,
+   "verdict": "ALLOW",
+   "block_reason": null,
+   "code": "NOT_OFFICIAL"
+  },
+  {
+   "official": false,
+   "status": "FORGED",
+   "fresh": true,
+   "polish_used": true,
+   "verdict": "ALLOW",
+   "block_reason": null,
+   "code": "NOT_OFFICIAL"
+  },
+  {
+   "official": false,
+   "status": "FORGED",
+   "fresh": false,
+   "polish_used": false,
+   "verdict": "ALLOW",
+   "block_reason": null,
+   "code": "NOT_OFFICIAL"
+  },
+  {
+   "official": false,
+   "status": "FORGED",
+   "fresh": false,
+   "polish_used": true,
+   "verdict": "ALLOW",
+   "block_reason": null,
+   "code": "NOT_OFFICIAL"
+  },
+  {
+   "official": true,
+   "status": null,
+   "fresh": true,
+   "polish_used": false,
+   "verdict": "DENY",
+   "block_reason": "PROTOCOL",
+   "code": "ABSENT"
+  },
+  {
+   "official": true,
+   "status": null,
+   "fresh": true,
+   "polish_used": true,
+   "verdict": "DENY",
+   "block_reason": "PROTOCOL",
+   "code": "ABSENT"
+  },
+  {
+   "official": true,
+   "status": "PASS",
+   "fresh": true,
+   "polish_used": false,
+   "verdict": "ALLOW",
+   "block_reason": null,
+   "code": "PASS"
+  },
+  {
+   "official": true,
+   "status": "PASS",
+   "fresh": true,
+   "polish_used": true,
+   "verdict": "ALLOW",
+   "block_reason": null,
+   "code": "PASS"
+  },
+  {
+   "official": true,
+   "status": "PASS",
+   "fresh": false,
+   "polish_used": false,
+   "verdict": "DENY",
+   "block_reason": "PROTOCOL",
+   "code": "STALE"
+  },
+  {
+   "official": true,
+   "status": "PASS",
+   "fresh": false,
+   "polish_used": true,
+   "verdict": "DENY",
+   "block_reason": "PROTOCOL",
+   "code": "STALE"
+  },
+  {
+   "official": true,
+   "status": "CLAIMED_WITH_FAILURES",
+   "fresh": true,
+   "polish_used": false,
+   "verdict": "DENY",
+   "block_reason": "PROTOCOL",
+   "code": "CLAIMED_WITH_FAILURES"
+  },
+  {
+   "official": true,
+   "status": "CLAIMED_WITH_FAILURES",
+   "fresh": true,
+   "polish_used": true,
+   "verdict": "ALLOW",
+   "block_reason": null,
+   "code": "CLAIMED_AFTER_POLISH"
+  },
+  {
+   "official": true,
+   "status": "CLAIMED_WITH_FAILURES",
+   "fresh": false,
+   "polish_used": false,
+   "verdict": "DENY",
+   "block_reason": "PROTOCOL",
+   "code": "STALE"
+  },
+  {
+   "official": true,
+   "status": "CLAIMED_WITH_FAILURES",
+   "fresh": false,
+   "polish_used": true,
+   "verdict": "DENY",
+   "block_reason": "PROTOCOL",
+   "code": "STALE"
+  },
+  {
+   "official": true,
+   "status": "FAIL",
+   "fresh": true,
+   "polish_used": false,
+   "verdict": "DENY",
+   "block_reason": "PROTOCOL",
+   "code": "FAIL"
+  },
+  {
+   "official": true,
+   "status": "FAIL",
+   "fresh": true,
+   "polish_used": true,
+   "verdict": "DENY",
+   "block_reason": "PROTOCOL",
+   "code": "FAIL"
+  },
+  {
+   "official": true,
+   "status": "FAIL",
+   "fresh": false,
+   "polish_used": false,
+   "verdict": "DENY",
+   "block_reason": "PROTOCOL",
+   "code": "STALE"
+  },
+  {
+   "official": true,
+   "status": "FAIL",
+   "fresh": false,
+   "polish_used": true,
+   "verdict": "DENY",
+   "block_reason": "PROTOCOL",
+   "code": "STALE"
+  },
+  {
+   "official": true,
+   "status": "OVERSHOOT",
+   "fresh": true,
+   "polish_used": false,
+   "verdict": "DENY",
+   "block_reason": "PROTOCOL",
+   "code": "OVERSHOOT"
+  },
+  {
+   "official": true,
+   "status": "OVERSHOOT",
+   "fresh": true,
+   "polish_used": true,
+   "verdict": "DENY",
+   "block_reason": "PROTOCOL",
+   "code": "OVERSHOOT"
+  },
+  {
+   "official": true,
+   "status": "OVERSHOOT",
+   "fresh": false,
+   "polish_used": false,
+   "verdict": "DENY",
+   "block_reason": "PROTOCOL",
+   "code": "STALE"
+  },
+  {
+   "official": true,
+   "status": "OVERSHOOT",
+   "fresh": false,
+   "polish_used": true,
+   "verdict": "DENY",
+   "block_reason": "PROTOCOL",
+   "code": "STALE"
+  },
+  {
+   "official": true,
+   "status": "ERROR",
+   "fresh": true,
+   "polish_used": false,
+   "verdict": "DENY",
+   "block_reason": "INFRA",
+   "code": "ERROR"
+  },
+  {
+   "official": true,
+   "status": "ERROR",
+   "fresh": true,
+   "polish_used": true,
+   "verdict": "DENY",
+   "block_reason": "INFRA",
+   "code": "ERROR"
+  },
+  {
+   "official": true,
+   "status": "ERROR",
+   "fresh": false,
+   "polish_used": false,
+   "verdict": "DENY",
+   "block_reason": "PROTOCOL",
+   "code": "STALE"
+  },
+  {
+   "official": true,
+   "status": "ERROR",
+   "fresh": false,
+   "polish_used": true,
+   "verdict": "DENY",
+   "block_reason": "PROTOCOL",
+   "code": "STALE"
+  },
+  {
+   "official": true,
+   "status": "UNAVAILABLE",
+   "fresh": true,
+   "polish_used": false,
+   "verdict": "DENY",
+   "block_reason": "INFRA",
+   "code": "UNAVAILABLE"
+  },
+  {
+   "official": true,
+   "status": "UNAVAILABLE",
+   "fresh": true,
+   "polish_used": true,
+   "verdict": "DENY",
+   "block_reason": "INFRA",
+   "code": "UNAVAILABLE"
+  },
+  {
+   "official": true,
+   "status": "UNAVAILABLE",
+   "fresh": false,
+   "polish_used": false,
+   "verdict": "DENY",
+   "block_reason": "PROTOCOL",
+   "code": "STALE"
+  },
+  {
+   "official": true,
+   "status": "UNAVAILABLE",
+   "fresh": false,
+   "polish_used": true,
+   "verdict": "DENY",
+   "block_reason": "PROTOCOL",
+   "code": "STALE"
+  },
+  {
+   "official": true,
+   "status": "FORGED",
+   "fresh": true,
+   "polish_used": false,
+   "verdict": "DENY",
+   "block_reason": "PROTOCOL",
+   "code": "UNKNOWN_STATUS"
+  },
+  {
+   "official": true,
+   "status": "FORGED",
+   "fresh": true,
+   "polish_used": true,
+   "verdict": "DENY",
+   "block_reason": "PROTOCOL",
+   "code": "UNKNOWN_STATUS"
+  },
+  {
+   "official": true,
+   "status": "FORGED",
+   "fresh": false,
+   "polish_used": false,
+   "verdict": "DENY",
+   "block_reason": "PROTOCOL",
+   "code": "STALE"
+  },
+  {
+   "official": true,
+   "status": "FORGED",
+   "fresh": false,
+   "polish_used": true,
+   "verdict": "DENY",
+   "block_reason": "PROTOCOL",
+   "code": "STALE"
+  }
+ ],
+ "routes": [
+  {
+   "path": "SEAT_APPROVE",
+   "official": false,
+   "status": null,
+   "fresh": true,
+   "polish_used": false,
+   "outcome": "COMMIT"
+  },
+  {
+   "path": "SEAT_APPROVE_NO_PROGRESS",
+   "official": false,
+   "status": null,
+   "fresh": true,
+   "polish_used": false,
+   "outcome": "COMMIT"
+  },
+  {
+   "path": "LEAD_APPLY_APPROVED",
+   "official": false,
+   "status": null,
+   "fresh": true,
+   "polish_used": false,
+   "outcome": "STAGE_DONE"
+  },
+  {
+   "path": "POLISH_ACCEPTED",
+   "official": false,
+   "status": null,
+   "fresh": true,
+   "polish_used": false,
+   "outcome": "STAGE_DONE"
+  },
+  {
+   "path": "POLISH_ABORT",
+   "official": false,
+   "status": null,
+   "fresh": true,
+   "polish_used": false,
+   "outcome": "STAGE_DONE"
+  },
+  {
+   "path": "PROTOCOL_RECOVERY",
+   "official": false,
+   "status": null,
+   "fresh": true,
+   "polish_used": false,
+   "outcome": "STAGE_DONE"
+  },
+  {
+   "path": "SEAT_APPROVE",
+   "official": false,
+   "status": null,
+   "fresh": true,
+   "polish_used": true,
+   "outcome": "COMMIT"
+  },
+  {
+   "path": "SEAT_APPROVE_NO_PROGRESS",
+   "official": false,
+   "status": null,
+   "fresh": true,
+   "polish_used": true,
+   "outcome": "COMMIT"
+  },
+  {
+   "path": "LEAD_APPLY_APPROVED",
+   "official": false,
+   "status": null,
+   "fresh": true,
+   "polish_used": true,
+   "outcome": "STAGE_DONE"
+  },
+  {
+   "path": "LEAD_POLISH_CAP",
+   "official": false,
+   "status": null,
+   "fresh": true,
+   "polish_used": true,
+   "outcome": "STAGE_DONE"
+  },
+  {
+   "path": "POLISH_ACCEPTED",
+   "official": false,
+   "status": null,
+   "fresh": true,
+   "polish_used": true,
+   "outcome": "STAGE_DONE"
+  },
+  {
+   "path": "POLISH_ABORT",
+   "official": false,
+   "status": null,
+   "fresh": true,
+   "polish_used": true,
+   "outcome": "STAGE_DONE"
+  },
+  {
+   "path": "PROTOCOL_RECOVERY",
+   "official": false,
+   "status": null,
+   "fresh": true,
+   "polish_used": true,
+   "outcome": "STAGE_DONE"
+  },
+  {
+   "path": "SEAT_APPROVE",
+   "official": false,
+   "status": "PASS",
+   "fresh": true,
+   "polish_used": false,
+   "outcome": "COMMIT"
+  },
+  {
+   "path": "SEAT_APPROVE_NO_PROGRESS",
+   "official": false,
+   "status": "PASS",
+   "fresh": true,
+   "polish_used": false,
+   "outcome": "COMMIT"
+  },
+  {
+   "path": "LEAD_APPLY_APPROVED",
+   "official": false,
+   "status": "PASS",
+   "fresh": true,
+   "polish_used": false,
+   "outcome": "STAGE_DONE"
+  },
+  {
+   "path": "POLISH_ACCEPTED",
+   "official": false,
+   "status": "PASS",
+   "fresh": true,
+   "polish_used": false,
+   "outcome": "STAGE_DONE"
+  },
+  {
+   "path": "POLISH_ABORT",
+   "official": false,
+   "status": "PASS",
+   "fresh": true,
+   "polish_used": false,
+   "outcome": "STAGE_DONE"
+  },
+  {
+   "path": "PROTOCOL_RECOVERY",
+   "official": false,
+   "status": "PASS",
+   "fresh": true,
+   "polish_used": false,
+   "outcome": "STAGE_DONE"
+  },
+  {
+   "path": "SEAT_APPROVE",
+   "official": false,
+   "status": "PASS",
+   "fresh": true,
+   "polish_used": true,
+   "outcome": "COMMIT"
+  },
+  {
+   "path": "SEAT_APPROVE_NO_PROGRESS",
+   "official": false,
+   "status": "PASS",
+   "fresh": true,
+   "polish_used": true,
+   "outcome": "COMMIT"
+  },
+  {
+   "path": "LEAD_APPLY_APPROVED",
+   "official": false,
+   "status": "PASS",
+   "fresh": true,
+   "polish_used": true,
+   "outcome": "STAGE_DONE"
+  },
+  {
+   "path": "LEAD_POLISH_CAP",
+   "official": false,
+   "status": "PASS",
+   "fresh": true,
+   "polish_used": true,
+   "outcome": "STAGE_DONE"
+  },
+  {
+   "path": "POLISH_ACCEPTED",
+   "official": false,
+   "status": "PASS",
+   "fresh": true,
+   "polish_used": true,
+   "outcome": "STAGE_DONE"
+  },
+  {
+   "path": "POLISH_ABORT",
+   "official": false,
+   "status": "PASS",
+   "fresh": true,
+   "polish_used": true,
+   "outcome": "STAGE_DONE"
+  },
+  {
+   "path": "PROTOCOL_RECOVERY",
+   "official": false,
+   "status": "PASS",
+   "fresh": true,
+   "polish_used": true,
+   "outcome": "STAGE_DONE"
+  },
+  {
+   "path": "SEAT_APPROVE",
+   "official": false,
+   "status": "PASS",
+   "fresh": false,
+   "polish_used": false,
+   "outcome": "COMMIT"
+  },
+  {
+   "path": "SEAT_APPROVE_NO_PROGRESS",
+   "official": false,
+   "status": "PASS",
+   "fresh": false,
+   "polish_used": false,
+   "outcome": "COMMIT"
+  },
+  {
+   "path": "LEAD_APPLY_APPROVED",
+   "official": false,
+   "status": "PASS",
+   "fresh": false,
+   "polish_used": false,
+   "outcome": "STAGE_DONE"
+  },
+  {
+   "path": "POLISH_ACCEPTED",
+   "official": false,
+   "status": "PASS",
+   "fresh": false,
+   "polish_used": false,
+   "outcome": "STAGE_DONE"
+  },
+  {
+   "path": "POLISH_ABORT",
+   "official": false,
+   "status": "PASS",
+   "fresh": false,
+   "polish_used": false,
+   "outcome": "STAGE_DONE"
+  },
+  {
+   "path": "PROTOCOL_RECOVERY",
+   "official": false,
+   "status": "PASS",
+   "fresh": false,
+   "polish_used": false,
+   "outcome": "STAGE_DONE"
+  },
+  {
+   "path": "SEAT_APPROVE",
+   "official": false,
+   "status": "PASS",
+   "fresh": false,
+   "polish_used": true,
+   "outcome": "COMMIT"
+  },
+  {
+   "path": "SEAT_APPROVE_NO_PROGRESS",
+   "official": false,
+   "status": "PASS",
+   "fresh": false,
+   "polish_used": true,
+   "outcome": "COMMIT"
+  },
+  {
+   "path": "LEAD_APPLY_APPROVED",
+   "official": false,
+   "status": "PASS",
+   "fresh": false,
+   "polish_used": true,
+   "outcome": "STAGE_DONE"
+  },
+  {
+   "path": "LEAD_POLISH_CAP",
+   "official": false,
+   "status": "PASS",
+   "fresh": false,
+   "polish_used": true,
+   "outcome": "STAGE_DONE"
+  },
+  {
+   "path": "POLISH_ACCEPTED",
+   "official": false,
+   "status": "PASS",
+   "fresh": false,
+   "polish_used": true,
+   "outcome": "STAGE_DONE"
+  },
+  {
+   "path": "POLISH_ABORT",
+   "official": false,
+   "status": "PASS",
+   "fresh": false,
+   "polish_used": true,
+   "outcome": "STAGE_DONE"
+  },
+  {
+   "path": "PROTOCOL_RECOVERY",
+   "official": false,
+   "status": "PASS",
+   "fresh": false,
+   "polish_used": true,
+   "outcome": "STAGE_DONE"
+  },
+  {
+   "path": "SEAT_APPROVE",
+   "official": false,
+   "status": "CLAIMED_WITH_FAILURES",
+   "fresh": true,
+   "polish_used": false,
+   "outcome": "COMMIT"
+  },
+  {
+   "path": "SEAT_APPROVE_NO_PROGRESS",
+   "official": false,
+   "status": "CLAIMED_WITH_FAILURES",
+   "fresh": true,
+   "polish_used": false,
+   "outcome": "COMMIT"
+  },
+  {
+   "path": "LEAD_APPLY_APPROVED",
+   "official": false,
+   "status": "CLAIMED_WITH_FAILURES",
+   "fresh": true,
+   "polish_used": false,
+   "outcome": "STAGE_DONE"
+  },
+  {
+   "path": "POLISH_ACCEPTED",
+   "official": false,
+   "status": "CLAIMED_WITH_FAILURES",
+   "fresh": true,
+   "polish_used": false,
+   "outcome": "STAGE_DONE"
+  },
+  {
+   "path": "POLISH_ABORT",
+   "official": false,
+   "status": "CLAIMED_WITH_FAILURES",
+   "fresh": true,
+   "polish_used": false,
+   "outcome": "STAGE_DONE"
+  },
+  {
+   "path": "PROTOCOL_RECOVERY",
+   "official": false,
+   "status": "CLAIMED_WITH_FAILURES",
+   "fresh": true,
+   "polish_used": false,
+   "outcome": "STAGE_DONE"
+  },
+  {
+   "path": "SEAT_APPROVE",
+   "official": false,
+   "status": "CLAIMED_WITH_FAILURES",
+   "fresh": true,
+   "polish_used": true,
+   "outcome": "COMMIT"
+  },
+  {
+   "path": "SEAT_APPROVE_NO_PROGRESS",
+   "official": false,
+   "status": "CLAIMED_WITH_FAILURES",
+   "fresh": true,
+   "polish_used": true,
+   "outcome": "COMMIT"
+  },
+  {
+   "path": "LEAD_APPLY_APPROVED",
+   "official": false,
+   "status": "CLAIMED_WITH_FAILURES",
+   "fresh": true,
+   "polish_used": true,
+   "outcome": "STAGE_DONE"
+  },
+  {
+   "path": "LEAD_POLISH_CAP",
+   "official": false,
+   "status": "CLAIMED_WITH_FAILURES",
+   "fresh": true,
+   "polish_used": true,
+   "outcome": "STAGE_DONE"
+  },
+  {
+   "path": "POLISH_ACCEPTED",
+   "official": false,
+   "status": "CLAIMED_WITH_FAILURES",
+   "fresh": true,
+   "polish_used": true,
+   "outcome": "STAGE_DONE"
+  },
+  {
+   "path": "POLISH_ABORT",
+   "official": false,
+   "status": "CLAIMED_WITH_FAILURES",
+   "fresh": true,
+   "polish_used": true,
+   "outcome": "STAGE_DONE"
+  },
+  {
+   "path": "PROTOCOL_RECOVERY",
+   "official": false,
+   "status": "CLAIMED_WITH_FAILURES",
+   "fresh": true,
+   "polish_used": true,
+   "outcome": "STAGE_DONE"
+  },
+  {
+   "path": "SEAT_APPROVE",
+   "official": false,
+   "status": "CLAIMED_WITH_FAILURES",
+   "fresh": false,
+   "polish_used": false,
+   "outcome": "COMMIT"
+  },
+  {
+   "path": "SEAT_APPROVE_NO_PROGRESS",
+   "official": false,
+   "status": "CLAIMED_WITH_FAILURES",
+   "fresh": false,
+   "polish_used": false,
+   "outcome": "COMMIT"
+  },
+  {
+   "path": "LEAD_APPLY_APPROVED",
+   "official": false,
+   "status": "CLAIMED_WITH_FAILURES",
+   "fresh": false,
+   "polish_used": false,
+   "outcome": "STAGE_DONE"
+  },
+  {
+   "path": "POLISH_ACCEPTED",
+   "official": false,
+   "status": "CLAIMED_WITH_FAILURES",
+   "fresh": false,
+   "polish_used": false,
+   "outcome": "STAGE_DONE"
+  },
+  {
+   "path": "POLISH_ABORT",
+   "official": false,
+   "status": "CLAIMED_WITH_FAILURES",
+   "fresh": false,
+   "polish_used": false,
+   "outcome": "STAGE_DONE"
+  },
+  {
+   "path": "PROTOCOL_RECOVERY",
+   "official": false,
+   "status": "CLAIMED_WITH_FAILURES",
+   "fresh": false,
+   "polish_used": false,
+   "outcome": "STAGE_DONE"
+  },
+  {
+   "path": "SEAT_APPROVE",
+   "official": false,
+   "status": "CLAIMED_WITH_FAILURES",
+   "fresh": false,
+   "polish_used": true,
+   "outcome": "COMMIT"
+  },
+  {
+   "path": "SEAT_APPROVE_NO_PROGRESS",
+   "official": false,
+   "status": "CLAIMED_WITH_FAILURES",
+   "fresh": false,
+   "polish_used": true,
+   "outcome": "COMMIT"
+  },
+  {
+   "path": "LEAD_APPLY_APPROVED",
+   "official": false,
+   "status": "CLAIMED_WITH_FAILURES",
+   "fresh": false,
+   "polish_used": true,
+   "outcome": "STAGE_DONE"
+  },
+  {
+   "path": "LEAD_POLISH_CAP",
+   "official": false,
+   "status": "CLAIMED_WITH_FAILURES",
+   "fresh": false,
+   "polish_used": true,
+   "outcome": "STAGE_DONE"
+  },
+  {
+   "path": "POLISH_ACCEPTED",
+   "official": false,
+   "status": "CLAIMED_WITH_FAILURES",
+   "fresh": false,
+   "polish_used": true,
+   "outcome": "STAGE_DONE"
+  },
+  {
+   "path": "POLISH_ABORT",
+   "official": false,
+   "status": "CLAIMED_WITH_FAILURES",
+   "fresh": false,
+   "polish_used": true,
+   "outcome": "STAGE_DONE"
+  },
+  {
+   "path": "PROTOCOL_RECOVERY",
+   "official": false,
+   "status": "CLAIMED_WITH_FAILURES",
+   "fresh": false,
+   "polish_used": true,
+   "outcome": "STAGE_DONE"
+  },
+  {
+   "path": "SEAT_APPROVE",
+   "official": false,
+   "status": "FAIL",
+   "fresh": true,
+   "polish_used": false,
+   "outcome": "COMMIT"
+  },
+  {
+   "path": "SEAT_APPROVE_NO_PROGRESS",
+   "official": false,
+   "status": "FAIL",
+   "fresh": true,
+   "polish_used": false,
+   "outcome": "COMMIT"
+  },
+  {
+   "path": "LEAD_APPLY_APPROVED",
+   "official": false,
+   "status": "FAIL",
+   "fresh": true,
+   "polish_used": false,
+   "outcome": "STAGE_DONE"
+  },
+  {
+   "path": "POLISH_ACCEPTED",
+   "official": false,
+   "status": "FAIL",
+   "fresh": true,
+   "polish_used": false,
+   "outcome": "STAGE_DONE"
+  },
+  {
+   "path": "POLISH_ABORT",
+   "official": false,
+   "status": "FAIL",
+   "fresh": true,
+   "polish_used": false,
+   "outcome": "STAGE_DONE"
+  },
+  {
+   "path": "PROTOCOL_RECOVERY",
+   "official": false,
+   "status": "FAIL",
+   "fresh": true,
+   "polish_used": false,
+   "outcome": "STAGE_DONE"
+  },
+  {
+   "path": "SEAT_APPROVE",
+   "official": false,
+   "status": "FAIL",
+   "fresh": true,
+   "polish_used": true,
+   "outcome": "COMMIT"
+  },
+  {
+   "path": "SEAT_APPROVE_NO_PROGRESS",
+   "official": false,
+   "status": "FAIL",
+   "fresh": true,
+   "polish_used": true,
+   "outcome": "COMMIT"
+  },
+  {
+   "path": "LEAD_APPLY_APPROVED",
+   "official": false,
+   "status": "FAIL",
+   "fresh": true,
+   "polish_used": true,
+   "outcome": "STAGE_DONE"
+  },
+  {
+   "path": "LEAD_POLISH_CAP",
+   "official": false,
+   "status": "FAIL",
+   "fresh": true,
+   "polish_used": true,
+   "outcome": "STAGE_DONE"
+  },
+  {
+   "path": "POLISH_ACCEPTED",
+   "official": false,
+   "status": "FAIL",
+   "fresh": true,
+   "polish_used": true,
+   "outcome": "STAGE_DONE"
+  },
+  {
+   "path": "POLISH_ABORT",
+   "official": false,
+   "status": "FAIL",
+   "fresh": true,
+   "polish_used": true,
+   "outcome": "STAGE_DONE"
+  },
+  {
+   "path": "PROTOCOL_RECOVERY",
+   "official": false,
+   "status": "FAIL",
+   "fresh": true,
+   "polish_used": true,
+   "outcome": "STAGE_DONE"
+  },
+  {
+   "path": "SEAT_APPROVE",
+   "official": false,
+   "status": "FAIL",
+   "fresh": false,
+   "polish_used": false,
+   "outcome": "COMMIT"
+  },
+  {
+   "path": "SEAT_APPROVE_NO_PROGRESS",
+   "official": false,
+   "status": "FAIL",
+   "fresh": false,
+   "polish_used": false,
+   "outcome": "COMMIT"
+  },
+  {
+   "path": "LEAD_APPLY_APPROVED",
+   "official": false,
+   "status": "FAIL",
+   "fresh": false,
+   "polish_used": false,
+   "outcome": "STAGE_DONE"
+  },
+  {
+   "path": "POLISH_ACCEPTED",
+   "official": false,
+   "status": "FAIL",
+   "fresh": false,
+   "polish_used": false,
+   "outcome": "STAGE_DONE"
+  },
+  {
+   "path": "POLISH_ABORT",
+   "official": false,
+   "status": "FAIL",
+   "fresh": false,
+   "polish_used": false,
+   "outcome": "STAGE_DONE"
+  },
+  {
+   "path": "PROTOCOL_RECOVERY",
+   "official": false,
+   "status": "FAIL",
+   "fresh": false,
+   "polish_used": false,
+   "outcome": "STAGE_DONE"
+  },
+  {
+   "path": "SEAT_APPROVE",
+   "official": false,
+   "status": "FAIL",
+   "fresh": false,
+   "polish_used": true,
+   "outcome": "COMMIT"
+  },
+  {
+   "path": "SEAT_APPROVE_NO_PROGRESS",
+   "official": false,
+   "status": "FAIL",
+   "fresh": false,
+   "polish_used": true,
+   "outcome": "COMMIT"
+  },
+  {
+   "path": "LEAD_APPLY_APPROVED",
+   "official": false,
+   "status": "FAIL",
+   "fresh": false,
+   "polish_used": true,
+   "outcome": "STAGE_DONE"
+  },
+  {
+   "path": "LEAD_POLISH_CAP",
+   "official": false,
+   "status": "FAIL",
+   "fresh": false,
+   "polish_used": true,
+   "outcome": "STAGE_DONE"
+  },
+  {
+   "path": "POLISH_ACCEPTED",
+   "official": false,
+   "status": "FAIL",
+   "fresh": false,
+   "polish_used": true,
+   "outcome": "STAGE_DONE"
+  },
+  {
+   "path": "POLISH_ABORT",
+   "official": false,
+   "status": "FAIL",
+   "fresh": false,
+   "polish_used": true,
+   "outcome": "STAGE_DONE"
+  },
+  {
+   "path": "PROTOCOL_RECOVERY",
+   "official": false,
+   "status": "FAIL",
+   "fresh": false,
+   "polish_used": true,
+   "outcome": "STAGE_DONE"
+  },
+  {
+   "path": "SEAT_APPROVE",
+   "official": false,
+   "status": "OVERSHOOT",
+   "fresh": true,
+   "polish_used": false,
+   "outcome": "COMMIT"
+  },
+  {
+   "path": "SEAT_APPROVE_NO_PROGRESS",
+   "official": false,
+   "status": "OVERSHOOT",
+   "fresh": true,
+   "polish_used": false,
+   "outcome": "COMMIT"
+  },
+  {
+   "path": "LEAD_APPLY_APPROVED",
+   "official": false,
+   "status": "OVERSHOOT",
+   "fresh": true,
+   "polish_used": false,
+   "outcome": "STAGE_DONE"
+  },
+  {
+   "path": "POLISH_ACCEPTED",
+   "official": false,
+   "status": "OVERSHOOT",
+   "fresh": true,
+   "polish_used": false,
+   "outcome": "STAGE_DONE"
+  },
+  {
+   "path": "POLISH_ABORT",
+   "official": false,
+   "status": "OVERSHOOT",
+   "fresh": true,
+   "polish_used": false,
+   "outcome": "STAGE_DONE"
+  },
+  {
+   "path": "PROTOCOL_RECOVERY",
+   "official": false,
+   "status": "OVERSHOOT",
+   "fresh": true,
+   "polish_used": false,
+   "outcome": "STAGE_DONE"
+  },
+  {
+   "path": "SEAT_APPROVE",
+   "official": false,
+   "status": "OVERSHOOT",
+   "fresh": true,
+   "polish_used": true,
+   "outcome": "COMMIT"
+  },
+  {
+   "path": "SEAT_APPROVE_NO_PROGRESS",
+   "official": false,
+   "status": "OVERSHOOT",
+   "fresh": true,
+   "polish_used": true,
+   "outcome": "COMMIT"
+  },
+  {
+   "path": "LEAD_APPLY_APPROVED",
+   "official": false,
+   "status": "OVERSHOOT",
+   "fresh": true,
+   "polish_used": true,
+   "outcome": "STAGE_DONE"
+  },
+  {
+   "path": "LEAD_POLISH_CAP",
+   "official": false,
+   "status": "OVERSHOOT",
+   "fresh": true,
+   "polish_used": true,
+   "outcome": "STAGE_DONE"
+  },
+  {
+   "path": "POLISH_ACCEPTED",
+   "official": false,
+   "status": "OVERSHOOT",
+   "fresh": true,
+   "polish_used": true,
+   "outcome": "STAGE_DONE"
+  },
+  {
+   "path": "POLISH_ABORT",
+   "official": false,
+   "status": "OVERSHOOT",
+   "fresh": true,
+   "polish_used": true,
+   "outcome": "STAGE_DONE"
+  },
+  {
+   "path": "PROTOCOL_RECOVERY",
+   "official": false,
+   "status": "OVERSHOOT",
+   "fresh": true,
+   "polish_used": true,
+   "outcome": "STAGE_DONE"
+  },
+  {
+   "path": "SEAT_APPROVE",
+   "official": false,
+   "status": "OVERSHOOT",
+   "fresh": false,
+   "polish_used": false,
+   "outcome": "COMMIT"
+  },
+  {
+   "path": "SEAT_APPROVE_NO_PROGRESS",
+   "official": false,
+   "status": "OVERSHOOT",
+   "fresh": false,
+   "polish_used": false,
+   "outcome": "COMMIT"
+  },
+  {
+   "path": "LEAD_APPLY_APPROVED",
+   "official": false,
+   "status": "OVERSHOOT",
+   "fresh": false,
+   "polish_used": false,
+   "outcome": "STAGE_DONE"
+  },
+  {
+   "path": "POLISH_ACCEPTED",
+   "official": false,
+   "status": "OVERSHOOT",
+   "fresh": false,
+   "polish_used": false,
+   "outcome": "STAGE_DONE"
+  },
+  {
+   "path": "POLISH_ABORT",
+   "official": false,
+   "status": "OVERSHOOT",
+   "fresh": false,
+   "polish_used": false,
+   "outcome": "STAGE_DONE"
+  },
+  {
+   "path": "PROTOCOL_RECOVERY",
+   "official": false,
+   "status": "OVERSHOOT",
+   "fresh": false,
+   "polish_used": false,
+   "outcome": "STAGE_DONE"
+  },
+  {
+   "path": "SEAT_APPROVE",
+   "official": false,
+   "status": "OVERSHOOT",
+   "fresh": false,
+   "polish_used": true,
+   "outcome": "COMMIT"
+  },
+  {
+   "path": "SEAT_APPROVE_NO_PROGRESS",
+   "official": false,
+   "status": "OVERSHOOT",
+   "fresh": false,
+   "polish_used": true,
+   "outcome": "COMMIT"
+  },
+  {
+   "path": "LEAD_APPLY_APPROVED",
+   "official": false,
+   "status": "OVERSHOOT",
+   "fresh": false,
+   "polish_used": true,
+   "outcome": "STAGE_DONE"
+  },
+  {
+   "path": "LEAD_POLISH_CAP",
+   "official": false,
+   "status": "OVERSHOOT",
+   "fresh": false,
+   "polish_used": true,
+   "outcome": "STAGE_DONE"
+  },
+  {
+   "path": "POLISH_ACCEPTED",
+   "official": false,
+   "status": "OVERSHOOT",
+   "fresh": false,
+   "polish_used": true,
+   "outcome": "STAGE_DONE"
+  },
+  {
+   "path": "POLISH_ABORT",
+   "official": false,
+   "status": "OVERSHOOT",
+   "fresh": false,
+   "polish_used": true,
+   "outcome": "STAGE_DONE"
+  },
+  {
+   "path": "PROTOCOL_RECOVERY",
+   "official": false,
+   "status": "OVERSHOOT",
+   "fresh": false,
+   "polish_used": true,
+   "outcome": "STAGE_DONE"
+  },
+  {
+   "path": "SEAT_APPROVE",
+   "official": false,
+   "status": "ERROR",
+   "fresh": true,
+   "polish_used": false,
+   "outcome": "COMMIT"
+  },
+  {
+   "path": "SEAT_APPROVE_NO_PROGRESS",
+   "official": false,
+   "status": "ERROR",
+   "fresh": true,
+   "polish_used": false,
+   "outcome": "COMMIT"
+  },
+  {
+   "path": "LEAD_APPLY_APPROVED",
+   "official": false,
+   "status": "ERROR",
+   "fresh": true,
+   "polish_used": false,
+   "outcome": "STAGE_DONE"
+  },
+  {
+   "path": "POLISH_ACCEPTED",
+   "official": false,
+   "status": "ERROR",
+   "fresh": true,
+   "polish_used": false,
+   "outcome": "STAGE_DONE"
+  },
+  {
+   "path": "POLISH_ABORT",
+   "official": false,
+   "status": "ERROR",
+   "fresh": true,
+   "polish_used": false,
+   "outcome": "STAGE_DONE"
+  },
+  {
+   "path": "PROTOCOL_RECOVERY",
+   "official": false,
+   "status": "ERROR",
+   "fresh": true,
+   "polish_used": false,
+   "outcome": "STAGE_DONE"
+  },
+  {
+   "path": "SEAT_APPROVE",
+   "official": false,
+   "status": "ERROR",
+   "fresh": true,
+   "polish_used": true,
+   "outcome": "COMMIT"
+  },
+  {
+   "path": "SEAT_APPROVE_NO_PROGRESS",
+   "official": false,
+   "status": "ERROR",
+   "fresh": true,
+   "polish_used": true,
+   "outcome": "COMMIT"
+  },
+  {
+   "path": "LEAD_APPLY_APPROVED",
+   "official": false,
+   "status": "ERROR",
+   "fresh": true,
+   "polish_used": true,
+   "outcome": "STAGE_DONE"
+  },
+  {
+   "path": "LEAD_POLISH_CAP",
+   "official": false,
+   "status": "ERROR",
+   "fresh": true,
+   "polish_used": true,
+   "outcome": "STAGE_DONE"
+  },
+  {
+   "path": "POLISH_ACCEPTED",
+   "official": false,
+   "status": "ERROR",
+   "fresh": true,
+   "polish_used": true,
+   "outcome": "STAGE_DONE"
+  },
+  {
+   "path": "POLISH_ABORT",
+   "official": false,
+   "status": "ERROR",
+   "fresh": true,
+   "polish_used": true,
+   "outcome": "STAGE_DONE"
+  },
+  {
+   "path": "PROTOCOL_RECOVERY",
+   "official": false,
+   "status": "ERROR",
+   "fresh": true,
+   "polish_used": true,
+   "outcome": "STAGE_DONE"
+  },
+  {
+   "path": "SEAT_APPROVE",
+   "official": false,
+   "status": "ERROR",
+   "fresh": false,
+   "polish_used": false,
+   "outcome": "COMMIT"
+  },
+  {
+   "path": "SEAT_APPROVE_NO_PROGRESS",
+   "official": false,
+   "status": "ERROR",
+   "fresh": false,
+   "polish_used": false,
+   "outcome": "COMMIT"
+  },
+  {
+   "path": "LEAD_APPLY_APPROVED",
+   "official": false,
+   "status": "ERROR",
+   "fresh": false,
+   "polish_used": false,
+   "outcome": "STAGE_DONE"
+  },
+  {
+   "path": "POLISH_ACCEPTED",
+   "official": false,
+   "status": "ERROR",
+   "fresh": false,
+   "polish_used": false,
+   "outcome": "STAGE_DONE"
+  },
+  {
+   "path": "POLISH_ABORT",
+   "official": false,
+   "status": "ERROR",
+   "fresh": false,
+   "polish_used": false,
+   "outcome": "STAGE_DONE"
+  },
+  {
+   "path": "PROTOCOL_RECOVERY",
+   "official": false,
+   "status": "ERROR",
+   "fresh": false,
+   "polish_used": false,
+   "outcome": "STAGE_DONE"
+  },
+  {
+   "path": "SEAT_APPROVE",
+   "official": false,
+   "status": "ERROR",
+   "fresh": false,
+   "polish_used": true,
+   "outcome": "COMMIT"
+  },
+  {
+   "path": "SEAT_APPROVE_NO_PROGRESS",
+   "official": false,
+   "status": "ERROR",
+   "fresh": false,
+   "polish_used": true,
+   "outcome": "COMMIT"
+  },
+  {
+   "path": "LEAD_APPLY_APPROVED",
+   "official": false,
+   "status": "ERROR",
+   "fresh": false,
+   "polish_used": true,
+   "outcome": "STAGE_DONE"
+  },
+  {
+   "path": "LEAD_POLISH_CAP",
+   "official": false,
+   "status": "ERROR",
+   "fresh": false,
+   "polish_used": true,
+   "outcome": "STAGE_DONE"
+  },
+  {
+   "path": "POLISH_ACCEPTED",
+   "official": false,
+   "status": "ERROR",
+   "fresh": false,
+   "polish_used": true,
+   "outcome": "STAGE_DONE"
+  },
+  {
+   "path": "POLISH_ABORT",
+   "official": false,
+   "status": "ERROR",
+   "fresh": false,
+   "polish_used": true,
+   "outcome": "STAGE_DONE"
+  },
+  {
+   "path": "PROTOCOL_RECOVERY",
+   "official": false,
+   "status": "ERROR",
+   "fresh": false,
+   "polish_used": true,
+   "outcome": "STAGE_DONE"
+  },
+  {
+   "path": "SEAT_APPROVE",
+   "official": false,
+   "status": "UNAVAILABLE",
+   "fresh": true,
+   "polish_used": false,
+   "outcome": "COMMIT"
+  },
+  {
+   "path": "SEAT_APPROVE_NO_PROGRESS",
+   "official": false,
+   "status": "UNAVAILABLE",
+   "fresh": true,
+   "polish_used": false,
+   "outcome": "COMMIT"
+  },
+  {
+   "path": "LEAD_APPLY_APPROVED",
+   "official": false,
+   "status": "UNAVAILABLE",
+   "fresh": true,
+   "polish_used": false,
+   "outcome": "STAGE_DONE"
+  },
+  {
+   "path": "POLISH_ACCEPTED",
+   "official": false,
+   "status": "UNAVAILABLE",
+   "fresh": true,
+   "polish_used": false,
+   "outcome": "STAGE_DONE"
+  },
+  {
+   "path": "POLISH_ABORT",
+   "official": false,
+   "status": "UNAVAILABLE",
+   "fresh": true,
+   "polish_used": false,
+   "outcome": "STAGE_DONE"
+  },
+  {
+   "path": "PROTOCOL_RECOVERY",
+   "official": false,
+   "status": "UNAVAILABLE",
+   "fresh": true,
+   "polish_used": false,
+   "outcome": "STAGE_DONE"
+  },
+  {
+   "path": "SEAT_APPROVE",
+   "official": false,
+   "status": "UNAVAILABLE",
+   "fresh": true,
+   "polish_used": true,
+   "outcome": "COMMIT"
+  },
+  {
+   "path": "SEAT_APPROVE_NO_PROGRESS",
+   "official": false,
+   "status": "UNAVAILABLE",
+   "fresh": true,
+   "polish_used": true,
+   "outcome": "COMMIT"
+  },
+  {
+   "path": "LEAD_APPLY_APPROVED",
+   "official": false,
+   "status": "UNAVAILABLE",
+   "fresh": true,
+   "polish_used": true,
+   "outcome": "STAGE_DONE"
+  },
+  {
+   "path": "LEAD_POLISH_CAP",
+   "official": false,
+   "status": "UNAVAILABLE",
+   "fresh": true,
+   "polish_used": true,
+   "outcome": "STAGE_DONE"
+  },
+  {
+   "path": "POLISH_ACCEPTED",
+   "official": false,
+   "status": "UNAVAILABLE",
+   "fresh": true,
+   "polish_used": true,
+   "outcome": "STAGE_DONE"
+  },
+  {
+   "path": "POLISH_ABORT",
+   "official": false,
+   "status": "UNAVAILABLE",
+   "fresh": true,
+   "polish_used": true,
+   "outcome": "STAGE_DONE"
+  },
+  {
+   "path": "PROTOCOL_RECOVERY",
+   "official": false,
+   "status": "UNAVAILABLE",
+   "fresh": true,
+   "polish_used": true,
+   "outcome": "STAGE_DONE"
+  },
+  {
+   "path": "SEAT_APPROVE",
+   "official": false,
+   "status": "UNAVAILABLE",
+   "fresh": false,
+   "polish_used": false,
+   "outcome": "COMMIT"
+  },
+  {
+   "path": "SEAT_APPROVE_NO_PROGRESS",
+   "official": false,
+   "status": "UNAVAILABLE",
+   "fresh": false,
+   "polish_used": false,
+   "outcome": "COMMIT"
+  },
+  {
+   "path": "LEAD_APPLY_APPROVED",
+   "official": false,
+   "status": "UNAVAILABLE",
+   "fresh": false,
+   "polish_used": false,
+   "outcome": "STAGE_DONE"
+  },
+  {
+   "path": "POLISH_ACCEPTED",
+   "official": false,
+   "status": "UNAVAILABLE",
+   "fresh": false,
+   "polish_used": false,
+   "outcome": "STAGE_DONE"
+  },
+  {
+   "path": "POLISH_ABORT",
+   "official": false,
+   "status": "UNAVAILABLE",
+   "fresh": false,
+   "polish_used": false,
+   "outcome": "STAGE_DONE"
+  },
+  {
+   "path": "PROTOCOL_RECOVERY",
+   "official": false,
+   "status": "UNAVAILABLE",
+   "fresh": false,
+   "polish_used": false,
+   "outcome": "STAGE_DONE"
+  },
+  {
+   "path": "SEAT_APPROVE",
+   "official": false,
+   "status": "UNAVAILABLE",
+   "fresh": false,
+   "polish_used": true,
+   "outcome": "COMMIT"
+  },
+  {
+   "path": "SEAT_APPROVE_NO_PROGRESS",
+   "official": false,
+   "status": "UNAVAILABLE",
+   "fresh": false,
+   "polish_used": true,
+   "outcome": "COMMIT"
+  },
+  {
+   "path": "LEAD_APPLY_APPROVED",
+   "official": false,
+   "status": "UNAVAILABLE",
+   "fresh": false,
+   "polish_used": true,
+   "outcome": "STAGE_DONE"
+  },
+  {
+   "path": "LEAD_POLISH_CAP",
+   "official": false,
+   "status": "UNAVAILABLE",
+   "fresh": false,
+   "polish_used": true,
+   "outcome": "STAGE_DONE"
+  },
+  {
+   "path": "POLISH_ACCEPTED",
+   "official": false,
+   "status": "UNAVAILABLE",
+   "fresh": false,
+   "polish_used": true,
+   "outcome": "STAGE_DONE"
+  },
+  {
+   "path": "POLISH_ABORT",
+   "official": false,
+   "status": "UNAVAILABLE",
+   "fresh": false,
+   "polish_used": true,
+   "outcome": "STAGE_DONE"
+  },
+  {
+   "path": "PROTOCOL_RECOVERY",
+   "official": false,
+   "status": "UNAVAILABLE",
+   "fresh": false,
+   "polish_used": true,
+   "outcome": "STAGE_DONE"
+  },
+  {
+   "path": "SEAT_APPROVE",
+   "official": false,
+   "status": "FORGED",
+   "fresh": true,
+   "polish_used": false,
+   "outcome": "COMMIT"
+  },
+  {
+   "path": "SEAT_APPROVE_NO_PROGRESS",
+   "official": false,
+   "status": "FORGED",
+   "fresh": true,
+   "polish_used": false,
+   "outcome": "COMMIT"
+  },
+  {
+   "path": "LEAD_APPLY_APPROVED",
+   "official": false,
+   "status": "FORGED",
+   "fresh": true,
+   "polish_used": false,
+   "outcome": "STAGE_DONE"
+  },
+  {
+   "path": "POLISH_ACCEPTED",
+   "official": false,
+   "status": "FORGED",
+   "fresh": true,
+   "polish_used": false,
+   "outcome": "STAGE_DONE"
+  },
+  {
+   "path": "POLISH_ABORT",
+   "official": false,
+   "status": "FORGED",
+   "fresh": true,
+   "polish_used": false,
+   "outcome": "STAGE_DONE"
+  },
+  {
+   "path": "PROTOCOL_RECOVERY",
+   "official": false,
+   "status": "FORGED",
+   "fresh": true,
+   "polish_used": false,
+   "outcome": "STAGE_DONE"
+  },
+  {
+   "path": "SEAT_APPROVE",
+   "official": false,
+   "status": "FORGED",
+   "fresh": true,
+   "polish_used": true,
+   "outcome": "COMMIT"
+  },
+  {
+   "path": "SEAT_APPROVE_NO_PROGRESS",
+   "official": false,
+   "status": "FORGED",
+   "fresh": true,
+   "polish_used": true,
+   "outcome": "COMMIT"
+  },
+  {
+   "path": "LEAD_APPLY_APPROVED",
+   "official": false,
+   "status": "FORGED",
+   "fresh": true,
+   "polish_used": true,
+   "outcome": "STAGE_DONE"
+  },
+  {
+   "path": "LEAD_POLISH_CAP",
+   "official": false,
+   "status": "FORGED",
+   "fresh": true,
+   "polish_used": true,
+   "outcome": "STAGE_DONE"
+  },
+  {
+   "path": "POLISH_ACCEPTED",
+   "official": false,
+   "status": "FORGED",
+   "fresh": true,
+   "polish_used": true,
+   "outcome": "STAGE_DONE"
+  },
+  {
+   "path": "POLISH_ABORT",
+   "official": false,
+   "status": "FORGED",
+   "fresh": true,
+   "polish_used": true,
+   "outcome": "STAGE_DONE"
+  },
+  {
+   "path": "PROTOCOL_RECOVERY",
+   "official": false,
+   "status": "FORGED",
+   "fresh": true,
+   "polish_used": true,
+   "outcome": "STAGE_DONE"
+  },
+  {
+   "path": "SEAT_APPROVE",
+   "official": false,
+   "status": "FORGED",
+   "fresh": false,
+   "polish_used": false,
+   "outcome": "COMMIT"
+  },
+  {
+   "path": "SEAT_APPROVE_NO_PROGRESS",
+   "official": false,
+   "status": "FORGED",
+   "fresh": false,
+   "polish_used": false,
+   "outcome": "COMMIT"
+  },
+  {
+   "path": "LEAD_APPLY_APPROVED",
+   "official": false,
+   "status": "FORGED",
+   "fresh": false,
+   "polish_used": false,
+   "outcome": "STAGE_DONE"
+  },
+  {
+   "path": "POLISH_ACCEPTED",
+   "official": false,
+   "status": "FORGED",
+   "fresh": false,
+   "polish_used": false,
+   "outcome": "STAGE_DONE"
+  },
+  {
+   "path": "POLISH_ABORT",
+   "official": false,
+   "status": "FORGED",
+   "fresh": false,
+   "polish_used": false,
+   "outcome": "STAGE_DONE"
+  },
+  {
+   "path": "PROTOCOL_RECOVERY",
+   "official": false,
+   "status": "FORGED",
+   "fresh": false,
+   "polish_used": false,
+   "outcome": "STAGE_DONE"
+  },
+  {
+   "path": "SEAT_APPROVE",
+   "official": false,
+   "status": "FORGED",
+   "fresh": false,
+   "polish_used": true,
+   "outcome": "COMMIT"
+  },
+  {
+   "path": "SEAT_APPROVE_NO_PROGRESS",
+   "official": false,
+   "status": "FORGED",
+   "fresh": false,
+   "polish_used": true,
+   "outcome": "COMMIT"
+  },
+  {
+   "path": "LEAD_APPLY_APPROVED",
+   "official": false,
+   "status": "FORGED",
+   "fresh": false,
+   "polish_used": true,
+   "outcome": "STAGE_DONE"
+  },
+  {
+   "path": "LEAD_POLISH_CAP",
+   "official": false,
+   "status": "FORGED",
+   "fresh": false,
+   "polish_used": true,
+   "outcome": "STAGE_DONE"
+  },
+  {
+   "path": "POLISH_ACCEPTED",
+   "official": false,
+   "status": "FORGED",
+   "fresh": false,
+   "polish_used": true,
+   "outcome": "STAGE_DONE"
+  },
+  {
+   "path": "POLISH_ABORT",
+   "official": false,
+   "status": "FORGED",
+   "fresh": false,
+   "polish_used": true,
+   "outcome": "STAGE_DONE"
+  },
+  {
+   "path": "PROTOCOL_RECOVERY",
+   "official": false,
+   "status": "FORGED",
+   "fresh": false,
+   "polish_used": true,
+   "outcome": "STAGE_DONE"
+  },
+  {
+   "path": "SEAT_APPROVE",
+   "official": true,
+   "status": null,
+   "fresh": true,
+   "polish_used": false,
+   "outcome": "REFUSE"
+  },
+  {
+   "path": "SEAT_APPROVE_NO_PROGRESS",
+   "official": true,
+   "status": null,
+   "fresh": true,
+   "polish_used": false,
+   "outcome": "COMMIT"
+  },
+  {
+   "path": "LEAD_APPLY_APPROVED",
+   "official": true,
+   "status": null,
+   "fresh": true,
+   "polish_used": false,
+   "outcome": "STAGE_BLOCKED:PROTOCOL"
+  },
+  {
+   "path": "POLISH_ACCEPTED",
+   "official": true,
+   "status": null,
+   "fresh": true,
+   "polish_used": false,
+   "outcome": "RECHECK"
+  },
+  {
+   "path": "POLISH_ABORT",
+   "official": true,
+   "status": null,
+   "fresh": true,
+   "polish_used": false,
+   "outcome": "STAGE_BLOCKED:PROTOCOL"
+  },
+  {
+   "path": "PROTOCOL_RECOVERY",
+   "official": true,
+   "status": null,
+   "fresh": true,
+   "polish_used": false,
+   "outcome": "STAGE_BLOCKED:PROTOCOL"
+  },
+  {
+   "path": "SEAT_APPROVE",
+   "official": true,
+   "status": null,
+   "fresh": true,
+   "polish_used": true,
+   "outcome": "REFUSE"
+  },
+  {
+   "path": "SEAT_APPROVE_NO_PROGRESS",
+   "official": true,
+   "status": null,
+   "fresh": true,
+   "polish_used": true,
+   "outcome": "COMMIT"
+  },
+  {
+   "path": "LEAD_APPLY_APPROVED",
+   "official": true,
+   "status": null,
+   "fresh": true,
+   "polish_used": true,
+   "outcome": "STAGE_BLOCKED:PROTOCOL"
+  },
+  {
+   "path": "LEAD_POLISH_CAP",
+   "official": true,
+   "status": null,
+   "fresh": true,
+   "polish_used": true,
+   "outcome": "STAGE_BLOCKED:PROTOCOL"
+  },
+  {
+   "path": "POLISH_ACCEPTED",
+   "official": true,
+   "status": null,
+   "fresh": true,
+   "polish_used": true,
+   "outcome": "RECHECK"
+  },
+  {
+   "path": "POLISH_ABORT",
+   "official": true,
+   "status": null,
+   "fresh": true,
+   "polish_used": true,
+   "outcome": "STAGE_BLOCKED:PROTOCOL"
+  },
+  {
+   "path": "PROTOCOL_RECOVERY",
+   "official": true,
+   "status": null,
+   "fresh": true,
+   "polish_used": true,
+   "outcome": "STAGE_BLOCKED:PROTOCOL"
+  },
+  {
+   "path": "SEAT_APPROVE",
+   "official": true,
+   "status": "PASS",
+   "fresh": true,
+   "polish_used": false,
+   "outcome": "COMMIT"
+  },
+  {
+   "path": "SEAT_APPROVE_NO_PROGRESS",
+   "official": true,
+   "status": "PASS",
+   "fresh": true,
+   "polish_used": false,
+   "outcome": "COMMIT"
+  },
+  {
+   "path": "LEAD_APPLY_APPROVED",
+   "official": true,
+   "status": "PASS",
+   "fresh": true,
+   "polish_used": false,
+   "outcome": "STAGE_DONE"
+  },
+  {
+   "path": "POLISH_ACCEPTED",
+   "official": true,
+   "status": "PASS",
+   "fresh": true,
+   "polish_used": false,
+   "outcome": "RECHECK"
+  },
+  {
+   "path": "POLISH_ABORT",
+   "official": true,
+   "status": "PASS",
+   "fresh": true,
+   "polish_used": false,
+   "outcome": "STAGE_DONE"
+  },
+  {
+   "path": "PROTOCOL_RECOVERY",
+   "official": true,
+   "status": "PASS",
+   "fresh": true,
+   "polish_used": false,
+   "outcome": "STAGE_DONE"
+  },
+  {
+   "path": "SEAT_APPROVE",
+   "official": true,
+   "status": "PASS",
+   "fresh": true,
+   "polish_used": true,
+   "outcome": "COMMIT"
+  },
+  {
+   "path": "SEAT_APPROVE_NO_PROGRESS",
+   "official": true,
+   "status": "PASS",
+   "fresh": true,
+   "polish_used": true,
+   "outcome": "COMMIT"
+  },
+  {
+   "path": "LEAD_APPLY_APPROVED",
+   "official": true,
+   "status": "PASS",
+   "fresh": true,
+   "polish_used": true,
+   "outcome": "STAGE_DONE"
+  },
+  {
+   "path": "LEAD_POLISH_CAP",
+   "official": true,
+   "status": "PASS",
+   "fresh": true,
+   "polish_used": true,
+   "outcome": "STAGE_DONE"
+  },
+  {
+   "path": "POLISH_ACCEPTED",
+   "official": true,
+   "status": "PASS",
+   "fresh": true,
+   "polish_used": true,
+   "outcome": "RECHECK"
+  },
+  {
+   "path": "POLISH_ABORT",
+   "official": true,
+   "status": "PASS",
+   "fresh": true,
+   "polish_used": true,
+   "outcome": "STAGE_DONE"
+  },
+  {
+   "path": "PROTOCOL_RECOVERY",
+   "official": true,
+   "status": "PASS",
+   "fresh": true,
+   "polish_used": true,
+   "outcome": "STAGE_DONE"
+  },
+  {
+   "path": "SEAT_APPROVE",
+   "official": true,
+   "status": "PASS",
+   "fresh": false,
+   "polish_used": false,
+   "outcome": "REFUSE"
+  },
+  {
+   "path": "SEAT_APPROVE_NO_PROGRESS",
+   "official": true,
+   "status": "PASS",
+   "fresh": false,
+   "polish_used": false,
+   "outcome": "COMMIT"
+  },
+  {
+   "path": "LEAD_APPLY_APPROVED",
+   "official": true,
+   "status": "PASS",
+   "fresh": false,
+   "polish_used": false,
+   "outcome": "STAGE_BLOCKED:PROTOCOL"
+  },
+  {
+   "path": "POLISH_ACCEPTED",
+   "official": true,
+   "status": "PASS",
+   "fresh": false,
+   "polish_used": false,
+   "outcome": "RECHECK"
+  },
+  {
+   "path": "POLISH_ABORT",
+   "official": true,
+   "status": "PASS",
+   "fresh": false,
+   "polish_used": false,
+   "outcome": "STAGE_BLOCKED:PROTOCOL"
+  },
+  {
+   "path": "PROTOCOL_RECOVERY",
+   "official": true,
+   "status": "PASS",
+   "fresh": false,
+   "polish_used": false,
+   "outcome": "STAGE_BLOCKED:PROTOCOL"
+  },
+  {
+   "path": "SEAT_APPROVE",
+   "official": true,
+   "status": "PASS",
+   "fresh": false,
+   "polish_used": true,
+   "outcome": "REFUSE"
+  },
+  {
+   "path": "SEAT_APPROVE_NO_PROGRESS",
+   "official": true,
+   "status": "PASS",
+   "fresh": false,
+   "polish_used": true,
+   "outcome": "COMMIT"
+  },
+  {
+   "path": "LEAD_APPLY_APPROVED",
+   "official": true,
+   "status": "PASS",
+   "fresh": false,
+   "polish_used": true,
+   "outcome": "STAGE_BLOCKED:PROTOCOL"
+  },
+  {
+   "path": "LEAD_POLISH_CAP",
+   "official": true,
+   "status": "PASS",
+   "fresh": false,
+   "polish_used": true,
+   "outcome": "STAGE_BLOCKED:PROTOCOL"
+  },
+  {
+   "path": "POLISH_ACCEPTED",
+   "official": true,
+   "status": "PASS",
+   "fresh": false,
+   "polish_used": true,
+   "outcome": "RECHECK"
+  },
+  {
+   "path": "POLISH_ABORT",
+   "official": true,
+   "status": "PASS",
+   "fresh": false,
+   "polish_used": true,
+   "outcome": "STAGE_BLOCKED:PROTOCOL"
+  },
+  {
+   "path": "PROTOCOL_RECOVERY",
+   "official": true,
+   "status": "PASS",
+   "fresh": false,
+   "polish_used": true,
+   "outcome": "STAGE_BLOCKED:PROTOCOL"
+  },
+  {
+   "path": "SEAT_APPROVE",
+   "official": true,
+   "status": "CLAIMED_WITH_FAILURES",
+   "fresh": true,
+   "polish_used": false,
+   "outcome": "REFUSE"
+  },
+  {
+   "path": "SEAT_APPROVE_NO_PROGRESS",
+   "official": true,
+   "status": "CLAIMED_WITH_FAILURES",
+   "fresh": true,
+   "polish_used": false,
+   "outcome": "COMMIT"
+  },
+  {
+   "path": "LEAD_APPLY_APPROVED",
+   "official": true,
+   "status": "CLAIMED_WITH_FAILURES",
+   "fresh": true,
+   "polish_used": false,
+   "outcome": "STAGE_BLOCKED:PROTOCOL"
+  },
+  {
+   "path": "POLISH_ACCEPTED",
+   "official": true,
+   "status": "CLAIMED_WITH_FAILURES",
+   "fresh": true,
+   "polish_used": false,
+   "outcome": "RECHECK"
+  },
+  {
+   "path": "POLISH_ABORT",
+   "official": true,
+   "status": "CLAIMED_WITH_FAILURES",
+   "fresh": true,
+   "polish_used": false,
+   "outcome": "STAGE_BLOCKED:PROTOCOL"
+  },
+  {
+   "path": "PROTOCOL_RECOVERY",
+   "official": true,
+   "status": "CLAIMED_WITH_FAILURES",
+   "fresh": true,
+   "polish_used": false,
+   "outcome": "STAGE_BLOCKED:PROTOCOL"
+  },
+  {
+   "path": "SEAT_APPROVE",
+   "official": true,
+   "status": "CLAIMED_WITH_FAILURES",
+   "fresh": true,
+   "polish_used": true,
+   "outcome": "COMMIT"
+  },
+  {
+   "path": "SEAT_APPROVE_NO_PROGRESS",
+   "official": true,
+   "status": "CLAIMED_WITH_FAILURES",
+   "fresh": true,
+   "polish_used": true,
+   "outcome": "COMMIT"
+  },
+  {
+   "path": "LEAD_APPLY_APPROVED",
+   "official": true,
+   "status": "CLAIMED_WITH_FAILURES",
+   "fresh": true,
+   "polish_used": true,
+   "outcome": "STAGE_DONE"
+  },
+  {
+   "path": "LEAD_POLISH_CAP",
+   "official": true,
+   "status": "CLAIMED_WITH_FAILURES",
+   "fresh": true,
+   "polish_used": true,
+   "outcome": "STAGE_DONE"
+  },
+  {
+   "path": "POLISH_ACCEPTED",
+   "official": true,
+   "status": "CLAIMED_WITH_FAILURES",
+   "fresh": true,
+   "polish_used": true,
+   "outcome": "RECHECK"
+  },
+  {
+   "path": "POLISH_ABORT",
+   "official": true,
+   "status": "CLAIMED_WITH_FAILURES",
+   "fresh": true,
+   "polish_used": true,
+   "outcome": "STAGE_DONE"
+  },
+  {
+   "path": "PROTOCOL_RECOVERY",
+   "official": true,
+   "status": "CLAIMED_WITH_FAILURES",
+   "fresh": true,
+   "polish_used": true,
+   "outcome": "STAGE_DONE"
+  },
+  {
+   "path": "SEAT_APPROVE",
+   "official": true,
+   "status": "CLAIMED_WITH_FAILURES",
+   "fresh": false,
+   "polish_used": false,
+   "outcome": "REFUSE"
+  },
+  {
+   "path": "SEAT_APPROVE_NO_PROGRESS",
+   "official": true,
+   "status": "CLAIMED_WITH_FAILURES",
+   "fresh": false,
+   "polish_used": false,
+   "outcome": "COMMIT"
+  },
+  {
+   "path": "LEAD_APPLY_APPROVED",
+   "official": true,
+   "status": "CLAIMED_WITH_FAILURES",
+   "fresh": false,
+   "polish_used": false,
+   "outcome": "STAGE_BLOCKED:PROTOCOL"
+  },
+  {
+   "path": "POLISH_ACCEPTED",
+   "official": true,
+   "status": "CLAIMED_WITH_FAILURES",
+   "fresh": false,
+   "polish_used": false,
+   "outcome": "RECHECK"
+  },
+  {
+   "path": "POLISH_ABORT",
+   "official": true,
+   "status": "CLAIMED_WITH_FAILURES",
+   "fresh": false,
+   "polish_used": false,
+   "outcome": "STAGE_BLOCKED:PROTOCOL"
+  },
+  {
+   "path": "PROTOCOL_RECOVERY",
+   "official": true,
+   "status": "CLAIMED_WITH_FAILURES",
+   "fresh": false,
+   "polish_used": false,
+   "outcome": "STAGE_BLOCKED:PROTOCOL"
+  },
+  {
+   "path": "SEAT_APPROVE",
+   "official": true,
+   "status": "CLAIMED_WITH_FAILURES",
+   "fresh": false,
+   "polish_used": true,
+   "outcome": "REFUSE"
+  },
+  {
+   "path": "SEAT_APPROVE_NO_PROGRESS",
+   "official": true,
+   "status": "CLAIMED_WITH_FAILURES",
+   "fresh": false,
+   "polish_used": true,
+   "outcome": "COMMIT"
+  },
+  {
+   "path": "LEAD_APPLY_APPROVED",
+   "official": true,
+   "status": "CLAIMED_WITH_FAILURES",
+   "fresh": false,
+   "polish_used": true,
+   "outcome": "STAGE_BLOCKED:PROTOCOL"
+  },
+  {
+   "path": "LEAD_POLISH_CAP",
+   "official": true,
+   "status": "CLAIMED_WITH_FAILURES",
+   "fresh": false,
+   "polish_used": true,
+   "outcome": "STAGE_BLOCKED:PROTOCOL"
+  },
+  {
+   "path": "POLISH_ACCEPTED",
+   "official": true,
+   "status": "CLAIMED_WITH_FAILURES",
+   "fresh": false,
+   "polish_used": true,
+   "outcome": "RECHECK"
+  },
+  {
+   "path": "POLISH_ABORT",
+   "official": true,
+   "status": "CLAIMED_WITH_FAILURES",
+   "fresh": false,
+   "polish_used": true,
+   "outcome": "STAGE_BLOCKED:PROTOCOL"
+  },
+  {
+   "path": "PROTOCOL_RECOVERY",
+   "official": true,
+   "status": "CLAIMED_WITH_FAILURES",
+   "fresh": false,
+   "polish_used": true,
+   "outcome": "STAGE_BLOCKED:PROTOCOL"
+  },
+  {
+   "path": "SEAT_APPROVE",
+   "official": true,
+   "status": "FAIL",
+   "fresh": true,
+   "polish_used": false,
+   "outcome": "REFUSE"
+  },
+  {
+   "path": "SEAT_APPROVE_NO_PROGRESS",
+   "official": true,
+   "status": "FAIL",
+   "fresh": true,
+   "polish_used": false,
+   "outcome": "COMMIT"
+  },
+  {
+   "path": "LEAD_APPLY_APPROVED",
+   "official": true,
+   "status": "FAIL",
+   "fresh": true,
+   "polish_used": false,
+   "outcome": "STAGE_BLOCKED:PROTOCOL"
+  },
+  {
+   "path": "POLISH_ACCEPTED",
+   "official": true,
+   "status": "FAIL",
+   "fresh": true,
+   "polish_used": false,
+   "outcome": "RECHECK"
+  },
+  {
+   "path": "POLISH_ABORT",
+   "official": true,
+   "status": "FAIL",
+   "fresh": true,
+   "polish_used": false,
+   "outcome": "STAGE_BLOCKED:PROTOCOL"
+  },
+  {
+   "path": "PROTOCOL_RECOVERY",
+   "official": true,
+   "status": "FAIL",
+   "fresh": true,
+   "polish_used": false,
+   "outcome": "STAGE_BLOCKED:PROTOCOL"
+  },
+  {
+   "path": "SEAT_APPROVE",
+   "official": true,
+   "status": "FAIL",
+   "fresh": true,
+   "polish_used": true,
+   "outcome": "REFUSE"
+  },
+  {
+   "path": "SEAT_APPROVE_NO_PROGRESS",
+   "official": true,
+   "status": "FAIL",
+   "fresh": true,
+   "polish_used": true,
+   "outcome": "COMMIT"
+  },
+  {
+   "path": "LEAD_APPLY_APPROVED",
+   "official": true,
+   "status": "FAIL",
+   "fresh": true,
+   "polish_used": true,
+   "outcome": "STAGE_BLOCKED:PROTOCOL"
+  },
+  {
+   "path": "LEAD_POLISH_CAP",
+   "official": true,
+   "status": "FAIL",
+   "fresh": true,
+   "polish_used": true,
+   "outcome": "STAGE_BLOCKED:PROTOCOL"
+  },
+  {
+   "path": "POLISH_ACCEPTED",
+   "official": true,
+   "status": "FAIL",
+   "fresh": true,
+   "polish_used": true,
+   "outcome": "RECHECK"
+  },
+  {
+   "path": "POLISH_ABORT",
+   "official": true,
+   "status": "FAIL",
+   "fresh": true,
+   "polish_used": true,
+   "outcome": "STAGE_BLOCKED:PROTOCOL"
+  },
+  {
+   "path": "PROTOCOL_RECOVERY",
+   "official": true,
+   "status": "FAIL",
+   "fresh": true,
+   "polish_used": true,
+   "outcome": "STAGE_BLOCKED:PROTOCOL"
+  },
+  {
+   "path": "SEAT_APPROVE",
+   "official": true,
+   "status": "FAIL",
+   "fresh": false,
+   "polish_used": false,
+   "outcome": "REFUSE"
+  },
+  {
+   "path": "SEAT_APPROVE_NO_PROGRESS",
+   "official": true,
+   "status": "FAIL",
+   "fresh": false,
+   "polish_used": false,
+   "outcome": "COMMIT"
+  },
+  {
+   "path": "LEAD_APPLY_APPROVED",
+   "official": true,
+   "status": "FAIL",
+   "fresh": false,
+   "polish_used": false,
+   "outcome": "STAGE_BLOCKED:PROTOCOL"
+  },
+  {
+   "path": "POLISH_ACCEPTED",
+   "official": true,
+   "status": "FAIL",
+   "fresh": false,
+   "polish_used": false,
+   "outcome": "RECHECK"
+  },
+  {
+   "path": "POLISH_ABORT",
+   "official": true,
+   "status": "FAIL",
+   "fresh": false,
+   "polish_used": false,
+   "outcome": "STAGE_BLOCKED:PROTOCOL"
+  },
+  {
+   "path": "PROTOCOL_RECOVERY",
+   "official": true,
+   "status": "FAIL",
+   "fresh": false,
+   "polish_used": false,
+   "outcome": "STAGE_BLOCKED:PROTOCOL"
+  },
+  {
+   "path": "SEAT_APPROVE",
+   "official": true,
+   "status": "FAIL",
+   "fresh": false,
+   "polish_used": true,
+   "outcome": "REFUSE"
+  },
+  {
+   "path": "SEAT_APPROVE_NO_PROGRESS",
+   "official": true,
+   "status": "FAIL",
+   "fresh": false,
+   "polish_used": true,
+   "outcome": "COMMIT"
+  },
+  {
+   "path": "LEAD_APPLY_APPROVED",
+   "official": true,
+   "status": "FAIL",
+   "fresh": false,
+   "polish_used": true,
+   "outcome": "STAGE_BLOCKED:PROTOCOL"
+  },
+  {
+   "path": "LEAD_POLISH_CAP",
+   "official": true,
+   "status": "FAIL",
+   "fresh": false,
+   "polish_used": true,
+   "outcome": "STAGE_BLOCKED:PROTOCOL"
+  },
+  {
+   "path": "POLISH_ACCEPTED",
+   "official": true,
+   "status": "FAIL",
+   "fresh": false,
+   "polish_used": true,
+   "outcome": "RECHECK"
+  },
+  {
+   "path": "POLISH_ABORT",
+   "official": true,
+   "status": "FAIL",
+   "fresh": false,
+   "polish_used": true,
+   "outcome": "STAGE_BLOCKED:PROTOCOL"
+  },
+  {
+   "path": "PROTOCOL_RECOVERY",
+   "official": true,
+   "status": "FAIL",
+   "fresh": false,
+   "polish_used": true,
+   "outcome": "STAGE_BLOCKED:PROTOCOL"
+  },
+  {
+   "path": "SEAT_APPROVE",
+   "official": true,
+   "status": "OVERSHOOT",
+   "fresh": true,
+   "polish_used": false,
+   "outcome": "REFUSE"
+  },
+  {
+   "path": "SEAT_APPROVE_NO_PROGRESS",
+   "official": true,
+   "status": "OVERSHOOT",
+   "fresh": true,
+   "polish_used": false,
+   "outcome": "COMMIT"
+  },
+  {
+   "path": "LEAD_APPLY_APPROVED",
+   "official": true,
+   "status": "OVERSHOOT",
+   "fresh": true,
+   "polish_used": false,
+   "outcome": "STAGE_BLOCKED:PROTOCOL"
+  },
+  {
+   "path": "POLISH_ACCEPTED",
+   "official": true,
+   "status": "OVERSHOOT",
+   "fresh": true,
+   "polish_used": false,
+   "outcome": "RECHECK"
+  },
+  {
+   "path": "POLISH_ABORT",
+   "official": true,
+   "status": "OVERSHOOT",
+   "fresh": true,
+   "polish_used": false,
+   "outcome": "STAGE_BLOCKED:PROTOCOL"
+  },
+  {
+   "path": "PROTOCOL_RECOVERY",
+   "official": true,
+   "status": "OVERSHOOT",
+   "fresh": true,
+   "polish_used": false,
+   "outcome": "STAGE_BLOCKED:PROTOCOL"
+  },
+  {
+   "path": "SEAT_APPROVE",
+   "official": true,
+   "status": "OVERSHOOT",
+   "fresh": true,
+   "polish_used": true,
+   "outcome": "REFUSE"
+  },
+  {
+   "path": "SEAT_APPROVE_NO_PROGRESS",
+   "official": true,
+   "status": "OVERSHOOT",
+   "fresh": true,
+   "polish_used": true,
+   "outcome": "COMMIT"
+  },
+  {
+   "path": "LEAD_APPLY_APPROVED",
+   "official": true,
+   "status": "OVERSHOOT",
+   "fresh": true,
+   "polish_used": true,
+   "outcome": "STAGE_BLOCKED:PROTOCOL"
+  },
+  {
+   "path": "LEAD_POLISH_CAP",
+   "official": true,
+   "status": "OVERSHOOT",
+   "fresh": true,
+   "polish_used": true,
+   "outcome": "STAGE_BLOCKED:PROTOCOL"
+  },
+  {
+   "path": "POLISH_ACCEPTED",
+   "official": true,
+   "status": "OVERSHOOT",
+   "fresh": true,
+   "polish_used": true,
+   "outcome": "RECHECK"
+  },
+  {
+   "path": "POLISH_ABORT",
+   "official": true,
+   "status": "OVERSHOOT",
+   "fresh": true,
+   "polish_used": true,
+   "outcome": "STAGE_BLOCKED:PROTOCOL"
+  },
+  {
+   "path": "PROTOCOL_RECOVERY",
+   "official": true,
+   "status": "OVERSHOOT",
+   "fresh": true,
+   "polish_used": true,
+   "outcome": "STAGE_BLOCKED:PROTOCOL"
+  },
+  {
+   "path": "SEAT_APPROVE",
+   "official": true,
+   "status": "OVERSHOOT",
+   "fresh": false,
+   "polish_used": false,
+   "outcome": "REFUSE"
+  },
+  {
+   "path": "SEAT_APPROVE_NO_PROGRESS",
+   "official": true,
+   "status": "OVERSHOOT",
+   "fresh": false,
+   "polish_used": false,
+   "outcome": "COMMIT"
+  },
+  {
+   "path": "LEAD_APPLY_APPROVED",
+   "official": true,
+   "status": "OVERSHOOT",
+   "fresh": false,
+   "polish_used": false,
+   "outcome": "STAGE_BLOCKED:PROTOCOL"
+  },
+  {
+   "path": "POLISH_ACCEPTED",
+   "official": true,
+   "status": "OVERSHOOT",
+   "fresh": false,
+   "polish_used": false,
+   "outcome": "RECHECK"
+  },
+  {
+   "path": "POLISH_ABORT",
+   "official": true,
+   "status": "OVERSHOOT",
+   "fresh": false,
+   "polish_used": false,
+   "outcome": "STAGE_BLOCKED:PROTOCOL"
+  },
+  {
+   "path": "PROTOCOL_RECOVERY",
+   "official": true,
+   "status": "OVERSHOOT",
+   "fresh": false,
+   "polish_used": false,
+   "outcome": "STAGE_BLOCKED:PROTOCOL"
+  },
+  {
+   "path": "SEAT_APPROVE",
+   "official": true,
+   "status": "OVERSHOOT",
+   "fresh": false,
+   "polish_used": true,
+   "outcome": "REFUSE"
+  },
+  {
+   "path": "SEAT_APPROVE_NO_PROGRESS",
+   "official": true,
+   "status": "OVERSHOOT",
+   "fresh": false,
+   "polish_used": true,
+   "outcome": "COMMIT"
+  },
+  {
+   "path": "LEAD_APPLY_APPROVED",
+   "official": true,
+   "status": "OVERSHOOT",
+   "fresh": false,
+   "polish_used": true,
+   "outcome": "STAGE_BLOCKED:PROTOCOL"
+  },
+  {
+   "path": "LEAD_POLISH_CAP",
+   "official": true,
+   "status": "OVERSHOOT",
+   "fresh": false,
+   "polish_used": true,
+   "outcome": "STAGE_BLOCKED:PROTOCOL"
+  },
+  {
+   "path": "POLISH_ACCEPTED",
+   "official": true,
+   "status": "OVERSHOOT",
+   "fresh": false,
+   "polish_used": true,
+   "outcome": "RECHECK"
+  },
+  {
+   "path": "POLISH_ABORT",
+   "official": true,
+   "status": "OVERSHOOT",
+   "fresh": false,
+   "polish_used": true,
+   "outcome": "STAGE_BLOCKED:PROTOCOL"
+  },
+  {
+   "path": "PROTOCOL_RECOVERY",
+   "official": true,
+   "status": "OVERSHOOT",
+   "fresh": false,
+   "polish_used": true,
+   "outcome": "STAGE_BLOCKED:PROTOCOL"
+  },
+  {
+   "path": "SEAT_APPROVE",
+   "official": true,
+   "status": "ERROR",
+   "fresh": true,
+   "polish_used": false,
+   "outcome": "REFUSE"
+  },
+  {
+   "path": "SEAT_APPROVE_NO_PROGRESS",
+   "official": true,
+   "status": "ERROR",
+   "fresh": true,
+   "polish_used": false,
+   "outcome": "COMMIT"
+  },
+  {
+   "path": "LEAD_APPLY_APPROVED",
+   "official": true,
+   "status": "ERROR",
+   "fresh": true,
+   "polish_used": false,
+   "outcome": "STAGE_BLOCKED:INFRA"
+  },
+  {
+   "path": "POLISH_ACCEPTED",
+   "official": true,
+   "status": "ERROR",
+   "fresh": true,
+   "polish_used": false,
+   "outcome": "RECHECK"
+  },
+  {
+   "path": "POLISH_ABORT",
+   "official": true,
+   "status": "ERROR",
+   "fresh": true,
+   "polish_used": false,
+   "outcome": "STAGE_BLOCKED:INFRA"
+  },
+  {
+   "path": "PROTOCOL_RECOVERY",
+   "official": true,
+   "status": "ERROR",
+   "fresh": true,
+   "polish_used": false,
+   "outcome": "STAGE_BLOCKED:INFRA"
+  },
+  {
+   "path": "SEAT_APPROVE",
+   "official": true,
+   "status": "ERROR",
+   "fresh": true,
+   "polish_used": true,
+   "outcome": "REFUSE"
+  },
+  {
+   "path": "SEAT_APPROVE_NO_PROGRESS",
+   "official": true,
+   "status": "ERROR",
+   "fresh": true,
+   "polish_used": true,
+   "outcome": "COMMIT"
+  },
+  {
+   "path": "LEAD_APPLY_APPROVED",
+   "official": true,
+   "status": "ERROR",
+   "fresh": true,
+   "polish_used": true,
+   "outcome": "STAGE_BLOCKED:INFRA"
+  },
+  {
+   "path": "LEAD_POLISH_CAP",
+   "official": true,
+   "status": "ERROR",
+   "fresh": true,
+   "polish_used": true,
+   "outcome": "STAGE_BLOCKED:INFRA"
+  },
+  {
+   "path": "POLISH_ACCEPTED",
+   "official": true,
+   "status": "ERROR",
+   "fresh": true,
+   "polish_used": true,
+   "outcome": "RECHECK"
+  },
+  {
+   "path": "POLISH_ABORT",
+   "official": true,
+   "status": "ERROR",
+   "fresh": true,
+   "polish_used": true,
+   "outcome": "STAGE_BLOCKED:INFRA"
+  },
+  {
+   "path": "PROTOCOL_RECOVERY",
+   "official": true,
+   "status": "ERROR",
+   "fresh": true,
+   "polish_used": true,
+   "outcome": "STAGE_BLOCKED:INFRA"
+  },
+  {
+   "path": "SEAT_APPROVE",
+   "official": true,
+   "status": "ERROR",
+   "fresh": false,
+   "polish_used": false,
+   "outcome": "REFUSE"
+  },
+  {
+   "path": "SEAT_APPROVE_NO_PROGRESS",
+   "official": true,
+   "status": "ERROR",
+   "fresh": false,
+   "polish_used": false,
+   "outcome": "COMMIT"
+  },
+  {
+   "path": "LEAD_APPLY_APPROVED",
+   "official": true,
+   "status": "ERROR",
+   "fresh": false,
+   "polish_used": false,
+   "outcome": "STAGE_BLOCKED:PROTOCOL"
+  },
+  {
+   "path": "POLISH_ACCEPTED",
+   "official": true,
+   "status": "ERROR",
+   "fresh": false,
+   "polish_used": false,
+   "outcome": "RECHECK"
+  },
+  {
+   "path": "POLISH_ABORT",
+   "official": true,
+   "status": "ERROR",
+   "fresh": false,
+   "polish_used": false,
+   "outcome": "STAGE_BLOCKED:PROTOCOL"
+  },
+  {
+   "path": "PROTOCOL_RECOVERY",
+   "official": true,
+   "status": "ERROR",
+   "fresh": false,
+   "polish_used": false,
+   "outcome": "STAGE_BLOCKED:PROTOCOL"
+  },
+  {
+   "path": "SEAT_APPROVE",
+   "official": true,
+   "status": "ERROR",
+   "fresh": false,
+   "polish_used": true,
+   "outcome": "REFUSE"
+  },
+  {
+   "path": "SEAT_APPROVE_NO_PROGRESS",
+   "official": true,
+   "status": "ERROR",
+   "fresh": false,
+   "polish_used": true,
+   "outcome": "COMMIT"
+  },
+  {
+   "path": "LEAD_APPLY_APPROVED",
+   "official": true,
+   "status": "ERROR",
+   "fresh": false,
+   "polish_used": true,
+   "outcome": "STAGE_BLOCKED:PROTOCOL"
+  },
+  {
+   "path": "LEAD_POLISH_CAP",
+   "official": true,
+   "status": "ERROR",
+   "fresh": false,
+   "polish_used": true,
+   "outcome": "STAGE_BLOCKED:PROTOCOL"
+  },
+  {
+   "path": "POLISH_ACCEPTED",
+   "official": true,
+   "status": "ERROR",
+   "fresh": false,
+   "polish_used": true,
+   "outcome": "RECHECK"
+  },
+  {
+   "path": "POLISH_ABORT",
+   "official": true,
+   "status": "ERROR",
+   "fresh": false,
+   "polish_used": true,
+   "outcome": "STAGE_BLOCKED:PROTOCOL"
+  },
+  {
+   "path": "PROTOCOL_RECOVERY",
+   "official": true,
+   "status": "ERROR",
+   "fresh": false,
+   "polish_used": true,
+   "outcome": "STAGE_BLOCKED:PROTOCOL"
+  },
+  {
+   "path": "SEAT_APPROVE",
+   "official": true,
+   "status": "UNAVAILABLE",
+   "fresh": true,
+   "polish_used": false,
+   "outcome": "REFUSE"
+  },
+  {
+   "path": "SEAT_APPROVE_NO_PROGRESS",
+   "official": true,
+   "status": "UNAVAILABLE",
+   "fresh": true,
+   "polish_used": false,
+   "outcome": "COMMIT"
+  },
+  {
+   "path": "LEAD_APPLY_APPROVED",
+   "official": true,
+   "status": "UNAVAILABLE",
+   "fresh": true,
+   "polish_used": false,
+   "outcome": "STAGE_BLOCKED:INFRA"
+  },
+  {
+   "path": "POLISH_ACCEPTED",
+   "official": true,
+   "status": "UNAVAILABLE",
+   "fresh": true,
+   "polish_used": false,
+   "outcome": "RECHECK"
+  },
+  {
+   "path": "POLISH_ABORT",
+   "official": true,
+   "status": "UNAVAILABLE",
+   "fresh": true,
+   "polish_used": false,
+   "outcome": "STAGE_BLOCKED:INFRA"
+  },
+  {
+   "path": "PROTOCOL_RECOVERY",
+   "official": true,
+   "status": "UNAVAILABLE",
+   "fresh": true,
+   "polish_used": false,
+   "outcome": "STAGE_BLOCKED:INFRA"
+  },
+  {
+   "path": "SEAT_APPROVE",
+   "official": true,
+   "status": "UNAVAILABLE",
+   "fresh": true,
+   "polish_used": true,
+   "outcome": "REFUSE"
+  },
+  {
+   "path": "SEAT_APPROVE_NO_PROGRESS",
+   "official": true,
+   "status": "UNAVAILABLE",
+   "fresh": true,
+   "polish_used": true,
+   "outcome": "COMMIT"
+  },
+  {
+   "path": "LEAD_APPLY_APPROVED",
+   "official": true,
+   "status": "UNAVAILABLE",
+   "fresh": true,
+   "polish_used": true,
+   "outcome": "STAGE_BLOCKED:INFRA"
+  },
+  {
+   "path": "LEAD_POLISH_CAP",
+   "official": true,
+   "status": "UNAVAILABLE",
+   "fresh": true,
+   "polish_used": true,
+   "outcome": "STAGE_BLOCKED:INFRA"
+  },
+  {
+   "path": "POLISH_ACCEPTED",
+   "official": true,
+   "status": "UNAVAILABLE",
+   "fresh": true,
+   "polish_used": true,
+   "outcome": "RECHECK"
+  },
+  {
+   "path": "POLISH_ABORT",
+   "official": true,
+   "status": "UNAVAILABLE",
+   "fresh": true,
+   "polish_used": true,
+   "outcome": "STAGE_BLOCKED:INFRA"
+  },
+  {
+   "path": "PROTOCOL_RECOVERY",
+   "official": true,
+   "status": "UNAVAILABLE",
+   "fresh": true,
+   "polish_used": true,
+   "outcome": "STAGE_BLOCKED:INFRA"
+  },
+  {
+   "path": "SEAT_APPROVE",
+   "official": true,
+   "status": "UNAVAILABLE",
+   "fresh": false,
+   "polish_used": false,
+   "outcome": "REFUSE"
+  },
+  {
+   "path": "SEAT_APPROVE_NO_PROGRESS",
+   "official": true,
+   "status": "UNAVAILABLE",
+   "fresh": false,
+   "polish_used": false,
+   "outcome": "COMMIT"
+  },
+  {
+   "path": "LEAD_APPLY_APPROVED",
+   "official": true,
+   "status": "UNAVAILABLE",
+   "fresh": false,
+   "polish_used": false,
+   "outcome": "STAGE_BLOCKED:PROTOCOL"
+  },
+  {
+   "path": "POLISH_ACCEPTED",
+   "official": true,
+   "status": "UNAVAILABLE",
+   "fresh": false,
+   "polish_used": false,
+   "outcome": "RECHECK"
+  },
+  {
+   "path": "POLISH_ABORT",
+   "official": true,
+   "status": "UNAVAILABLE",
+   "fresh": false,
+   "polish_used": false,
+   "outcome": "STAGE_BLOCKED:PROTOCOL"
+  },
+  {
+   "path": "PROTOCOL_RECOVERY",
+   "official": true,
+   "status": "UNAVAILABLE",
+   "fresh": false,
+   "polish_used": false,
+   "outcome": "STAGE_BLOCKED:PROTOCOL"
+  },
+  {
+   "path": "SEAT_APPROVE",
+   "official": true,
+   "status": "UNAVAILABLE",
+   "fresh": false,
+   "polish_used": true,
+   "outcome": "REFUSE"
+  },
+  {
+   "path": "SEAT_APPROVE_NO_PROGRESS",
+   "official": true,
+   "status": "UNAVAILABLE",
+   "fresh": false,
+   "polish_used": true,
+   "outcome": "COMMIT"
+  },
+  {
+   "path": "LEAD_APPLY_APPROVED",
+   "official": true,
+   "status": "UNAVAILABLE",
+   "fresh": false,
+   "polish_used": true,
+   "outcome": "STAGE_BLOCKED:PROTOCOL"
+  },
+  {
+   "path": "LEAD_POLISH_CAP",
+   "official": true,
+   "status": "UNAVAILABLE",
+   "fresh": false,
+   "polish_used": true,
+   "outcome": "STAGE_BLOCKED:PROTOCOL"
+  },
+  {
+   "path": "POLISH_ACCEPTED",
+   "official": true,
+   "status": "UNAVAILABLE",
+   "fresh": false,
+   "polish_used": true,
+   "outcome": "RECHECK"
+  },
+  {
+   "path": "POLISH_ABORT",
+   "official": true,
+   "status": "UNAVAILABLE",
+   "fresh": false,
+   "polish_used": true,
+   "outcome": "STAGE_BLOCKED:PROTOCOL"
+  },
+  {
+   "path": "PROTOCOL_RECOVERY",
+   "official": true,
+   "status": "UNAVAILABLE",
+   "fresh": false,
+   "polish_used": true,
+   "outcome": "STAGE_BLOCKED:PROTOCOL"
+  },
+  {
+   "path": "SEAT_APPROVE",
+   "official": true,
+   "status": "FORGED",
+   "fresh": true,
+   "polish_used": false,
+   "outcome": "REFUSE"
+  },
+  {
+   "path": "SEAT_APPROVE_NO_PROGRESS",
+   "official": true,
+   "status": "FORGED",
+   "fresh": true,
+   "polish_used": false,
+   "outcome": "COMMIT"
+  },
+  {
+   "path": "LEAD_APPLY_APPROVED",
+   "official": true,
+   "status": "FORGED",
+   "fresh": true,
+   "polish_used": false,
+   "outcome": "STAGE_BLOCKED:PROTOCOL"
+  },
+  {
+   "path": "POLISH_ACCEPTED",
+   "official": true,
+   "status": "FORGED",
+   "fresh": true,
+   "polish_used": false,
+   "outcome": "RECHECK"
+  },
+  {
+   "path": "POLISH_ABORT",
+   "official": true,
+   "status": "FORGED",
+   "fresh": true,
+   "polish_used": false,
+   "outcome": "STAGE_BLOCKED:PROTOCOL"
+  },
+  {
+   "path": "PROTOCOL_RECOVERY",
+   "official": true,
+   "status": "FORGED",
+   "fresh": true,
+   "polish_used": false,
+   "outcome": "STAGE_BLOCKED:PROTOCOL"
+  },
+  {
+   "path": "SEAT_APPROVE",
+   "official": true,
+   "status": "FORGED",
+   "fresh": true,
+   "polish_used": true,
+   "outcome": "REFUSE"
+  },
+  {
+   "path": "SEAT_APPROVE_NO_PROGRESS",
+   "official": true,
+   "status": "FORGED",
+   "fresh": true,
+   "polish_used": true,
+   "outcome": "COMMIT"
+  },
+  {
+   "path": "LEAD_APPLY_APPROVED",
+   "official": true,
+   "status": "FORGED",
+   "fresh": true,
+   "polish_used": true,
+   "outcome": "STAGE_BLOCKED:PROTOCOL"
+  },
+  {
+   "path": "LEAD_POLISH_CAP",
+   "official": true,
+   "status": "FORGED",
+   "fresh": true,
+   "polish_used": true,
+   "outcome": "STAGE_BLOCKED:PROTOCOL"
+  },
+  {
+   "path": "POLISH_ACCEPTED",
+   "official": true,
+   "status": "FORGED",
+   "fresh": true,
+   "polish_used": true,
+   "outcome": "RECHECK"
+  },
+  {
+   "path": "POLISH_ABORT",
+   "official": true,
+   "status": "FORGED",
+   "fresh": true,
+   "polish_used": true,
+   "outcome": "STAGE_BLOCKED:PROTOCOL"
+  },
+  {
+   "path": "PROTOCOL_RECOVERY",
+   "official": true,
+   "status": "FORGED",
+   "fresh": true,
+   "polish_used": true,
+   "outcome": "STAGE_BLOCKED:PROTOCOL"
+  },
+  {
+   "path": "SEAT_APPROVE",
+   "official": true,
+   "status": "FORGED",
+   "fresh": false,
+   "polish_used": false,
+   "outcome": "REFUSE"
+  },
+  {
+   "path": "SEAT_APPROVE_NO_PROGRESS",
+   "official": true,
+   "status": "FORGED",
+   "fresh": false,
+   "polish_used": false,
+   "outcome": "COMMIT"
+  },
+  {
+   "path": "LEAD_APPLY_APPROVED",
+   "official": true,
+   "status": "FORGED",
+   "fresh": false,
+   "polish_used": false,
+   "outcome": "STAGE_BLOCKED:PROTOCOL"
+  },
+  {
+   "path": "POLISH_ACCEPTED",
+   "official": true,
+   "status": "FORGED",
+   "fresh": false,
+   "polish_used": false,
+   "outcome": "RECHECK"
+  },
+  {
+   "path": "POLISH_ABORT",
+   "official": true,
+   "status": "FORGED",
+   "fresh": false,
+   "polish_used": false,
+   "outcome": "STAGE_BLOCKED:PROTOCOL"
+  },
+  {
+   "path": "PROTOCOL_RECOVERY",
+   "official": true,
+   "status": "FORGED",
+   "fresh": false,
+   "polish_used": false,
+   "outcome": "STAGE_BLOCKED:PROTOCOL"
+  },
+  {
+   "path": "SEAT_APPROVE",
+   "official": true,
+   "status": "FORGED",
+   "fresh": false,
+   "polish_used": true,
+   "outcome": "REFUSE"
+  },
+  {
+   "path": "SEAT_APPROVE_NO_PROGRESS",
+   "official": true,
+   "status": "FORGED",
+   "fresh": false,
+   "polish_used": true,
+   "outcome": "COMMIT"
+  },
+  {
+   "path": "LEAD_APPLY_APPROVED",
+   "official": true,
+   "status": "FORGED",
+   "fresh": false,
+   "polish_used": true,
+   "outcome": "STAGE_BLOCKED:PROTOCOL"
+  },
+  {
+   "path": "LEAD_POLISH_CAP",
+   "official": true,
+   "status": "FORGED",
+   "fresh": false,
+   "polish_used": true,
+   "outcome": "STAGE_BLOCKED:PROTOCOL"
+  },
+  {
+   "path": "POLISH_ACCEPTED",
+   "official": true,
+   "status": "FORGED",
+   "fresh": false,
+   "polish_used": true,
+   "outcome": "RECHECK"
+  },
+  {
+   "path": "POLISH_ABORT",
+   "official": true,
+   "status": "FORGED",
+   "fresh": false,
+   "polish_used": true,
+   "outcome": "STAGE_BLOCKED:PROTOCOL"
+  },
+  {
+   "path": "PROTOCOL_RECOVERY",
+   "official": true,
+   "status": "FORGED",
+   "fresh": false,
+   "polish_used": true,
+   "outcome": "STAGE_BLOCKED:PROTOCOL"
+  },
+  {
+   "path": "LEAD_APPLY_APPROVED",
+   "official": true,
+   "status": "FAIL",
+   "fresh": true,
+   "polish_used": false,
+   "craft_enabled": false,
+   "outcome": "STAGE_DONE"
+  }
+ ]
+}

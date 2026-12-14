@@ -45,7 +45,7 @@ except ImportError:
         seatctx = _ilu.module_from_spec(_sc_spec)
         sys.modules["dfref.seatctx"] = seatctx
         _sc_spec.loader.exec_module(seatctx)
-from dfturn import secretscan  # noqa: E402
+from dfturn import releasegate, secretscan  # noqa: E402
 
 REPO = seatctx.trusted_env("DF_REPO", os.getcwd()) or os.getcwd()
 STATE = seatctx.trusted_env("DF_STATE", "/var/factory") or "/var/factory"
@@ -53,71 +53,19 @@ RUNNER_IMAGE = seatctx.trusted_env("DF_HARNESS_RUNNER_IMAGE", "df-harness-runner
 TIMEOUT_S = int(seatctx.trusted_env("DF_RELEASE_CHECK_TIMEOUT", "2400") or "2400")
 
 
+def _scrubbed_env() -> dict[str, str]:
+    env = secretscan.without_secret_names(dict(os.environ))
+    env.pop("OPENCODE_SERVER_PASSWORD", None)
+    return env
+
+
 def _read_stage_state(stage: int) -> dict:
-    rel = f"plan/stage-{stage}/state.json"
-    p = subprocess.run(
-        ["git", "-C", REPO, "show", f"HEAD:{rel}"],
-        capture_output=True,
-        text=True,
-    )
-    if p.returncode == 0 and p.stdout.strip():
-        try:
-            doc = json.loads(p.stdout)
-            if isinstance(doc, dict):
-                return doc
-        except ValueError:
-            pass
-    wt = os.path.join(REPO, rel)
-    if os.path.isfile(wt):
-        doc = read_json(wt, {}) or {}
-        if isinstance(doc, dict):
-            return doc
-    return {}
+    return releasegate.read_stage_state(REPO, stage)
 
 
 def _discover_pkg_and_track(stage: int) -> tuple[str | None, str | None, str | None]:
-    """Return (pkg_root, track, unavailable_reason)."""
-    env_pkg = (seatctx.trusted_env("DF_HARNESS_PKG", "") or "").strip()
-    env_track = (seatctx.trusted_env("DF_HARNESS_TRACK", "") or "").strip()
-    if env_pkg and env_track:
-        real_pkg = os.path.realpath(env_pkg)
-        if os.path.isfile(os.path.join(real_pkg, "harness", "cli.py")):
-            return real_pkg, env_track, None
-        return None, None, f"DF_HARNESS_PKG has no harness/cli.py: {env_pkg}"
-
-    spec_path = None
-    for k in range(stage, 0, -1):
-        meta = read_json(os.path.join(STATE, "inbox", f"dispatch-stage-{k}.meta.json"), {}) or {}
-        cand = meta.get("path") if isinstance(meta, dict) else None
-        if not cand:
-            st = _read_stage_state(k)
-            src = st.get("dispatch_source") if isinstance(st, dict) else None
-            cand = src.get("path") if isinstance(src, dict) else None
-        if cand and isinstance(cand, str):
-            spec_path = cand
-            break
-    if not spec_path or not isinstance(spec_path, str):
-        return None, None, "no official kickoff dispatch_source in stage state"
-
-    real_spec = os.path.realpath(spec_path)
-    cur = os.path.dirname(real_spec)
-    while cur and cur != os.path.dirname(cur):
-        if os.path.isfile(os.path.join(cur, "harness", "cli.py")):
-            rel = os.path.relpath(real_spec, cur).replace("\\", "/")
-            parts = rel.split("/")
-            # TLV / SF layout: challenges/<track>/spec/stage-N.md
-            if len(parts) >= 3 and parts[0] == "challenges":
-                track = parts[1]
-                if os.path.isdir(os.path.join(cur, "challenges", track, "test")):
-                    return cur, track, None
-            # WeAreDevs layout: <track>/spec/stage-N.md
-            if len(parts) >= 2:
-                track = parts[0]
-                if os.path.isdir(os.path.join(cur, track, "test")):
-                    return cur, track, None
-            return None, None, f"kickoff package found at {cur} but track test dir missing for {rel}"
-        cur = os.path.dirname(cur)
-    return None, None, "dispatch_source is not inside an official kickoff package"
+    """Return (pkg_root, track, unavailable_reason) via shared releasegate discovery."""
+    return releasegate.discover_official(stage, repo=REPO, state=STATE)
 
 
 def _find_harness_python(pkg: str) -> tuple[str | None, str | None]:
@@ -154,6 +102,7 @@ def _runner_image_present() -> bool:
     try:
         p = subprocess.run(
             ["docker", "image", "inspect", RUNNER_IMAGE],
+            env=_scrubbed_env(),
             capture_output=True,
             text=True,
             timeout=15,
@@ -165,7 +114,7 @@ def _runner_image_present() -> bool:
 
 def _docker_lines(args: list[str]) -> set[str]:
     try:
-        p = subprocess.run(["docker", *args], capture_output=True, text=True, timeout=15)
+        p = subprocess.run(["docker", *args], env=_scrubbed_env(), capture_output=True, text=True, timeout=15)
         if p.returncode != 0:
             return set()
         return {ln.strip() for ln in p.stdout.splitlines() if ln.strip()}
@@ -463,7 +412,9 @@ def _cmd_selftest() -> int:
     if proc.returncode != 0:
         print(f"RELEASE_CHECK_SELFTEST: ERROR reason=harness --help exited {proc.returncode}")
         return 1
+    img_state = "present" if _runner_image_present() else "missing"
     print(f"RELEASE_CHECK_SELFTEST: PASS pkg={pkg} python={harness_py}")
+    print(f"RELEASE_CHECK_SELFTEST_IMAGE: {img_state}")
     return 0
 
 
@@ -483,12 +434,15 @@ def main(argv: list[str]) -> int:
         print("usage: bin/release-check <stage_n> | --selftest", file=sys.stderr)
         return 2
     stage = int(argv[0])
+    stage_tree = releasegate.stage_tree_sha(REPO, stage)
 
     pkg, track, reason = _discover_pkg_and_track(stage)
     if not pkg or not track:
         rec = {
             "schema": "df.release-check/1",
             "stage": stage,
+            "official": False,
+            "stage_tree": stage_tree,
             "track": track,
             "status": "UNAVAILABLE",
             "claimed_stage": None,
@@ -506,6 +460,8 @@ def main(argv: list[str]) -> int:
         rec = {
             "schema": "df.release-check/1",
             "stage": stage,
+            "official": True,
+            "stage_tree": stage_tree,
             "track": track,
             "status": "UNAVAILABLE",
             "claimed_stage": None,
@@ -522,6 +478,8 @@ def main(argv: list[str]) -> int:
         rec = {
             "schema": "df.release-check/1",
             "stage": stage,
+            "official": True,
+            "stage_tree": stage_tree,
             "track": track,
             "status": "UNAVAILABLE",
             "claimed_stage": None,
@@ -657,6 +615,8 @@ def main(argv: list[str]) -> int:
     rec = {
         "schema": "df.release-check/1",
         "stage": stage,
+        "official": True,
+        "stage_tree": stage_tree,
         "track": track,
         "status": status,
         "claimed_stage": claimed_stage,
