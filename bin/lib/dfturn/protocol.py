@@ -24,7 +24,7 @@ VALID_ACTIONS = set(ROUTE.keys())
 TERMINAL_ACTIONS = {"STAGE_DONE", "STAGE_BLOCKED"}
 VALID_REASONS = {
     "NONE", "ATTEMPTS", "SIGNATURE", "TREE", "REPAIR_CAP", "INFRA",
-    "WEAK_TESTS", "NO_PROGRESS", "REFLECTIONS", "AMBIGUOUS", "DISPUTE", "PROTOCOL",
+    "WEAK_TESTS", "TEST_DEFECT", "NO_PROGRESS", "REFLECTIONS", "AMBIGUOUS", "DISPUTE", "PROTOCOL",
 }
 HEADER_KEYS = (
     "STAGE", "WORK_ORDER_ID", "ATTEMPT", "COMMIT_SHA",
@@ -216,6 +216,7 @@ def format_commit_body(
     reason: str,
     summary_lines: list[str],
     note: str | None = None,
+    candidate_sha: str | None = None,
 ) -> str:
     target = to if to.startswith("@") else f"@{to}"
     clean_summary = sanitize_summary(summary_lines)
@@ -229,6 +230,8 @@ def format_commit_body(
         f"TO: {target}",
         f"SUMMARY: {' | '.join(clean_summary) if clean_summary else 'ok'}",
     ]
+    if candidate_sha:
+        rows.append(f"CANDIDATE_SHA: {candidate_sha.strip().lower()}")
     if note:
         rows.append(f"NOTE: {note.strip()}")
     return "\n".join(rows)
@@ -253,8 +256,11 @@ def parse_commit_event(sha: str, author: str, subject: str, body: str) -> dict |
     out_to = fields.get("TO", "")
     summary = fields.get("SUMMARY", "")
     note = fields.get("NOTE", "")
+    cand_sha = fields.get("CANDIDATE_SHA", "").strip().lower()
+    out_commit_sha = cand_sha if re.fullmatch(r"[0-9a-f]{40}", cand_sha) else sha
     return {
         "sha": sha,
+        "out_commit_sha": out_commit_sha,
         "author": author,
         "subject": subject.strip(),
         "in_key": m.group(1),

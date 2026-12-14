@@ -12,6 +12,7 @@ sections. Guarantees:
 from __future__ import annotations
 
 import json
+import os
 import re
 import subprocess
 from typing import Any
@@ -215,6 +216,43 @@ def _append_req_rows(lines: list[str], title: str, ledger: dict[str, Any], req_i
         lines.append(f"  {row}")
 
 
+def format_test_defect_handoff(
+    defects: list[dict] | None,
+    product_failures: list[dict] | None = None,
+) -> list[str]:
+    """Render verifier-facing TEST_DEFECT details (every defect with file:line + message,
+    plus any product failures listed clearly as a note)."""
+    lines: list[str] = []
+    if defects:
+        lines.append(f"Test defects to fix ({len(defects)}):")
+        for d in defects:
+            frames = d.get("test_frames") or []
+            loc = str(frames[-1]) if frames else str(d.get("nodeid") or "unknown")
+            msg = " ".join(str(d.get("message") or "").splitlines()).strip()
+            lines.append(f"  - {loc} ({d.get('nodeid', '?')}): {msg}")
+    if product_failures:
+        lines.append(
+            f"Product failures (note only — not test defects; re-evaluated after test fix, {len(product_failures)}):"
+        )
+        for pf in product_failures:
+            frames = pf.get("test_frames") or []
+            loc = str(frames[-1]) if frames else str(pf.get("nodeid") or "unknown")
+            msg = " ".join(str(pf.get("message") or "").splitlines()).strip()
+            lines.append(f"  - {loc} ({pf.get('nodeid', '?')}): {msg}")
+    return lines
+
+
+def _latest_wo_receipt(repo: str, sha: str, stage: int, wo: str) -> dict[str, Any]:
+    if not wo:
+        return {}
+    prefix = f"review/stage-{stage}/receipts/"
+    files = _git_tree_files(repo, sha, prefix, cap=80)
+    cand = [f for f in sorted(files) if os.path.basename(f).startswith(f"{wo}-a") and f.endswith(".json")]
+    if not cand:
+        return {}
+    return _load_json(repo, sha, cand[-1])
+
+
 def _release_check_summary(repo: str, sha: str, stage: int) -> list[str]:
     rc = _load_json(repo, sha, f"review/stage-{stage}/release-check.json")
     if not rc:
@@ -285,9 +323,13 @@ def build_handoff(
 
     if act == "WRITE_TESTS":
         _append_contract_header(lines, ledger)
-        changed_reqs = list(st.get("changed_reqs") or [])
-        if wo.startswith("TESTS.r") and changed_reqs:
-            _append_req_rows(lines, "Retest target REQs:", ledger, changed_reqs)
+        retest_targets = list(dict.fromkeys(
+            list(st.get("retest_reqs") or [])
+            + list(st.get("clarified_reqs") or [])
+            + list(st.get("changed_reqs") or [])
+        ))
+        if wo.startswith("TESTS.r") and retest_targets:
+            _append_req_rows(lines, "Retest target REQs:", ledger, retest_targets)
         else:
             active_non_base = [
                 rid for rid in ledger["req_order"]
@@ -300,6 +342,11 @@ def build_handoff(
             _append_req_rows(lines, "Stage REQs (NEW/CHANGED/REMOVED):", ledger, active_non_base)
             if baseline:
                 lines.append("Carried-forward BASELINE REQs: " + ", ".join(baseline))
+        if (reason or "").upper() == "TEST_DEFECT":
+            pv = st.get("test_defect_pending_verify") if isinstance(st.get("test_defect_pending_verify"), dict) else {}
+            rc = _latest_wo_receipt(repo, sha, stage, str(pv.get("wo") or ""))
+            m = rc.get("metrics") or {}
+            lines.extend(format_test_defect_handoff(m.get("test_defects") or [], m.get("product_failures") or []))
         if wo_map:
             lines.append("Work-order decomposition:")
             for wid, row in wo_map.items():
@@ -359,6 +406,10 @@ def build_handoff(
                 f"Review state: repairs={rev_st.get('repairs_sent', 0)}/{rev_st.get('cap', 6)}, "
                 f"recent_verdicts={', '.join(verdicts) or 'none'}"
             )
+        if (reason or "").upper() == "TEST_DEFECT":
+            rc = _latest_wo_receipt(repo, sha, stage, wo)
+            m = rc.get("metrics") or {}
+            lines.extend(format_test_defect_handoff(m.get("test_defects") or [], m.get("product_failures") or []))
         verdict_body = _strip_frontmatter(_git_show_file(repo, sha, "review/VERDICT.md") or "")
         if verdict_body:
             lines.append("Latest verdict body:")

@@ -1,3 +1,4 @@
+import ast
 import concurrent.futures
 import hashlib
 import http.client
@@ -460,6 +461,205 @@ def _retain_raw_logs(
             pass
         total_bytes -= sz
     return deleted
+
+
+_ATTR_MODULE_RX = re.compile(r"^AttributeError:\s*module '[\w.]+' has no attribute\b")
+_ATTR_HARNESS_RX = re.compile(
+    r"^AttributeError:\s*'(?:_TimedSession|Session|Response|Page|Locator|BrowserContext)' object has no attribute\b"
+)
+_TYPE_SIG_RX = re.compile(
+    r"^TypeError:\s+[\w.<>]+\(\)\s+(?:"
+    r"missing \d+ required (?:positional|keyword-only) arguments?:"
+    r"|takes (?:from \d+ to \d+|\d+(?: to \d+)?) positional arguments? but \d+ (?:was|were) given"
+    r"|got an unexpected keyword argument\b"
+    r"|got multiple values for argument\b"
+    r"|got some positional-only arguments passed as keyword arguments:"
+    r")"
+)
+_UNPACK_CALL_RX = re.compile(r"(?:^|[,(\s])\*\*?[A-Za-z_]")
+
+
+def _lookup_test_source(rel_path: str, test_sources: dict[str, str] | None) -> str | None:
+    if not test_sources or not rel_path:
+        return None
+    norm = rel_path.replace("\\", "/").lstrip("/")
+    if norm.startswith("work/"):
+        norm = norm[len("work/"):]
+    if norm in test_sources:
+        return test_sources[norm]
+    for k, v in test_sources.items():
+        kn = k.replace("\\", "/").lstrip("/")
+        if kn == norm or kn.endswith("/" + norm) or norm.endswith("/" + kn):
+            return v
+    base = os.path.basename(norm)
+    matches = [v for k, v in test_sources.items() if os.path.basename(k.replace("\\", "/")) == base]
+    return matches[0] if len(matches) == 1 else None
+
+
+def _call_site_has_unpacking(entry: dict, test_sources: dict[str, str] | None) -> bool:
+    """Return True if the deepest test frame call site uses *args or **kwargs unpacking."""
+    frames = entry.get("test_frames") or []
+    if frames:
+        deepest = str(frames[-1])
+        if ":" in deepest:
+            rel, ln_s = deepest.rsplit(":", 1)
+            if ln_s.isdigit():
+                ln = int(ln_s)
+                src = _lookup_test_source(rel, test_sources)
+                if src is not None:
+                    try:
+                        tree = ast.parse(src)
+                    except SyntaxError:
+                        lines = src.splitlines()
+                        raw_line = lines[ln - 1] if 1 <= ln <= len(lines) else ""
+                        return bool(_UNPACK_CALL_RX.search(raw_line))
+                    calls_at_line = [
+                        n for n in ast.walk(tree)
+                        if isinstance(n, ast.Call)
+                        and getattr(n, "lineno", 0) <= ln <= getattr(n, "end_lineno", getattr(n, "lineno", 0))
+                    ]
+                    if calls_at_line:
+                        # Prefer calls whose own lineno == ln, else innermost spanning call
+                        exact = [c for c in calls_at_line if getattr(c, "lineno", 0) == ln]
+                        cand_calls = exact or calls_at_line
+                        for c in cand_calls:
+                            if any(isinstance(a, ast.Starred) for a in c.args) or any(k.arg is None for k in c.keywords):
+                                return True
+                        return False
+                    lines = src.splitlines()
+                    raw_line = lines[ln - 1] if 1 <= ln <= len(lines) else ""
+                    return bool(_UNPACK_CALL_RX.search(raw_line))
+    # Fallback when test_sources not supplied: inspect deepest frame line in excerpt
+    excerpt = str(entry.get("excerpt") or "")
+    if frames and excerpt:
+        deepest = str(frames[-1])
+        ex_lines = excerpt.splitlines()
+        for idx, exl in enumerate(ex_lines):
+            if deepest in exl and idx + 1 < len(ex_lines):
+                code_line = ex_lines[idx + 1].strip()
+                try:
+                    t = ast.parse(code_line)
+                    for n in ast.walk(t):
+                        if isinstance(n, ast.Call):
+                            if any(isinstance(a, ast.Starred) for a in n.args) or any(k.arg is None for k in n.keywords):
+                                return True
+                    return False
+                except SyntaxError:
+                    return bool(_UNPACK_CALL_RX.search(code_line))
+    return False
+
+
+def classify_failure_entry(
+    entry: dict,
+    test_sources: dict[str, str] | None = None,
+) -> tuple[str, str]:
+    """Classify one _parse_junit_details entry as ('DEFECT' | 'PRODUCT', reason_tag)."""
+    kind = str(entry.get("kind") or "failure")
+    exc = str(entry.get("exc_class") or "")
+    msg = str(entry.get("message") or "").strip()
+    excerpt = str(entry.get("excerpt") or "")
+
+    if kind == "collection_error":
+        return "DEFECT", "collection_error"
+    if kind == "setup_error":
+        if exc == "FixtureLookupError" or _FIXTURE_NOT_FOUND_RX.search(msg + "\n" + excerpt):
+            return "DEFECT", "missing_fixture"
+        return "PRODUCT", "setup_error"
+    if exc == "NameError":
+        return "DEFECT", "name_error"
+    if exc in ("ImportError", "ModuleNotFoundError", "SyntaxError", "IndentationError"):
+        return "DEFECT", "import_or_syntax"
+    if exc == "AttributeError":
+        if _ATTR_MODULE_RX.match(msg):
+            return "DEFECT", "attr_module"
+        if _ATTR_HARNESS_RX.match(msg):
+            return "DEFECT", "attr_harness_obj"
+        return "PRODUCT", "data_attr_error"
+    if exc == "TypeError":
+        if _TYPE_SIG_RX.match(msg):
+            if _call_site_has_unpacking(entry, test_sources):
+                return "PRODUCT", "signature_unpacking"
+            return "DEFECT", "signature_error"
+        return "PRODUCT", "data_type_error"
+    return "PRODUCT", "product_failure"
+
+
+def classify_test_defect(
+    entries: list[dict],
+    *,
+    rc: int = 1,
+    test_sources: dict[str, str] | None = None,
+    tests_total: int | None = None,
+) -> dict:
+    """Classify a pytest run into TEST_DEFECT / INFRA / PRODUCT (independent of HTTP traffic)."""
+    defects: list[dict] = []
+    product_failures: list[dict] = []
+    by_nodeid: dict[str, str] = {}
+
+    for e in (entries or []):
+        label, tag = classify_failure_entry(e, test_sources=test_sources)
+        by_nodeid[str(e.get("nodeid") or "")] = label
+        tagged = dict(e, classification=label, defect_reason=tag)
+        if label == "DEFECT":
+            defects.append(tagged)
+        else:
+            product_failures.append(tagged)
+
+    if rc == 3:
+        return {
+            "classification": "INFRA",
+            "reason": "pytest_internal_error_rc_3",
+            "defects": defects,
+            "product_failures": product_failures,
+            "by_nodeid": by_nodeid,
+        }
+    if any(e.get("kind") == "collection_error" for e in (entries or [])):
+        return {
+            "classification": "TEST_DEFECT",
+            "reason": "collection_error",
+            "defects": defects,
+            "product_failures": product_failures,
+            "by_nodeid": by_nodeid,
+        }
+    if rc == 4:
+        return {
+            "classification": "TEST_DEFECT",
+            "reason": "pytest_usage_error_rc_4",
+            "defects": defects,
+            "product_failures": product_failures,
+            "by_nodeid": by_nodeid,
+        }
+    if rc == 5:
+        return {
+            "classification": "TEST_DEFECT",
+            "reason": "pytest_no_tests_collected_rc_5",
+            "defects": defects,
+            "product_failures": product_failures,
+            "by_nodeid": by_nodeid,
+        }
+    if rc == 2 and not entries:
+        return {
+            "classification": "TEST_DEFECT",
+            "reason": "pytest_collection_rc_2",
+            "defects": defects,
+            "product_failures": product_failures,
+            "by_nodeid": by_nodeid,
+        }
+    if defects:
+        return {
+            "classification": "TEST_DEFECT",
+            "reason": defects[0]["defect_reason"],
+            "defects": defects,
+            "product_failures": product_failures,
+            "by_nodeid": by_nodeid,
+        }
+    return {
+        "classification": "PRODUCT",
+        "reason": "product_failure",
+        "defects": defects,
+        "product_failures": product_failures,
+        "by_nodeid": by_nodeid,
+    }
 
 
 def _parse_junit(xml_path: str) -> tuple[int, int, list[str], str]:
@@ -1250,7 +1450,9 @@ def _write_outputs(
     fm = render_verdict_frontmatter(receipt, copy_rel)
     verdict_full = os.path.join(repo, "review", "VERDICT.md")
     os.makedirs(os.path.dirname(verdict_full), exist_ok=True)
-    if receipt["verdict"] == "REJECT":
+    if receipt["verdict"] == "REJECT" and receipt.get("reason") == "TEST_DEFECT":
+        body = "\n## DEFECTS\n\n- Test suite defect detected; verifier retest required.\n"
+    elif receipt["verdict"] == "REJECT":
         body = "\n## DEFECTS\n\n"
     else:
         body = "\n## DEFECTS\n\nnone\n"
@@ -1339,6 +1541,7 @@ def _execute_gate_once(run_id: str) -> tuple[dict, str, dict | None, bytes | Non
         "failing_tests_by_req": {},
         "structured_failures": [],
         "requests_seen": 0,
+        "requests_by_failing_test": {},
         "mutants": {},
         "mutation": "ok",
         "organizer_checks_ok": True,
@@ -1539,6 +1742,36 @@ def _execute_gate_once(run_id: str) -> tuple[dict, str, dict | None, bytes | Non
             for item in pb_details[:10]
         ]
 
+        node_reqs = (pb["report"] or {}).get("node_reqs") or {}
+        wo_req_set = set(wo_reqs)
+        wo_nodes = {nid for nid, rlist in node_reqs.items() if any(r in wo_req_set for r in rlist)}
+        by_test = (pb["stats"] or {}).get("by_test") or {}
+        if wo_nodes and by_test:
+            norm_wo = {_norm_test_id(n) for n in wo_nodes}
+            wo_reqs_seen = sum(
+                int(cnt) for tid, cnt in by_test.items()
+                if tid in wo_nodes or _norm_test_id(tid) in norm_wo
+            )
+        else:
+            wo_reqs_seen = int((pb["stats"] or {}).get("requests_seen", 0))
+        metrics["requests_seen"] = wo_reqs_seen
+
+        # Populate per-failing-test HTTP traffic count on both PASS (empty) and REJECT paths.
+        norm_by_test = [(_norm_test_id(tid), int(cnt)) for tid, cnt in by_test.items()]
+        req_by_fail: dict[str, int] = {}
+        for fid in pb["failing_ids"]:
+            if fid in by_test:
+                req_by_fail[fid] = int(by_test[fid])
+                continue
+            fkey = _norm_test_id(fid)
+            matched = 0
+            for nkey, cnt in norm_by_test:
+                if nkey == fkey or nkey.endswith("." + fkey) or fkey.endswith("." + nkey):
+                    matched = cnt
+                    break
+            req_by_fail[fid] = matched
+        metrics["requests_by_failing_test"] = req_by_fail
+
         req_counts = (pb["report"] or {}).get("req_counts") or {}
         missing_scope = [r for r in scope if req_counts.get(r, 0) < 1]
         if pb["rc"] != 0 or pb["tests_failed"] > 0 or not pb["organizer_checks_ok"] or missing_scope:
@@ -1550,7 +1783,7 @@ def _execute_gate_once(run_id: str) -> tuple[dict, str, dict | None, bytes | Non
             if not fids:
                 fids = [f"pytest_rc_{pb['rc']}"]
             metrics["failing_reqs"], metrics["failing_tests_by_req"] = _failing_req_map(
-                list(pb["failing_ids"]), (pb["report"] or {}).get("node_reqs") or {}, missing_scope)
+                list(pb["failing_ids"]), node_reqs, missing_scope)
             formatted_sf = _format_structured_failures(pb_details, max_chars=4500)
             parts = [pb["output"]]
             if pb["organizer_output"]:
@@ -1560,16 +1793,63 @@ def _execute_gate_once(run_id: str) -> tuple[dict, str, dict | None, bytes | Non
             if formatted_sf:
                 parts.append("[structured_failures]\n" + formatted_sf)
             msg = "\n".join(part for part in parts if part)
-            return fail_step("isolated_suite", fids, pb["first_class"], msg, tree_sha, tests_sha)
 
-        node_reqs = (pb["report"] or {}).get("node_reqs") or {}
-        wo_req_set = set(wo_reqs)
-        wo_nodes = {nid for nid, rlist in node_reqs.items() if any(r in wo_req_set for r in rlist)}
-        by_test = (pb["stats"] or {}).get("by_test") or {}
-        if wo_nodes:
-            wo_reqs_seen = sum(cnt for tid, cnt in by_test.items() if tid in wo_nodes)
-        else:
-            wo_reqs_seen = int((pb["stats"] or {}).get("requests_seen", 0))
+            # Collect all test sources exported into tests_dir for AST unpacking check (A1-4)
+            all_test_sources: dict[str, str] = {}
+            for cur_root, dirs, files in os.walk(tests_dir):
+                dirs[:] = sorted(d for d in dirs if d != "__pycache__")
+                for fn in sorted(files):
+                    if fn.endswith(".py"):
+                        full_p = os.path.join(cur_root, fn)
+                        rel_p = "verification/" + os.path.relpath(full_p, tests_dir).replace(os.sep, "/")
+                        try:
+                            all_test_sources[rel_p] = open(full_p, encoding="utf-8", errors="replace").read()
+                        except OSError:
+                            pass
+            cls_res = classify_test_defect(
+                pb_details,
+                rc=int(pb["rc"]),
+                test_sources=all_test_sources,
+                tests_total=int(pb["tests_total"]),
+            )
+            if cls_res["classification"] == "INFRA":
+                exit_codes["isolated_suite"] = 1
+                logs.append(f"[isolated_suite INFRA] {cls_res['reason']}\n{msg}")
+                return make_receipt("INFRA", "ESCALATE", "INFRA", tree_sha, tests_sha), "\n".join(logs), None, None
+            if cls_res["classification"] == "TEST_DEFECT":
+                exit_codes["isolated_suite"] = 1
+                logs.append(f"[isolated_suite TEST_DEFECT] {cls_res['reason']}\n{msg}")
+                defect_list = [
+                    {
+                        "nodeid": d["nodeid"],
+                        "kind": d["kind"],
+                        "exc_class": d["exc_class"],
+                        "message": secretscan.redact(str(d.get("message") or ""), config=False),
+                        "test_frames": list(d.get("test_frames") or []),
+                        "defect_reason": d.get("defect_reason", ""),
+                    }
+                    for d in cls_res["defects"][:20]
+                ]
+                product_list = [
+                    {
+                        "nodeid": d["nodeid"],
+                        "kind": d["kind"],
+                        "exc_class": d["exc_class"],
+                        "message": secretscan.redact(str(d.get("message") or ""), config=False),
+                        "test_frames": list(d.get("test_frames") or []),
+                    }
+                    for d in cls_res["product_failures"][:20]
+                ]
+                defect_fids = [d["nodeid"] for d in cls_res["defects"]]
+                defect_reqs, _ = _failing_req_map(
+                    defect_fids, node_reqs, missing_scope if not defect_fids else []
+                )
+                metrics["test_defects"] = defect_list
+                metrics["product_failures"] = product_list
+                metrics["test_defect_reqs"] = defect_reqs or list(metrics["failing_reqs"])
+                sig = _compute_signature("isolated_suite", fids, pb["first_class"])
+                return make_receipt("REJECT", "ESCALATE", "TEST_DEFECT", tree_sha, tests_sha, sig), "\n".join(logs), None, None
+            return fail_step("isolated_suite", fids, pb["first_class"], msg, tree_sha, tests_sha)
         ui_audit = pb.get("ui_audit")
         ui_previews = pb.get("ui_previews") or {}
         if isinstance(ui_audit, dict):

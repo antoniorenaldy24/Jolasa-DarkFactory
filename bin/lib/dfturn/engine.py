@@ -249,9 +249,14 @@ def _head_events(repo: str) -> list[dict]:
 
 def _answered_map(events: list[dict]) -> dict[str, dict]:
     ans: dict[str, dict] = {}
+    reopened: set[str] = set()
     for ev in events:
-        if ev["in_key"] not in ans:
-            ans[ev["in_key"]] = ev
+        in_k = ev["in_key"]
+        if in_k not in ans and in_k not in reopened:
+            ans[in_k] = ev
+        out_k = ev["out_key"]
+        if out_k not in ans:
+            reopened.add(out_k)
     return ans
 
 
@@ -280,7 +285,7 @@ def _event_to_message(
         stage=ev["out_stage"],
         wo=ev["out_wo"],
         attempt=ev["out_attempt"],
-        commit_sha=ev["sha"],
+        commit_sha=ev.get("out_commit_sha") or ev["sha"],
         artifacts=ev["out_artifacts"],
         action=ev["out_action"],
         reason=ev["out_reason"],
@@ -439,10 +444,15 @@ def _stage_previews(repo: str, n: int) -> list[str]:
     return out
 
 
+def _latest_lineage_receipts(repo: str, n: int, wo: str) -> list[dict]:
+    """All committed gate receipts of `wo`'s lineage (the WO and its .r children), oldest first."""
+    base = base_wo_id(wo)
+    return [rc for rc in _stage_receipts_from_head(repo, n) if base_wo_id(str(rc.get("work_order", ""))) == base]
+
+
 def _latest_lineage_receipt(repo: str, n: int, wo: str) -> dict | None:
     """V1.3.4 T11: the newest committed gate receipt of `wo`'s lineage (the WO and its .r children)."""
-    base = base_wo_id(wo)
-    mine = [rc for rc in _stage_receipts_from_head(repo, n) if base_wo_id(str(rc.get("work_order", ""))) == base]
+    mine = _latest_lineage_receipts(repo, n, wo)
     return mine[-1] if mine else None
 
 
@@ -451,9 +461,28 @@ def _test_stage(node_id: str) -> int | None:
     return int(m.group(1)) if m else None
 
 
-def _failing_tests_map(rc: dict | None, ledger: dict | None, stage: int, limit: int = 1200) -> str:
-    """V1.3.4 T11: the ESCALATE task's failing-tests map: per failing REQ its status in this
-    stage's ledger, the failing tests (with their stage) and the plan fix that usually fits."""
+def _failing_tests_map(
+    rc: dict | list[dict] | None,
+    ledger: dict | None,
+    stage: int,
+    limit: int = 1200,
+    *,
+    lineage_receipts: list[dict] | None = None,
+) -> str:
+    """V1.3.4 T11 + V1.3.6 T2: the ESCALATE task's failing-tests map: per failing REQ its status in
+    this stage's ledger, the failing tests (with their stage) and the plan fix that usually fits.
+    When the newest lineage receipt has no map (e.g., TREE / diff_audit failure), falls back to the
+    newest earlier lineage receipt that has a non-empty failing_tests_by_req map."""
+    if isinstance(rc, list):
+        lineage_receipts = rc
+        rc = rc[-1] if rc else None
+    if lineage_receipts:
+        cur_map = ((rc or {}).get("metrics") or {}).get("failing_tests_by_req")
+        if not cur_map:
+            for cand in reversed(lineage_receipts):
+                if ((cand or {}).get("metrics") or {}).get("failing_tests_by_req"):
+                    rc = cand
+                    break
     metrics = (rc or {}).get("metrics") or {}
     by_req = metrics.get("failing_tests_by_req")
     if not rc or by_req is None:
@@ -528,6 +557,7 @@ def _commit_event(
     empty: bool = False,
     note: str | None = None,
     extra_env: dict[str, str] | None = None,
+    message_commit_sha: str | None = None,
 ) -> tuple[str, str, str]:
     # V1.3.4 T3: the room log is scanned like any repo file, so nothing credential-shaped goes
     # into an event (commit body and BAND message alike), whatever a seat put in a note.
@@ -545,6 +575,7 @@ def _commit_event(
         reason=out_reason,
         summary_lines=summary_lines,
         note=note,
+        candidate_sha=message_commit_sha,
     )
     sha = gitops.commit(
         repo=repo,
@@ -561,7 +592,7 @@ def _commit_event(
         stage=out_stage,
         wo=out_wo,
         attempt=out_attempt,
-        commit_sha=sha,
+        commit_sha=message_commit_sha or sha,
         artifacts=artifacts,
         action=out_action,
         reason=out_reason,
@@ -762,6 +793,91 @@ def _auto_retest_weak(
     )
 
 
+TEST_DEFECT_RETEST_CAP = 2
+
+
+def _auto_retest_test_defect(
+    repo: str,
+    st: dict,
+    events: list[dict],
+    hdr: dict,
+) -> tuple[str, str, str] | None:
+    """V1.3.6 T2: Route TEST_DEFECT directly back to @gate-verifier as WRITE_TESTS TESTS.r<i>
+    without burning interventions, creating a child WO, or superseding the active WO.
+    Bounded at TEST_DEFECT_RETEST_CAP (2) per WO; 3rd returns None so lead LLM handles it."""
+    n = st["stage"]
+    cur = str(st.get("current") or "")
+    if cur not in (st.get("wo") or {}):
+        return None
+    td_counts = st.get("test_defect_retests") or {}
+    used = int(td_counts.get(cur, 0))
+    if used >= TEST_DEFECT_RETEST_CAP:
+        return None
+
+    st_new = json.loads(json.dumps(st))
+    attempt = int(hdr.get("attempt", 1))
+    rc_raw = _read_head_file(repo, f"review/stage-{n}/receipts/{cur}-a{attempt}.json")
+    rc = None
+    if rc_raw:
+        try:
+            rc = json.loads(rc_raw)
+        except ValueError:
+            rc = None
+    if rc is None:
+        rc = _latest_lineage_receipt(repo, n, cur)
+
+    ledger_raw = _read_head_file(repo, f"plan/stage-{n}/ledger.md") or ""
+    parsed_ledger, _ = parse_ledger(ledger_raw)
+    removed_set = {
+        rid for rid, info in ((parsed_ledger or {}).get("reqs") or {}).items()
+        if info.get("status") == "REMOVED"
+    }
+    m = (rc or {}).get("metrics") or {}
+    defect_reqs = [
+        r for r in list(m.get("test_defect_reqs") or m.get("failing_reqs") or [])
+        if r not in removed_set
+    ]
+    if not defect_reqs:
+        defect_reqs = [r for r in list(st_new["wo"][cur].get("reqs") or []) if r not in removed_set]
+
+    cand_sha = str((rc or {}).get("commit_sha") or "").strip().lower()
+    if not re.fullmatch(r"[0-9a-f]{40}", cand_sha):
+        cand_sha = _find_last_verify_builder_commit(events, st_new, n, cur) or str(hdr.get("commit_sha") or "")
+
+    t_rev = next_tests_revision(cur, events)
+    new_tests = f"TESTS.r{t_rev}"
+    st_new.setdefault("test_defect_retests", {})[cur] = used + 1
+    st_new["test_defect_pending_verify"] = {
+        "wo": cur,
+        "attempt": attempt,
+        "commit_sha": cand_sha,
+        "tests_wo": new_tests,
+    }
+    st_new["retest_reqs"] = list(dict.fromkeys(defect_reqs))
+    st_new["clarified_reqs"] = []
+    st_new["current"] = new_tests
+    # WO remains IN_PROGRESS, no child .r{n}a, no SUPERSEDED, interventions unchanged.
+    state_rel = f"plan/stage-{n}/state.json"
+    _write_repo_file(repo, state_rel, json.dumps(st_new, indent=2) + "\n")
+    return _commit_event(
+        repo=repo,
+        seat="lead-architect",
+        in_key=hdr["key"],
+        in_tag=hdr["tag"],
+        out_stage=n,
+        out_wo=new_tests,
+        out_attempt=1,
+        out_action="WRITE_TESTS",
+        out_reason="TEST_DEFECT",
+        to=route_for("WRITE_TESTS"),
+        paths=[state_rel],
+        summary_lines=[
+            f"AUTO retest #{used + 1}/{TEST_DEFECT_RETEST_CAP} for TEST_DEFECT on {cur} a{attempt}: "
+            f"{', '.join(st_new['retest_reqs'])}"
+        ],
+    )
+
+
 def _verify_accepted_receipt(repo: str, st: dict, events: list[dict], hdr: dict) -> tuple[bool, str, str | None, dict | None]:
     n = st["stage"]
     wo = hdr["wo"]
@@ -930,6 +1046,34 @@ def _handle_auto_lead(repo: str, st: dict, events: list[dict], hdr: dict) -> tup
 
     if action == "TESTS_READY":
         st_new = json.loads(json.dumps(st))
+        pv = st_new.get("test_defect_pending_verify")
+        if isinstance(pv, dict) and pv.get("wo") in st_new.get("wo", {}) and pv.get("commit_sha"):
+            target_wo = str(pv["wo"])
+            target_attempt = int(pv.get("attempt", 1))
+            cand_sha = str(pv["commit_sha"])
+            st_new.pop("test_defect_pending_verify", None)
+            st_new["retest_reqs"] = []
+            st_new["current"] = target_wo
+            st_new["wo"][target_wo]["status"] = "IN_PROGRESS"
+            state_rel = f"plan/stage-{n}/state.json"
+            _write_repo_file(repo, state_rel, json.dumps(st_new, indent=2) + "\n")
+            return _commit_event(
+                repo=repo,
+                seat="lead-architect",
+                in_key=in_key,
+                in_tag=in_tag,
+                out_stage=n,
+                out_wo=target_wo,
+                out_attempt=target_attempt,
+                out_action="VERIFY",
+                out_reason="NONE",
+                to=route_for("VERIFY"),
+                paths=[state_rel],
+                summary_lines=[
+                    f"Tests fixed ({hdr['wo']}); re-verifying {target_wo} attempt {target_attempt}/3 on candidate {cand_sha[:7]}",
+                ],
+                message_commit_sha=cand_sha,
+            )
         next_wo = next((w for w in st_new["wo_order"] if st_new["wo"][w]["status"] == "PENDING"), None)
         if not next_wo:
             return _auto_block_stage(repo, st_new, in_key, in_tag, "INFRA", ["TESTS_READY but no PENDING WO found"])
@@ -1089,6 +1233,8 @@ def _handle_auto_lead(repo: str, st: dict, events: list[dict], hdr: dict) -> tup
         cur_wo = str(st.get("current") or "")
         if cur_wo.startswith("WO-POLISH") or st.get("craft_review") == "POLISH_IN_PROGRESS":
             return _abort_polish_and_close_stage(repo, st, in_key, in_tag, f"{action} ({reason})")
+        if action == "ESCALATE" and reason == "TEST_DEFECT":
+            return _auto_retest_test_defect(repo, st, events, hdr)
         if reason == "INFRA" or st.get("interventions", 0) >= st.get("icap", 5):
             why = "INFRA failure" if reason == "INFRA" else f"intervention cap {st.get('icap')} reached"
             return _auto_block_stage(repo, st, in_key, in_tag, reason if reason != "NONE" else "INFRA", [f"Stage {n} blocked: {why}"])
@@ -1279,13 +1425,33 @@ def _build_task_block(repo: str, case: str, stage: int, st: dict | None, wo: str
         )
         verdict_hint = ""
         if wo.startswith("TESTS.r"):
+            hint_parts: list[str] = []
+            pv = st.get("test_defect_pending_verify") if isinstance(st.get("test_defect_pending_verify"), dict) else None
+            if pv and pv.get("wo"):
+                pv_wo = str(pv["wo"])
+                pv_att = int(pv.get("attempt", 1))
+                rc_raw = _read_head_file(repo, f"review/stage-{stage}/receipts/{pv_wo}-a{pv_att}.json")
+                if rc_raw:
+                    try:
+                        rc_doc = json.loads(rc_raw)
+                        rc_m = rc_doc.get("metrics") or {}
+                        td_lines = handoff.format_test_defect_handoff(
+                            rc_m.get("test_defects") or [],
+                            rc_m.get("product_failures") or [],
+                        )
+                        if td_lines:
+                            hint_parts.append("\n".join(td_lines))
+                    except ValueError:
+                        pass
             v_raw = (_read_head_file(repo, "review/VERDICT.md") or "").strip()
             if v_raw:
-                verdict_hint = (
+                hint_parts.append(
                     "Retest context (latest review/VERDICT.md — fix the failing/flaky test assertions for Exempt REQs; "
                     "do NOT leave broken exact-count shared-container assertions intact):\n"
-                    f"{v_raw[:1500]}\n"
+                    f"{v_raw[:1500]}"
                 )
+            if hint_parts:
+                verdict_hint = "\n".join(hint_parts) + "\n"
         task = (
             f"Test dir: verification/stage-{stage}/ (files test_*.py, each test needs @pytest.mark.req('REQ-xx'); group tests into 1 file per WO rather than 1 file per REQ to conserve steps, while keeping 1 REQ per test fn so future CHANGED REQs supersede cleanly)\n"
             "WO-boundary rule: tests marked with an early WO's REQs MUST NOT call endpoints or behaviors implemented only by later WOs; keep early-WO tests self-contained so incremental WO verification works cleanly.\n"
@@ -1437,7 +1603,7 @@ def _build_task_block(repo: str, case: str, stage: int, st: dict | None, wo: str
             f"repairs {rev_st.get('repairs_sent', 0)}/{rev_st.get('cap', 6)}\n"
             f"Last verdicts: {', '.join(verdicts) or 'none'}\n"
             f"Signature: {json.dumps(sig) if sig else 'none'}\n"
-            f"{_failing_tests_map(_latest_lineage_receipt(repo, stage, wo), parsed_ledger, stage)}"
+            f"{_failing_tests_map(_latest_lineage_receipts(repo, stage, wo), parsed_ledger, stage)}"
             f"Builder/verifier note: {note}\n"
             "Allowed plan fixes (pick exactly ONE):\n"
             f"  1. Re-slice: replace {wo} in plan/stage-{stage}/wo.md with 1-3 rows <base>.r<i>a/b/c\n"
@@ -2358,7 +2524,7 @@ def cmd_commit(argv: list[str]) -> tuple[str, int]:
             if tests_changed:
                 rev_st["tests_sha256"] = rc["tests_sha256"]
                 rev_st["tests_version"] = rev_st.get("tests_version", 0) + 1
-            if rc["verdict"] == "REJECT":
+            if rc["verdict"] == "REJECT" and rc.get("reason") != "TEST_DEFECT":
                 rev_st.setdefault("rejected", []).append({
                     "tree": rc.get("tree_sha"),
                     "tests": rc.get("tests_sha256"),
