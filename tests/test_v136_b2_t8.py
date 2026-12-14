@@ -739,6 +739,8 @@ def test_t8_14_factory_ctl_per_seat_random_passwords_never_logged(tmp_path):
                DF_PORT_GATE_VERIFIER=str(ports["gate-verifier"]),
                DF_PORT_CRAFT_REVIEWER=str(ports["craft-reviewer"]))
     try:
+        # Arm state/room.json per T6 A2-6.8 before invoking start
+        subprocess.run([str(host / "factory-ctl"), "reset-state"], env=env, capture_output=True, text=True, timeout=15)
         # Run start twice to verify passwords rotate per start AND differ per seat
         run_pws = []
         for _ in range(2):

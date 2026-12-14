@@ -158,4 +158,4 @@ if [[ -n "$MIRROR" ]]; then
   echo "MIRRORED ${#FILES[@]} file(s) to ${MIRROR}"
 fi
 echo "INSTALL_OK target=${TARGET} changed=${#changed[@]} rev=$(git -C "$REPO" rev-parse --short HEAD)"
-echo "next: ${TARGET}/factory-ctl doctor --skip-seats ${REPO}"
+echo "next: factory-ctl fresh-run ${REPO} --room <uuid>; then factory-ctl start ${REPO}"

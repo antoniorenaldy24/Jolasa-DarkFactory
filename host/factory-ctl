@@ -98,6 +98,98 @@ cmd_stop() {
   done
 }
 
+write_room_arming() {
+  local room_id="$1" armed_by="$2"
+  ensure_state_dirs
+  "$PY_BIN" - "${STATE_DIR}/room.json" "$room_id" "$armed_by" <<'ROOM_PY'
+import json, os, sys, tempfile, time
+path, rid, by = sys.argv[1], sys.argv[2], sys.argv[3]
+os.makedirs(os.path.dirname(path), exist_ok=True)
+fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path), prefix=".room.json.")
+try:
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        json.dump({"room_id": rid, "armed_by": by, "armed_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}, f, indent=2)
+        f.write("\n")
+    os.replace(tmp, path)
+except Exception:
+    try:
+        os.unlink(tmp)
+    except OSError:
+        pass
+    raise
+ROOM_PY
+}
+
+read_seats_room_id() {
+  [[ -f "$SEATS_ENV" ]] || return 0
+  grep -E '^DF_ROOM_ID=' "$SEATS_ENV" | tail -n1 | cut -d= -f2 | tr -d '\r[:space:]' || true
+}
+
+check_room_arming_for_start() {
+  local expected_room="$1"
+  "$PY_BIN" - "$STATE_DIR" "$expected_room" <<'ARM_PY'
+import glob, json, os, sys
+
+state_dir, expected = sys.argv[1], (sys.argv[2] or "").strip()
+errs = []
+if not expected:
+    errs.append("DF_ROOM_ID is unset in seats.env")
+
+room_path = os.path.join(state_dir, "room.json")
+if not os.path.isfile(room_path):
+    errs.append(f"room arming file missing: {room_path} (run factory-ctl reset-state or switch-room)")
+else:
+    try:
+        rj = json.load(open(room_path, encoding="utf-8"))
+        armed_rid = str((rj or {}).get("room_id") or "").strip()
+        if armed_rid != expected:
+            errs.append(f"room.json room_id={armed_rid!r} != seats.env DF_ROOM_ID={expected!r}")
+    except Exception as exc:
+        errs.append(f"room.json unreadable: {exc}")
+
+turn_rooms = {}
+for tp in sorted(glob.glob(os.path.join(state_dir, "turn", "*-room.json"))):
+    base = os.path.basename(tp)
+    seat = base[:-len("-room.json")]
+    try:
+        td = json.load(open(tp, encoding="utf-8"))
+        trid = str((td or {}).get("room_id") or "").strip()
+    except Exception:
+        trid = ""
+    turn_rooms[seat] = trid
+    if expected and trid != expected:
+        errs.append(f"foreign turn room file {base}: room_id={trid!r} != {expected!r}")
+
+for op in sorted(glob.glob(os.path.join(state_dir, "outbox", "*.json"))):
+    seat = os.path.basename(op)[:-len(".json")]
+    try:
+        slot = json.load(open(op, encoding="utf-8"))
+    except Exception:
+        continue
+    if not isinstance(slot, dict) or slot.get("mode") != "SEND":
+        continue
+    commit = slot.get("commit")
+    confirmed = bool(slot.get("confirmed"))
+    if not confirmed and commit:
+        cpath = os.path.join(state_dir, "confirmed", f"{seat}.jsonl")
+        if os.path.isfile(cpath):
+            try:
+                confirmed = any(l.strip() == str(commit) for l in open(cpath, encoding="utf-8"))
+            except OSError:
+                pass
+    if not confirmed:
+        if seat not in turn_rooms or (expected and turn_rooms.get(seat) != expected):
+            errs.append(
+                f"unconfirmed SEND slot for {seat} has no matching turn/{seat}-room.json for room {expected!r}"
+            )
+
+if errs:
+    for e in errs:
+        print(f"ERROR: {e}", file=sys.stderr)
+    sys.exit(1)
+ARM_PY
+}
+
 cmd_start() {
   local repo="${1:-${DF_REPO:-$HOME/df-t17-run}}"
   repo="$(cd "$repo" && pwd)"
@@ -107,6 +199,12 @@ cmd_start() {
   hooks_path="$(git -C "$repo" config --get core.hooksPath || true)"
   [[ "$hooks_path" == ".githooks" ]] || { echo "ERROR: core.hooksPath harus .githooks (saat ini: '${hooks_path}')" >&2; exit 1; }
   (cd "$repo" && sha256sum -c --quiet "$MANIFEST") || { echo "ERROR: manifest.sha256 mismatch di ${repo}" >&2; exit 1; }
+  [[ -f "$SEATS_ENV" ]] || { echo "ERROR: ${SEATS_ENV} tidak ditemukan" >&2; exit 1; }
+
+  # V1.3.6 B2 T6 (A2-6.8): enforce room arming BEFORE stopping, launching any process, or creating pidfiles.
+  local cfg_room_id
+  cfg_room_id="$(read_seats_room_id)"
+  check_room_arming_for_start "$cfg_room_id"
 
   ensure_state_dirs
   cmd_stop
@@ -248,6 +346,7 @@ cmd_start() {
       exit 1
     fi
   done
+  printf '%s\n' "${DF_ROOM_ID}" > "${RUN_DIR}/last-room"
 }
 
 cmd_status() {
@@ -277,10 +376,15 @@ cmd_logs() {
 
 cmd_reset_state() {
   cmd_stop
-  for sub in inbox outbox confirmed counters turn receipts mutants jobs defer stash preflight; do
+  for sub in inbox outbox confirmed counters turn receipts mutants jobs defer stash preflight pause; do
     rm -rf "${STATE_DIR:?}/${sub:?}/"*
   done
   ensure_state_dirs
+  local rid
+  rid="$(read_seats_room_id)"
+  if [[ -n "$rid" ]]; then
+    write_room_arming "$rid" "reset-state"
+  fi
   echo "STATE_RESET_OK: ${STATE_DIR}"
 }
 
@@ -291,6 +395,15 @@ cmd_switch_room() {
     exit 2
   fi
   [[ -f "$SEATS_ENV" ]] || { echo "ERROR: ${SEATS_ENV} tidak ditemukan" >&2; exit 1; }
+  local cur_room
+  cur_room="$(read_seats_room_id)"
+  if [[ "$cur_room" == "$new_room" ]]; then
+    if [[ ! -f "${STATE_DIR}/room.json" ]]; then
+      write_room_arming "$new_room" "switch-room"
+    fi
+    echo "ROOM_SWITCHED_OK: ${new_room} (unchanged)"
+    return 0
+  fi
   cmd_stop
   "$PY_BIN" - "$SEATS_ENV" "$new_room" <<'PY'
 import os, re, sys, tempfile
@@ -320,6 +433,8 @@ except Exception:
         pass
     raise
 PY
+  cmd_reset_state
+  write_room_arming "$new_room" "switch-room"
   echo "ROOM_SWITCHED_OK: ${new_room}"
 }
 
@@ -332,7 +447,7 @@ cmd_prune_images() {
     docker rm -f $cids >/dev/null 2>&1 || true
   fi
   local imgs
-  imgs="$(docker images --format '{{.Repository}}:{{.Tag}}' 2>/dev/null | grep -E '^(df-cand|df-pre|df-pre-test):' || true)"
+  imgs="$(docker images --format '{{.Repository}}:{{.Tag}}' 2>/dev/null | grep -E '^(df-cand|df-pre|df-pre-test|df-prev):' || true)"
   if [[ -n "$imgs" ]]; then
     removed_i="$(printf '%s\n' "$imgs" | wc -l)"
     docker rmi -f $imgs >/dev/null 2>&1 || true
@@ -541,7 +656,7 @@ INNER_PY
       fail "Docker missing images: ${missing_imgs[*]}"
     fi
     local stale_cnt
-    stale_cnt="$(docker images --format '{{.Repository}}:{{.Tag}}' | grep -cE '^(df-cand|df-pre|df-pre-test):' || true)"
+    stale_cnt="$(docker images --format '{{.Repository}}:{{.Tag}}' | grep -cE '^(df-cand|df-pre|df-pre-test|df-prev):' || true)"
     if [[ "$stale_cnt" -gt 10 ]]; then
       warn "stale ephemeral images=${stale_cnt} (jalankan: factory-ctl prune-images)"
     else
@@ -592,6 +707,68 @@ INNER_PY
     fi
   else
     fail "${SEATS_ENV} tidak ditemukan"
+  fi
+
+  # V1.3.6 B2 T6 (A2-6.8): check turn/*-room.json and outbox unconfirmed SEND slots
+  local active_room_chk=""
+  if [[ "$skip_seats" -eq 0 && -f "$SEATS_ENV" ]]; then
+    active_room_chk="$(read_seats_room_id)"
+  elif [[ -f "${STATE_DIR}/room.json" ]]; then
+    active_room_chk="$("$PY_BIN" -c "import json,sys; print((json.load(open(sys.argv[1])) or {}).get('room_id',''))" "${STATE_DIR}/room.json" 2>/dev/null || true)"
+  fi
+  local room_chk_out
+  room_chk_out="$("$PY_BIN" - "$STATE_DIR" "$active_room_chk" <<'RCHK_PY'
+import glob, json, os, sys
+state_dir, active = sys.argv[1], (sys.argv[2] or "").strip()
+turn_rooms = {}
+for tp in sorted(glob.glob(os.path.join(state_dir, "turn", "*-room.json"))):
+    base = os.path.basename(tp)
+    seat = base[:-len("-room.json")]
+    try:
+        trid = str((json.load(open(tp, encoding="utf-8")) or {}).get("room_id") or "").strip()
+    except Exception:
+        trid = ""
+    turn_rooms[seat] = trid
+    if active and trid != active:
+        print(f"FAIL|foreign turn room {base} ({trid!r} != {active!r})")
+    elif not active and trid:
+        print(f"FAIL|foreign turn room {base} (no active room armed)")
+for op in sorted(glob.glob(os.path.join(state_dir, "outbox", "*.json"))):
+    seat = os.path.basename(op)[:-len(".json")]
+    try:
+        slot = json.load(open(op, encoding="utf-8"))
+    except Exception:
+        continue
+    if not isinstance(slot, dict) or slot.get("mode") != "SEND":
+        continue
+    commit = slot.get("commit")
+    confirmed = bool(slot.get("confirmed"))
+    if not confirmed and commit:
+        cpath = os.path.join(state_dir, "confirmed", f"{seat}.jsonl")
+        if os.path.isfile(cpath):
+            try:
+                confirmed = any(l.strip() == str(commit) for l in open(cpath, encoding="utf-8"))
+            except OSError:
+                pass
+    if not confirmed:
+        trid = turn_rooms.get(seat)
+        if active and trid == active:
+            print(f"WARN|unconfirmed SEND slot for {seat} in active room {active} (crash recovery)")
+        else:
+            print(f"FAIL|unconfirmed SEND slot for {seat} belongs to foreign/unknown room (turn_room={trid!r}, active={active!r})")
+RCHK_PY
+  )"
+  if [[ -n "$room_chk_out" ]]; then
+    while IFS='|' read -r lvl msg; do
+      [[ -z "$lvl" ]] && continue
+      if [[ "$lvl" == "FAIL" ]]; then
+        fail "$msg"
+      elif [[ "$lvl" == "WARN" ]]; then
+        warn "$msg"
+      fi
+    done <<< "$room_chk_out"
+  else
+    ok "state room arming / outbox slots clean"
   fi
 
   local avail_gb
@@ -762,6 +939,184 @@ sys.exit(2)
 BUDGET_PY
 }
 
+cmd_fresh_run() {
+  local repo="" room_uuid="" skip_budget=0
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --room)
+        shift
+        room_uuid="${1:-}"
+        ;;
+      --skip-budget)
+        skip_budget=1
+        ;;
+      -*)
+        echo "ERROR: unknown option to fresh-run: $1" >&2
+        return 2
+        ;;
+      *)
+        if [[ -z "$repo" ]]; then
+          repo="$1"
+        else
+          echo "ERROR: unexpected argument to fresh-run: $1" >&2
+          return 2
+        fi
+        ;;
+    esac
+    shift
+  done
+  if [[ -z "$repo" || -z "$room_uuid" ]]; then
+    echo "Usage: $0 fresh-run <repo> --room <uuid> [--skip-budget]" >&2
+    return 2
+  fi
+  if [[ ! "$room_uuid" =~ ^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$ ]]; then
+    echo "ERROR: --room harus format UUID yang valid (diterima: '${room_uuid}')" >&2
+    return 2
+  fi
+  [[ -d "$repo" ]] || { echo "FAIL [step 4/repo]: directory not found: ${repo}" >&2; return 1; }
+  repo="$(cd "$repo" && pwd)"
+
+  # Step 1: stop
+  echo "[fresh-run 1/9] stop"
+  cmd_stop || { echo "FAIL [step 1/stop]" >&2; return 1; }
+
+  # Step 2: archive logs/ to logs/archive/<UTC>/ (never delete)
+  echo "[fresh-run 2/9] archive-logs"
+  local utc_ts
+  utc_ts="$(date -u +%Y%m%dT%H%M%SZ)"
+  local arch_dir="${STATE_DIR}/logs/archive/${utc_ts}"
+  mkdir -p "${STATE_DIR}/logs" "$arch_dir"
+  local archived_any=0
+  for item in "${STATE_DIR}/logs"/*; do
+    [[ -e "$item" ]] || continue
+    local bname
+    bname="$(basename "$item")"
+    [[ "$bname" == "archive" ]] && continue
+    mv "$item" "${arch_dir}/${bname}" || { echo "FAIL [step 2/archive-logs]: mv failed for ${bname}" >&2; return 1; }
+    archived_any=1
+  done
+  ensure_state_dirs
+
+  # Step 3: reset-state + pause/
+  echo "[fresh-run 3/9] reset-state"
+  cmd_reset_state || { echo "FAIL [step 3/reset-state]" >&2; return 1; }
+
+  # Step 4: repo checks (clean, hooksPath=.githooks, manifest, no stage-* dirs in HEAD)
+  echo "[fresh-run 4/9] repo-checks"
+  [[ -d "${repo}/.git" ]] || { echo "FAIL [step 4/repo]: ${repo} is not a git repo" >&2; return 1; }
+  local dirty
+  dirty="$(git -C "$repo" status --porcelain || true)"
+  if [[ -n "$dirty" ]]; then
+    echo "FAIL [step 4/repo]: working tree is not clean" >&2
+    return 1
+  fi
+  local hp
+  hp="$(git -C "$repo" config --get core.hooksPath || true)"
+  if [[ "$hp" != ".githooks" ]]; then
+    echo "FAIL [step 4/repo]: core.hooksPath='${hp}' (must be .githooks)" >&2
+    return 1
+  fi
+  if ! (cd "$repo" && sha256sum -c --quiet "$MANIFEST"); then
+    echo "FAIL [step 4/repo]: manifest.sha256 mismatch" >&2
+    return 1
+  fi
+  local stage_dirs
+  stage_dirs="$("$PY_BIN" - "$repo" <<'STG_PY'
+import re, subprocess, sys
+repo = sys.argv[1]
+p = subprocess.run(["git", "-C", repo, "ls-tree", "-r", "--name-only", "HEAD"], capture_output=True, text=True)
+if p.returncode != 0:
+    sys.exit(0)
+rx = re.compile(r"^(?:stage-|plan/stage-|review/stage-|verification/stage-)")
+bad = [ln for ln in p.stdout.splitlines() if rx.match(ln)]
+if bad:
+    print("\n".join(bad[:5]))
+STG_PY
+  )"
+  if [[ -n "$stage_dirs" ]]; then
+    echo "FAIL [step 4/repo]: HEAD already contains stage directories: ${stage_dirs}" >&2
+    return 1
+  fi
+
+  # Step 5: switch-room <uuid> with uuid != run/last-room
+  echo "[fresh-run 5/9] switch-room"
+  if [[ -f "${RUN_DIR}/last-room" ]]; then
+    local last_r
+    last_r="$(tr -d '\r\n[:space:]' < "${RUN_DIR}/last-room")"
+    if [[ -n "$last_r" && "$last_r" == "$room_uuid" ]]; then
+      echo "FAIL [step 5/switch-room]: room ${room_uuid} matches run/last-room (reuse forbidden)" >&2
+      return 1
+    fi
+  fi
+  cmd_switch_room "$room_uuid" || { echo "FAIL [step 5/switch-room]" >&2; return 1; }
+
+  # Step 6: prune-images
+  echo "[fresh-run 6/9] prune-images"
+  cmd_prune_images || { echo "FAIL [step 6/prune-images]" >&2; return 1; }
+
+  # Step 7: doctor
+  echo "[fresh-run 7/9] doctor"
+  cmd_doctor "$repo" || { echo "FAIL [step 7/doctor]" >&2; return 1; }
+
+  # Step 8: budget-check (WARN treated as FAIL unless --skip-budget)
+  echo "[fresh-run 8/9] budget-check"
+  local budget_status="PASS"
+  if [[ "$skip_budget" -eq 1 ]]; then
+    budget_status="SKIPPED"
+    echo "BUDGET_CHECK: SKIPPED (--skip-budget)"
+  else
+    local b_rc=0
+    cmd_budget_check || b_rc=$?
+    if [[ "$b_rc" -ne 0 ]]; then
+      echo "FAIL [step 8/budget-check]: budget-check returned exit ${b_rc} (WARN/FAIL blocks fresh-run unless --skip-budget)" >&2
+      return 1
+    fi
+  fi
+
+  # Step 9: bin/release-check --selftest
+  echo "[fresh-run 9/9] release-check --selftest"
+  local rel_out rel_rc=0
+  rel_out="$(DF_REPO="$repo" DF_STATE="$STATE_DIR" DF_CONFIG="$CONFIG_JSON" "${repo}/bin/release-check" --selftest 2>&1)" || rel_rc=$?
+  echo "$rel_out"
+  if [[ "$rel_rc" -ne 0 ]]; then
+    echo "FAIL [step 9/release-check]: --selftest exited ${rel_rc}" >&2
+    return 1
+  fi
+
+  "$PY_BIN" - "${STATE_DIR}/fresh-run.json" "$repo" "$room_uuid" "$utc_ts" "$skip_budget" "$budget_status" "$arch_dir" "$rel_out" <<'FR_PY'
+import json, os, sys, tempfile
+out_p, repo, rid, utc_ts, skip_b, b_stat, arch_dir, rel_out = sys.argv[1:9]
+doc = {
+    "schema": "df.fresh-run/1",
+    "repo": repo,
+    "room_id": rid,
+    "utc": utc_ts,
+    "skip_budget": (skip_b == "1"),
+    "budget_status": b_stat,
+    "logs_archive": arch_dir,
+    "release_check_selftest": rel_out.strip(),
+    "ready": True,
+}
+fd, tmp = tempfile.mkstemp(dir=os.path.dirname(out_p), prefix=".fresh-run.")
+try:
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        json.dump(doc, f, indent=2)
+        f.write("\n")
+    os.replace(tmp, out_p)
+except Exception:
+    try:
+        os.unlink(tmp)
+    except OSError:
+        pass
+    raise
+FR_PY
+  if [[ "$skip_budget" -eq 1 ]]; then
+    echo "FRESH_RUN_READY repo=${repo} room=${room_uuid} (--skip-budget)"
+  else
+    echo "FRESH_RUN_READY repo=${repo} room=${room_uuid}"
+  fi
+}
+
 case "${1:-status}" in
   start)        shift; cmd_start "${1:-}" ;;
   stop)         cmd_stop ;;
@@ -771,6 +1126,7 @@ case "${1:-status}" in
   switch-room)  shift; cmd_switch_room "${1:-}" ;;
   prune-images) cmd_prune_images ;;
   budget-check) shift; cmd_budget_check "$@" ;;
+  fresh-run)    shift; cmd_fresh_run "$@" ;;
   doctor)       shift; cmd_doctor "$@" ;;
-  *) echo "Usage: $0 {start [repo]|stop|status|logs [all|adapter-<seat>|opencode-<seat>]|reset-state|switch-room <uuid>|prune-images|budget-check [--min-usd X] [--skip-budget]|doctor [--skip-seats] [repo]}" >&2; exit 2 ;;
+  *) echo "Usage: $0 {start [repo]|stop|status|logs [all|adapter-<seat>|opencode-<seat>]|reset-state|switch-room <uuid>|prune-images|budget-check [--min-usd X] [--skip-budget]|fresh-run <repo> --room <uuid> [--skip-budget]|doctor [--skip-seats] [repo]}" >&2; exit 2 ;;
 esac

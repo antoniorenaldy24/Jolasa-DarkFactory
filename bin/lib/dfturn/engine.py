@@ -40,6 +40,7 @@ from dfturn.plan import (
     next_tests_revision,
     parse_ledger,
     parse_wo,
+    render_final_report,
     render_stage_report,
     render_verdict_frontmatter,
     validate_defects,
@@ -691,6 +692,21 @@ def _record_turn(seat: str, data: dict) -> None:
     write_json(_turn_path(seat), data)
 
 
+def _queue_notice_line(st: dict, *, blocked: bool = False) -> str | None:
+    """V1.3.6 B2 T6 (A2-6.5): visible queue line in STAGE_DONE/STAGE_BLOCKED."""
+    q = st.get("spec_queue") or []
+    if isinstance(q, list) and q and isinstance(q[0], dict):
+        nxt = q[0]
+        base = os.path.basename(str(nxt.get("path") or ""))
+        nbytes = int(nxt.get("bytes") or 0)
+        nstage = int(nxt.get("stage") or (int(st.get("stage", 0)) + 1))
+        return f"Queue: next stage-{nstage} from SPEC_FILE {base} ({nbytes} B) — opening now"
+    if st.get("queue_run"):
+        why = "stage blocked" if blocked else "completed"
+        return f"Queue: stopped ({why})"
+    return None
+
+
 def _auto_block_stage(
     repo: str,
     st: dict,
@@ -705,12 +721,17 @@ def _auto_block_stage(
     st.pop("test_defect_pending_verify", None)
     st["status"] = "BLOCKED"
     st["current"] = "BLOCKED"
+    st["closed_at"] = round(time.time(), 3)
     state_rel = f"plan/stage-{n}/state.json"
     report_rel = f"plan/stage-{n}/report.md"
     receipts = _stage_receipts_from_head(repo, n)
     _write_repo_file(repo, state_rel, json.dumps(st, indent=2) + "\n")
     _write_repo_file(repo, report_rel, render_stage_report(st, receipts))
     to = route_for("STAGE_BLOCKED", st.get("dispatch_author"))
+    sum_lines = list(summary)
+    qline = _queue_notice_line(st, blocked=True)
+    if qline:
+        sum_lines.append(qline)
     return _commit_event(
         repo=repo,
         seat="lead-architect",
@@ -723,7 +744,7 @@ def _auto_block_stage(
         out_reason=reason,
         to=to,
         paths=[state_rel, report_rel],
-        summary_lines=summary,
+        summary_lines=sum_lines,
         extra_env=extra_env,
     )
 
@@ -1025,6 +1046,7 @@ def _close_stage_done(
     builder_sha = st_new.get("last_accepted_sha") or ""
     st_new["status"] = "DONE"
     st_new["current"] = "DONE"
+    st_new["closed_at"] = round(time.time(), 3)
     frozen_old = _read_head_file(repo, "plan/frozen") or ""
     if frozen_old and not frozen_old.endswith("\n"):
         frozen_old += "\n"
@@ -1054,6 +1076,9 @@ def _close_stage_done(
         summary.append(f"UI preview: {ui_preview_rel}")
     if extra_summary:
         summary.extend(extra_summary)
+    qline = _queue_notice_line(st_new, blocked=False)
+    if qline:
+        summary.append(qline)
     return _commit_event(
         repo=repo,
         seat="lead-architect",
@@ -1964,6 +1989,99 @@ def _cmd_begin_impl() -> tuple[str, int]:
         events = _head_events(repo)
         answered = _answered_map(events)
 
+        # V1.3.6 B2 T6 (A2-6.4): internal lead queue wake (body subset of posted room text)
+        m_qw = re.fullmatch(r"queue-stage-(\d+)", str(msg_id or ""))
+        if (
+            seat == "lead-architect"
+            and is_seat_sender(sender)
+            and route_seat_name(sender) == "lead-architect"
+            and m_qw
+            and body.strip().startswith("Queue: next stage-")
+        ):
+            next_n = int(m_qw.group(1))
+            dkey = make_key(next_n, "PLAN", 1, "DISPATCH")
+            if next_n in stages or dkey in answered:
+                outbox.set_slot(seat, dkey, "NO_REPLY")
+                _record_turn(seat, {"seat": seat, "key": dkey, "mode": "NO_REPLY", "message_id": msg_id, "began": time.time()})
+                return _format_no_reply(f"already opened stage {next_n} ({dkey})"), 0
+            cur_slot = outbox.get_slot(seat)
+            if (
+                cur_slot
+                and cur_slot.get("key") == dkey
+                and cur_slot.get("mode") == "WORK_PENDING"
+                and prev_turn.get("key") == dkey
+                and prev_turn.get("queue_opened")
+                and prev_turn.get("mode") == "WORK"
+            ):
+                outbox.set_slot(seat, dkey, "NO_REPLY")
+                _record_turn(seat, {"seat": seat, "key": dkey, "mode": "NO_REPLY", "message_id": msg_id, "began": time.time()})
+                return _format_no_reply(f"already opened stage {next_n} ({dkey})"), 0
+            prev_st = stages.get(next_n - 1)
+            q_list = list((prev_st or {}).get("spec_queue") or [])
+            if not prev_st or prev_st.get("status") not in ("DONE", "BLOCKED") or not q_list or q_list[0].get("stage") != next_n:
+                outbox.set_slot(seat, dkey, "NO_REPLY")
+                _record_turn(seat, {"seat": seat, "key": dkey, "mode": "NO_REPLY", "message_id": msg_id, "began": time.time()})
+                return _format_no_reply(f"queue not ready for stage {next_n}"), 0
+            if prev_st.get("status") == "BLOCKED":
+                rc_doc = read_json(os.path.join(state_dir(), "receipts", f"{next_n - 1}-release-check.json"), {}) or {}
+                cs = rc_doc.get("claimed_stage")
+                if not (isinstance(cs, int) and not isinstance(cs, bool) and cs >= next_n - 1):
+                    outbox.set_slot(seat, dkey, "NO_REPLY")
+                    _record_turn(seat, {"seat": seat, "key": dkey, "mode": "NO_REPLY", "message_id": msg_id, "began": time.time()})
+                    return _format_no_reply(f"stage {next_n - 1} blocked and not claimed"), 0
+            head_q = q_list[0]
+            roots = _kickoff_roots()
+            try:
+                st_now = specfile.stat_spec(head_q["path"], roots)
+                if st_now["bytes"] != head_q.get("bytes") or st_now["mtime_ns"] != head_q.get("mtime_ns"):
+                    raise specfile.SpecFileError("spec changed since queue")
+                dispatch_raw, spec_info = specfile.load(head_q["path"], roots)
+            except specfile.SpecFileError as exc:
+                outbox.set_slot(seat, dkey, "NO_REPLY")
+                _record_turn(seat, {"seat": seat, "key": dkey, "mode": "NO_REPLY", "message_id": msg_id, "began": time.time()})
+                _log_spec_file(f"REFUSED stage={next_n} message={msg_id} reason={exc}")
+                return _format_no_reply(f"SPEC_FILE refused: {exc}"), 0
+            dtag = inbox.dispatch_tag(dispatch_raw)
+            disp_path = inbox.save_dispatch(next_n, dispatch_raw)
+            stage_init_sha = gitops.stage_init(repo, next_n) if next_n > 1 else None
+            if prev_turn.get("key") != dkey:
+                _reset_seat_work(repo, seat, next_n)
+            disp_text = _dispatch_text(dispatch_raw, exact=True)
+            _write_repo_file(repo, f"plan/stage-{next_n}/dispatch.md", disp_text)
+            spec_info["redacted"] = disp_text != dispatch_raw
+            _log_spec_file(
+                f"MATERIALIZED stage={next_n} path={spec_info['path']} bytes={spec_info['bytes']} "
+                f"sha256={spec_info['sha256']} redacted={spec_info['redacted']}"
+            )
+            task, next_cmd = _build_task_block(
+                repo, "DISPATCH", next_n, None, "PLAN", 1,
+                {"dispatch_path": disp_path, "dispatch_body": disp_text.rstrip("\n"), "dispatch_source": spec_info},
+            )
+            outbox.set_slot(seat, dkey, "WORK_PENDING")
+            orig_author = str(prev_st.get("dispatch_author") or "@lead-architect")
+            _record_turn(seat, {
+                "seat": seat,
+                "key": dkey,
+                "mode": "WORK",
+                "case": "DISPATCH",
+                "stage": next_n,
+                "wo": "PLAN",
+                "attempt": 1,
+                "in_tag": dtag,
+                "dispatch_author": orig_author,
+                "dispatch_tag": dtag,
+                "dispatch_message_id": msg_id,
+                "dispatch_source": spec_info,
+                "spec_queue": q_list[1:],
+                "queue_run": True,
+                "queue_opened": True,
+                "dispatched_at": round(time.time(), 3),
+                "stage_init_sha": stage_init_sha,
+                "message_id": msg_id,
+                "began": time.time(),
+            })
+            return _format_work("DISPATCH", next_n, "PLAN", 1, task, next_cmd), 0
+
         if not is_seat_sender(sender):
             if seat != "lead-architect":
                 key = f"S{max(stages) if stages else 1}/PROTO-{inbox.proto_hash(msg)}/A1/PROTOCOL"
@@ -1996,6 +2114,13 @@ def _cmd_begin_impl() -> tuple[str, int]:
                 _record_turn(seat, {"seat": seat, "key": dkey, "mode": "NO_REPLY", "message_id": msg_id, "began": time.time()})
                 return _format_no_reply(f"dispatch {dkey} already answered"), 0
 
+            # V1.3.6 B2 T6 (A2-6.4): refuse 2nd human dispatch while a spec queue is active.
+            if _is_queue_active(stages, events):
+                qkey = make_key(latest_n or 1, "PLAN", 1, "DISPATCH")
+                outbox.set_slot(seat, qkey, "NO_REPLY")
+                _record_turn(seat, {"seat": seat, "key": qkey, "mode": "NO_REPLY", "message_id": msg_id, "began": time.time()})
+                return _format_no_reply("queue active"), 0
+
             if latest_n == 0 or (latest_st and latest_st.get("status") in ("DONE", "BLOCKED")):
                 n = latest_n + 1
                 dkey = make_key(n, "PLAN", 1, "DISPATCH")
@@ -2010,13 +2135,31 @@ def _cmd_begin_impl() -> tuple[str, int]:
                     _record_turn(seat, {"seat": seat, "key": dkey, "mode": "NO_REPLY", "message_id": msg_id, "began": time.time()})
                     return _format_no_reply(f"dispatch {dkey} already answered"), 0
 
-                # V1.3.4 T8: `SPEC_FILE: <path>` dispatches are read here, before any side effect,
-                # so a refused path opens no stage and burns no stage number.
+                # V1.3.4 T8 + V1.3.6 B2 T6: `SPEC_FILE: <path>` (1..8 lines) validated before any side effect;
+                # specs[1:] are validated with os.stat ONLY (0 bytes read).
                 spec_info = None
+                spec_queue: list[dict] = []
                 try:
-                    spec_path = specfile.requested_path(body)
-                    if spec_path is not None:
-                        dispatch_raw, spec_info = specfile.load(spec_path, _kickoff_roots())
+                    spec_paths = specfile.requested_paths(body)
+                    if spec_paths:
+                        roots = _kickoff_roots()
+                        seen_real: set[str] = set()
+                        for sp in spec_paths:
+                            rp = os.path.realpath(sp)
+                            if rp in seen_real:
+                                raise specfile.SpecFileError(f"duplicate SPEC_FILE realpath: {sp}")
+                            seen_real.add(rp)
+                        queued_stats = [specfile.stat_spec(sp, roots) for sp in spec_paths[1:]]
+                        dispatch_raw, spec_info = specfile.load(spec_paths[0], roots)
+                        spec_queue = [
+                            {
+                                "stage": n + idx,
+                                "path": st_q["path"],
+                                "bytes": st_q["bytes"],
+                                "mtime_ns": st_q["mtime_ns"],
+                            }
+                            for idx, st_q in enumerate(queued_stats, start=1)
+                        ]
                 except specfile.SpecFileError as exc:
                     rkey = f"S{n}/SPECFILE-{dtag[1:]}/A1/PROTOCOL"
                     outbox.set_slot(seat, rkey, "NO_REPLY")
@@ -2035,6 +2178,8 @@ def _cmd_begin_impl() -> tuple[str, int]:
                     spec_info["redacted"] = disp_text != dispatch_raw
                     _log_spec_file(f"MATERIALIZED stage={n} path={spec_info['path']} bytes={spec_info['bytes']} "
                                    f"sha256={spec_info['sha256']} redacted={spec_info['redacted']}")
+                for qent in spec_queue:
+                    _log_spec_file(f"QUEUED stage={qent['stage']} path={qent['path']} bytes={qent['bytes']}")
                 task, next_cmd = _build_task_block(
                     repo, "DISPATCH", n, None, "PLAN", 1,
                     {"dispatch_path": disp_path, "dispatch_body": disp_text.rstrip("\n"), "dispatch_source": spec_info},
@@ -2054,6 +2199,9 @@ def _cmd_begin_impl() -> tuple[str, int]:
                     "dispatch_tag": dtag,
                     "dispatch_message_id": msg_id,
                     "dispatch_source": spec_info,
+                    "spec_queue": spec_queue,
+                    "queue_run": bool(spec_queue),
+                    "dispatched_at": round(time.time(), 3),
                     "stage_init_sha": stage_init_sha,
                     "message_id": msg_id,
                     "began": time.time(),
@@ -2555,10 +2703,14 @@ def cmd_commit(argv: list[str]) -> tuple[str, int]:
                 "last_accepted_sha": None,
                 "stage_init_sha": turn.get("stage_init_sha"),
                 "dispatch_message_id": turn.get("dispatch_message_id", ""),
+                "dispatched_at": turn.get("dispatched_at") or round(float(turn.get("began") or time.time()), 3),
                 "craft_review": "PENDING",
                 "wo_order": [w["id"] for w in wos],
                 "wo": wo_dict,
             }
+            if turn.get("queue_run") or turn.get("spec_queue"):
+                new_state["spec_queue"] = list(turn.get("spec_queue") or [])
+                new_state["queue_run"] = True
             if turn.get("dispatch_source"):
                 src_raw = dict(turn["dispatch_source"])
                 write_json(os.path.join(state_dir(), "inbox", f"dispatch-stage-{n}.meta.json"), src_raw)
@@ -3254,9 +3406,14 @@ def cmd_emergency(reason_override: str | None = None, evidence_override: str | N
                 "last_accepted_sha": None,
                 "stage_init_sha": turn.get("stage_init_sha"),
                 "dispatch_message_id": turn.get("dispatch_message_id", ""),
+                "dispatched_at": turn.get("dispatched_at") or round(float(turn.get("began") or time.time()), 3),
+                "closed_at": round(time.time(), 3),
                 "wo_order": [],
                 "wo": {},
             }
+            if turn.get("queue_run") or turn.get("spec_queue"):
+                st_block["spec_queue"] = list(turn.get("spec_queue") or [])
+                st_block["queue_run"] = True
             state_rel = f"plan/stage-{n}/state.json"
             report_rel = f"plan/stage-{n}/report.md"
             disp_rel = f"plan/stage-{n}/dispatch.md"
@@ -3270,9 +3427,13 @@ def cmd_emergency(reason_override: str | None = None, evidence_override: str | N
                 paths.append(disp_rel)
             to = route_for("STAGE_BLOCKED", st_block["dispatch_author"])
             ev_line = evidence_override or f"Emergency DISPATCH close on stage {n} after re-inject cap"
+            em_lines = [ev_line]
+            qline = _queue_notice_line(st_block, blocked=True)
+            if qline:
+                em_lines.append(qline)
             _, target, text = _commit_event(
                 repo, seat, key, "E", n, "BLOCKED", 1, "STAGE_BLOCKED", "INFRA",
-                to, paths, [ev_line],
+                to, paths, em_lines,
                 extra_env={"DF_HOOK": "1"},
             )
             return _format_send(target, text), 0
@@ -3294,6 +3455,197 @@ def cmd_emergency(reason_override: str | None = None, evidence_override: str | N
             return _format_send(target, text), 0
 
         raise RefusedError(f"unsupported emergency for {seat}")
+
+
+def _final_report_event_for(events: list[dict], last_n: int) -> dict | None:
+    for ev in reversed(events):
+        if ev.get("out_action") == "FINAL_REPORT" and int(ev.get("in_stage") or 0) >= last_n:
+            return ev
+    return None
+
+
+def _is_queue_active(stages: dict[int, dict], events: list[dict]) -> bool:
+    if not stages:
+        return False
+    last_n = max(stages)
+    st = stages.get(last_n) or {}
+    if not st.get("spec_queue"):
+        return False
+    if _final_report_event_for(events, last_n) is not None:
+        return False
+    return True
+
+
+def inspect_queue_state(repo: str) -> dict:
+    """V1.3.6 B2 T6 (A2-6.4/6.6/6.7): read-only queue state inspection on HEAD."""
+    stages = _head_stages(repo)
+    events = _head_events(repo)
+    if not stages:
+        return {"action": "NONE"}
+    last_n = max(stages)
+    st = stages[last_n]
+    if not st.get("queue_run") and not st.get("spec_queue"):
+        return {"action": "NONE"}
+    fr_ev = _final_report_event_for(events, last_n)
+    if fr_ev is not None:
+        return {"action": "ALREADY_REPORTED", "stage": last_n, "sha": fr_ev["sha"]}
+    status = st.get("status")
+    if status == "OPEN":
+        return {"action": "STAGE_OPEN", "stage": last_n}
+    q = list(st.get("spec_queue") or [])
+    if not q:
+        reason = "all queued stages completed" if status == "DONE" else f"stage {last_n} blocked"
+        return {
+            "action": "FINAL_REPORT",
+            "stage": last_n,
+            "stop_reason": reason,
+            "dispatch_author": st.get("dispatch_author"),
+        }
+    head_q = q[0]
+    next_n = last_n + 1
+    if head_q.get("stage") != next_n:
+        return {
+            "action": "FINAL_REPORT",
+            "stage": last_n,
+            "stop_reason": f"queue head mismatch (expected stage {next_n}, got {head_q.get('stage')})",
+            "dispatch_author": st.get("dispatch_author"),
+        }
+    if next_n in stages:
+        return {"action": "ALREADY_OPENED", "stage": last_n, "next_stage": next_n}
+    if status == "BLOCKED":
+        return {
+            "action": "NEED_RELEASE_CHECK",
+            "stage": last_n,
+            "next_stage": next_n,
+            "head": head_q,
+            "tail": q[1:],
+            "dispatch_author": st.get("dispatch_author"),
+        }
+    # status == "DONE": check stat integrity before advancing
+    try:
+        st_now = specfile.stat_spec(head_q["path"], _kickoff_roots())
+        if st_now["bytes"] != head_q.get("bytes") or st_now["mtime_ns"] != head_q.get("mtime_ns"):
+            return {
+                "action": "SPEC_CHANGED",
+                "stage": last_n,
+                "next_stage": next_n,
+                "stop_reason": "spec changed since queue",
+                "dispatch_author": st.get("dispatch_author"),
+            }
+    except specfile.SpecFileError:
+        return {
+            "action": "SPEC_CHANGED",
+            "stage": last_n,
+            "next_stage": next_n,
+            "stop_reason": "spec changed since queue",
+            "dispatch_author": st.get("dispatch_author"),
+        }
+    return {
+        "action": "ADVANCE",
+        "stage": last_n,
+        "next_stage": next_n,
+        "head": head_q,
+        "tail": q[1:],
+        "dispatch_author": st.get("dispatch_author"),
+    }
+
+
+def _collect_final_report_rows(repo: str, stages: dict[int, dict]) -> list[dict]:
+    rows: list[dict] = []
+    for sn in sorted(stages):
+        st = stages[sn]
+        receipts = _stage_receipts_from_head(repo, sn)
+        rej = sum(1 for r in receipts if r.get("verdict") == "REJECT")
+        td = sum(1 for r in receipts if r.get("reason") == "TEST_DEFECT")
+        wo_map = st.get("wo") or {}
+        wo_order = st.get("wo_order") or list(wo_map.keys())
+        wo_acc = sum(1 for w in wo_map.values() if isinstance(w, dict) and w.get("status") == "ACCEPTED")
+        claimed = None
+        rc_head = _read_head_file(repo, f"review/stage-{sn}/release-check.json")
+        rc_doc = None
+        if rc_head:
+            try:
+                rc_doc = json.loads(rc_head)
+            except ValueError:
+                rc_doc = None
+        if not isinstance(rc_doc, dict):
+            rc_doc = read_json(os.path.join(state_dir(), "receipts", f"{sn}-release-check.json"), {}) or {}
+        if isinstance(rc_doc, dict) and rc_doc.get("claimed_stage") is not None:
+            claimed = rc_doc.get("claimed_stage")
+        d_at = st.get("dispatched_at")
+        c_at = st.get("closed_at")
+        wall_s = None
+        if isinstance(d_at, (int, float)) and isinstance(c_at, (int, float)) and c_at >= d_at:
+            wall_s = round(float(c_at) - float(d_at), 1)
+        rows.append({
+            "stage": sn,
+            "status": st.get("status", "UNKNOWN"),
+            "claimed_stage": claimed,
+            "wo_accepted": wo_acc,
+            "wo_total": len(wo_order),
+            "interventions": int(st.get("interventions", 0) or 0),
+            "icap": int(st.get("icap", 0) or 0),
+            "wall_s": wall_s,
+            "reject_count": rej,
+            "test_defect_count": td,
+            "report_path": f"plan/stage-{sn}/report.md",
+        })
+    return rows
+
+
+def cmd_final_report(
+    repo: str,
+    stop_reason: str,
+    *,
+    seat: str = "lead-architect",
+) -> tuple[str | None, str | None, str | None]:
+    """V1.3.6 B2 T6 (A2-6.7): idempotently commit plan/final-report.md and build FINAL_REPORT message.
+    Returns (commit_sha, to, message), or (None, None, None) if already committed & confirmed."""
+    with gitops.repo_lock():
+        stages = _head_stages(repo)
+        events = _head_events(repo)
+        if not stages:
+            return None, None, None
+        last_n = max(stages)
+        st_last = stages[last_n]
+        existing = _final_report_event_for(events, last_n)
+        if existing is not None:
+            if not outbox.is_confirmed(seat, existing["sha"]):
+                target, text = _event_to_message(existing, via=f"REPLAY {existing['sha'][:7]}", repo=repo)
+                outbox.set_slot(seat, existing["in_key"], "SEND", to=target, message=text, commit=existing["sha"])
+                return existing["sha"], target, text
+            return None, None, None
+
+        rows = _collect_final_report_rows(repo, stages)
+        report_md = render_final_report(rows, stop_reason)
+        _write_repo_file(repo, "plan/final-report.md", report_md)
+        to = route_for("FINAL_REPORT", st_last.get("dispatch_author"))
+        fkey = make_key(last_n, "FINAL", 1, "FINAL_REPORT")
+        summary = [f"Queue: stopped ({stop_reason})"]
+        for row in rows:
+            claimed_s = str(row["claimed_stage"]) if row["claimed_stage"] is not None else "n/a"
+            wall_s = f"{row['wall_s']:.1f}s" if isinstance(row["wall_s"], (int, float)) else "n/a"
+            summary.append(
+                f"Stage {row['stage']}: {row['status']} | claimed={claimed_s} | "
+                f"WOs={row['wo_accepted']}/{row['wo_total']} | iv={row['interventions']}/{row['icap']} | "
+                f"wall={wall_s} | REJECT={row['reject_count']} | TEST_DEFECT={row['test_defect_count']} | {row['report_path']}"
+            )
+        sha, target, text = _commit_event(
+            repo=repo,
+            seat=seat,
+            in_key=fkey,
+            in_tag="P",
+            out_stage=last_n,
+            out_wo="FINAL",
+            out_attempt=1,
+            out_action="FINAL_REPORT",
+            out_reason="NONE",
+            to=to,
+            paths=["plan/final-report.md"],
+            summary_lines=summary,
+            extra_env={"DF_HOOK": "1"},
+        )
+        return sha, target, text
 
 
 def cmd_sweep() -> tuple[str, int]:

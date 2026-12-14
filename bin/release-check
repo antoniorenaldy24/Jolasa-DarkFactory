@@ -389,6 +389,83 @@ def _kill_proc_group(proc: subprocess.Popen | None, grace_s: float = 2.0) -> Non
         pass
 
 
+def _configured_kickoff_roots() -> list[str]:
+    roots: list[str] = []
+    env_r = (seatctx.trusted_env("DF_KICKOFF_ROOTS", "") or "").strip()
+    if env_r:
+        for p in env_r.split(os.pathsep):
+            p = p.strip()
+            if p and os.path.isabs(p):
+                roots.append(p)
+        return roots
+    cfg_path = seatctx.trusted_env("DF_CONFIG", "/opt/darkfactory/config.json") or "/opt/darkfactory/config.json"
+    cfg = read_json(cfg_path, {}) or {}
+    if isinstance(cfg, dict) and isinstance(cfg.get("kickoff_roots"), list):
+        for p in cfg["kickoff_roots"]:
+            if isinstance(p, str) and p.strip() and os.path.isabs(p.strip()):
+                roots.append(p.strip())
+    return roots
+
+
+def _discover_selftest_pkg() -> tuple[str | None, str | None, bool]:
+    """Return (pkg_root, reason, is_error) for --selftest (A2-6.10)."""
+    env_pkg = (seatctx.trusted_env("DF_HARNESS_PKG", "") or "").strip()
+    if env_pkg:
+        real_pkg = os.path.realpath(env_pkg)
+        if os.path.isfile(os.path.join(real_pkg, "harness", "cli.py")):
+            return real_pkg, None, False
+        return None, f"DF_HARNESS_PKG has no harness/cli.py: {env_pkg}", True
+    for root in _configured_kickoff_roots():
+        if not os.path.isdir(root):
+            continue
+        if os.path.isfile(os.path.join(root, "harness", "cli.py")):
+            return os.path.realpath(root), None, False
+        try:
+            entries = sorted(os.listdir(root))
+        except OSError:
+            continue
+        for ent in entries:
+            cand = os.path.join(root, ent)
+            if os.path.isdir(cand) and os.path.isfile(os.path.join(cand, "harness", "cli.py")):
+                return os.path.realpath(cand), None, False
+    return None, "no official harness package found in DF_HARNESS_PKG or kickoff_roots", False
+
+
+def _cmd_selftest() -> int:
+    """V1.3.6 B2 T6 (A2-6.10): stage-less official harness availability/runnability probe."""
+    pkg, reason, is_err = _discover_selftest_pkg()
+    if is_err:
+        print(f"RELEASE_CHECK_SELFTEST: ERROR reason={reason}")
+        return 1
+    if not pkg:
+        print(f"RELEASE_CHECK_SELFTEST: UNAVAILABLE reason={reason}")
+        return 0
+    harness_py, py_err = _find_harness_python(pkg)
+    if not harness_py:
+        print(f"RELEASE_CHECK_SELFTEST: ERROR reason={py_err}")
+        return 1
+    child_env = os.environ.copy()
+    child_env["PYTHONDONTWRITEBYTECODE"] = "1"
+    try:
+        proc = subprocess.run(
+            [harness_py, "-m", "harness", "--help"],
+            cwd=pkg,
+            env=child_env,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        print(f"RELEASE_CHECK_SELFTEST: ERROR reason={type(exc).__name__}: {exc}")
+        return 1
+    if proc.returncode != 0:
+        print(f"RELEASE_CHECK_SELFTEST: ERROR reason=harness --help exited {proc.returncode}")
+        return 1
+    print(f"RELEASE_CHECK_SELFTEST: PASS pkg={pkg} python={harness_py}")
+    return 0
+
+
 def main(argv: list[str]) -> int:
     try:
         seatctx.check_seat_identity()
@@ -399,8 +476,10 @@ def main(argv: list[str]) -> int:
     if seat and seat not in ("craft-reviewer", "operator", "factory-bot"):
         print(f"DENIED: only craft-reviewer may run bin/release-check (DF_SEAT={seat})", file=sys.stderr)
         return 126
+    if argv == ["--selftest"]:
+        return _cmd_selftest()
     if len(argv) != 1 or not argv[0].isdigit() or int(argv[0]) < 1:
-        print("usage: bin/release-check <stage_n>", file=sys.stderr)
+        print("usage: bin/release-check <stage_n> | --selftest", file=sys.stderr)
         return 2
     stage = int(argv[0])
 

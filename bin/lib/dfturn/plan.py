@@ -675,6 +675,11 @@ def render_stage_report(state: dict, receipts: list[dict], *, craft_summary: str
     ]
     if ui_preview_rel:
         lines.append(f"- UI Preview: {ui_preview_rel}")
+    spec_queue = state.get("spec_queue") or []
+    if isinstance(spec_queue, list) and spec_queue:
+        nxt = spec_queue[0]
+        if isinstance(nxt, dict) and nxt.get("stage") and nxt.get("path"):
+            lines.append(f"- Queued next: stage-{nxt['stage']} {os.path.basename(str(nxt['path']))}")
     lines.extend([
         "",
         "## Work Orders",
@@ -713,6 +718,41 @@ def render_stage_report(state: dict, receipts: list[dict], *, craft_summary: str
         lines.append("## SLA Advisories")
         for adv in sla_advisories:
             lines.append(f"- {adv}")
+    return "\n".join(lines) + "\n"
+
+
+def render_final_report(stage_rows: list[dict], stop_reason: str) -> str:
+    """V1.3.6 B2 T6 (A2-6.7): render plan/final-report.md for a queued multi-spec run."""
+    lines = [
+        "# Final Run Report",
+        "",
+        f"- Stop Reason: {stop_reason}",
+        f"- Stages Recorded: {len(stage_rows)}",
+        "",
+        "## Stages",
+    ]
+    if not stage_rows:
+        lines.append("- none")
+    else:
+        for row in stage_rows:
+            st_n = row.get("stage")
+            status = row.get("status", "UNKNOWN")
+            claimed = row.get("claimed_stage")
+            claimed_s = str(claimed) if claimed is not None else "n/a"
+            wo_acc = row.get("wo_accepted", 0)
+            wo_tot = row.get("wo_total", 0)
+            iv = row.get("interventions", 0)
+            icap = row.get("icap", 0)
+            wall_s = row.get("wall_s")
+            wall_txt = f"{wall_s:.1f}s" if isinstance(wall_s, (int, float)) else "n/a"
+            rej = row.get("reject_count", 0)
+            td = row.get("test_defect_count", 0)
+            rep = row.get("report_path") or f"plan/stage-{st_n}/report.md"
+            lines.append(
+                f"- Stage {st_n}: status={status} | claimed_stage={claimed_s} | "
+                f"WOs={wo_acc}/{wo_tot} | interventions={iv}/{icap} | "
+                f"wall={wall_txt} | REJECT={rej} | TEST_DEFECT={td} | report={rep}"
+            )
     return "\n".join(lines) + "\n"
 
 

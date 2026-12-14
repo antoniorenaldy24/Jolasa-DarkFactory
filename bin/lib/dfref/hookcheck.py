@@ -147,7 +147,7 @@ def check_pre_commit():
     last = max(hs) if hs else 0
     last_status = hs.get(last)
     n = last if last_status == "OPEN" else None
-    opening = emergency_close = False
+    opening = emergency_close = final_report = False
     if n is None and author == "lead-architect" and turn:
         p = f"plan/stage-{last + 1}/state.json"
         if ("A", p) in changes and (last == 0 or last_status in ("DONE", "BLOCKED")):
@@ -156,6 +156,13 @@ def check_pre_commit():
                 n, opening = last + 1, True
             elif st.get("status") == "BLOCKED" and st.get("current") == "BLOCKED" and (not in_seat) and seatctx.trusted_env("DF_HOOK") == "1":
                 n, emergency_close = last + 1, True       # bin/turn emergency on a failed DISPATCH (§5.5)
+        elif (
+            last >= 1
+            and last_status in ("DONE", "BLOCKED")
+            and changes
+            and all(st_ch in ("A", "M") and fp == "plan/final-report.md" for st_ch, fp in changes)
+        ):
+            n, final_report = last, True                  # V1.3.6 B2 T6 (A2-6.7): FINAL_REPORT commit
     if author == "factory-bot":
         if last_status not in ("DONE", "BLOCKED"):
             return ["factory-bot: stage-init only after the previous stage is closed"]
@@ -177,9 +184,15 @@ def check_pre_commit():
     if _head() and "plan/frozen" in _git("ls-tree", "--name-only", "HEAD", "plan/"):
         frozen = [l.strip() for l in _git("show", "HEAD:plan/frozen").splitlines() if l.strip()]
     own = {
-        "lead-architect": [f"plan/stage-{n}/ledger.md", f"plan/stage-{n}/wo.md"]
-        + ([f"plan/stage-{n}/state.json", f"plan/stage-{n}/dispatch.md",
-            f"plan/stage-{n}/report.md", "plan/frozen"] if turn else []),      # V1.3.4: no gate.env
+        "lead-architect": (
+            ["plan/final-report.md"]
+            if final_report
+            else (
+                [f"plan/stage-{n}/ledger.md", f"plan/stage-{n}/wo.md"]
+                + ([f"plan/stage-{n}/state.json", f"plan/stage-{n}/dispatch.md",
+                    f"plan/stage-{n}/report.md", "plan/frozen"] if turn else [])
+            )
+        ),      # V1.3.4: no gate.env; V1.3.6 T6: FINAL_REPORT
         "core-builder": [f"stage-{n}/"],
         "gate-verifier": [f"verification/stage-{n}/", "review/VERDICT.md"] + ([f"review/stage-{n}/"] if turn else []),
         "craft-reviewer": [f"review/stage-{n}/craft-review.md"] + ([f"review/stage-{n}/release-check.json"] if turn else []),

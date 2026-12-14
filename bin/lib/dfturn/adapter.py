@@ -25,9 +25,23 @@ from band_rest.types.chat_message_request_mentions_item import (
 )
 
 from dfref import outbox
+try:
+    from dfref import seatctx
+except ImportError:
+    import importlib.util as _ilu
+    if "dfref.seatctx" in sys.modules:
+        seatctx = sys.modules["dfref.seatctx"]
+    else:
+        _sc_p = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "dfref", "seatctx.py"))
+        _sc_s = _ilu.spec_from_file_location("dfref.seatctx", _sc_p)
+        seatctx = _ilu.module_from_spec(_sc_s)
+        sys.modules["dfref.seatctx"] = seatctx
+        _sc_s.loader.exec_module(seatctx)
 from dfref.atomic import read_json, write_json
 from dfref.paths import SEATS, state_dir
-from dfturn import errors, secretscan
+from dfturn import engine as df_engine
+from dfturn import errors
+from dfturn import specfile as df_specfile, secretscan
 from dfturn.protocol import load_handle_map, matches_slot, resolve_band_handle
 
 DENIED_TOOL_FRAGMENTS = (
@@ -490,6 +504,8 @@ class DarkFactoryAdapter(OpencodeAdapter):
         self._transient_elapsed: dict[str, float] = {}
         self._context_rotation_rooms: set[str] = set()
         self._next_turn_is_pause_probe: bool = False
+        self._queue_eval_active: bool = False
+        self._release_check_runner: Any = None
 
     def _default_client_factory(self, config: OpencodeAdapterConfig) -> HttpOpencodeClient:
         return build_opencode_client(
@@ -1107,11 +1123,168 @@ class DarkFactoryAdapter(OpencodeAdapter):
                             message=f"{type(exc).__name__}: {exc}",
                         )
 
+    def _run_host_release_check(self, stage: int) -> tuple[int, dict | None, str]:
+        """V1.3.6 B2 T6 (A2-6.6): run host bin/release-check <stage> without seat context."""
+        if self._release_check_runner is not None:
+            return self._release_check_runner(stage)
+        script = os.path.join(self._repo, "bin", "release-check")
+        tmo = int(seatctx.trusted_env("DF_RELEASE_CHECK_TIMEOUT", "2400") or "2400")
+        env = os.environ.copy()
+        env["DF_REPO"] = self._repo
+        env["DF_STATE"] = state_dir()
+        env["DF_SEAT"] = "operator"
+        try:
+            proc = subprocess.run(
+                [script, str(stage)],
+                cwd=self._repo,
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=max(1, tmo),
+            )
+            rc = proc.returncode
+            out = (proc.stdout or "") + (proc.stderr or "")
+        except subprocess.TimeoutExpired:
+            return 124, {"status": "TIMEOUT", "claimed_stage": None, "stages": {}}, "timeout"
+        except OSError as exc:
+            return 1, {"status": "ERROR", "claimed_stage": None, "stages": {}}, str(exc)
+        rec = read_json(os.path.join(state_dir(), "receipts", f"{stage}-release-check.json"), None)
+        if not isinstance(rec, dict):
+            rec = {"status": "ERROR", "claimed_stage": None, "stages": {}}
+            for line in out.splitlines():
+                if line.startswith("RELEASE_CHECK:"):
+                    rec["status"] = line.split(":", 1)[1].strip()
+                elif line.startswith("CLAIMED_STAGE:"):
+                    val = line.split(":", 1)[1].strip()
+                    if val.isdigit():
+                        rec["claimed_stage"] = int(val)
+        return rc, rec, out
+
+    async def _post_queue_notice(self, room_id: str, text: str, tools: Any = None) -> None:
+        if self._rest is not None:
+            await self._post_unsolicited(room_id, "", text)
+        elif tools is not None and hasattr(tools, "send_message"):
+            await tools.send_message(text)
+
+    async def _emit_and_post_final_report(
+        self,
+        room_id: str,
+        stop_reason: str,
+        tools: Any = None,
+    ) -> str | None:
+        sha, to_target, msg = df_engine.cmd_final_report(self._repo, stop_reason, seat=self._seat)
+        if not sha or not msg:
+            return None
+        if self._rest is not None:
+            await self._post_unsolicited(room_id, to_target or "", msg)
+        elif tools is not None:
+            await self._post_via_tools(tools, to_target or "", msg)
+        self._run_outbox_hook("--confirm", sha)
+        self._log_jsonl("final_report", f"FINAL:{sha[:7]}", message=stop_reason)
+        return sha
+
+    async def _evaluate_lead_queue(
+        self,
+        room_id: str,
+        *,
+        tools_override: Any = None,
+        posted_text: str = "",
+    ) -> str:
+        """V1.3.6 B2 T6 (A2-6.4..6.7): advance queue or emit FINAL_REPORT outside _turn_lock."""
+        if self._seat != "lead-architect" or not room_id or self._queue_eval_active:
+            return "skip"
+        self._queue_eval_active = True
+        try:
+            info = df_engine.inspect_queue_state(self._repo)
+            act = info.get("action", "NONE")
+            if act in ("NONE", "STAGE_OPEN", "ALREADY_REPORTED", "ALREADY_OPENED"):
+                return act.lower()
+
+            if act == "SPEC_CHANGED":
+                reason = str(info.get("stop_reason") or "spec changed since queue")
+                self._log_jsonl("queue_stop", f"S{info.get('stage')}", message=reason)
+                await self._emit_and_post_final_report(room_id, reason, tools=tools_override)
+                return "spec_changed"
+
+            if act == "FINAL_REPORT":
+                reason = str(info.get("stop_reason") or "queue completed")
+                self._log_jsonl("queue_stop", f"S{info.get('stage')}", message=reason)
+                await self._emit_and_post_final_report(room_id, reason, tools=tools_override)
+                return "final_report"
+
+            if act == "NEED_RELEASE_CHECK":
+                n = int(info["stage"])
+                next_n = int(info["next_stage"])
+                head_q = info["head"]
+                notice_pre = f"[QUEUE] stage {n} blocked; running release-check to decide whether stage {n} is claimed"
+                await self._post_queue_notice(room_id, notice_pre, tools=tools_override)
+                rc, rec, _out = self._run_host_release_check(n)
+                rec = rec if isinstance(rec, dict) else {}
+                cs = rec.get("claimed_stage")
+                st_label = str(rec.get("status") or f"rc={rc}")
+                if isinstance(cs, int) and not isinstance(cs, bool) and cs >= n and rc == 0:
+                    try:
+                        st_now = df_specfile.stat_spec(head_q["path"], df_engine._kickoff_roots())
+                        if st_now["bytes"] != head_q.get("bytes") or st_now["mtime_ns"] != head_q.get("mtime_ns"):
+                            raise df_specfile.SpecFileError("spec changed since queue")
+                    except df_specfile.SpecFileError:
+                        self._log_jsonl("queue_stop", f"S{n}", message="spec changed since queue")
+                        await self._emit_and_post_final_report(room_id, "spec changed since queue", tools=tools_override)
+                        return "spec_changed"
+                    stages_map = rec.get("stages") if isinstance(rec.get("stages"), dict) else {}
+                    passed = sum(1 for v in stages_map.values() if str(v).lower() == "pass")
+                    total = len(stages_map)
+                    base = os.path.basename(str(head_q.get("path") or ""))
+                    nbytes = int(head_q.get("bytes") or 0)
+                    wake_line = f"Queue: next stage-{next_n} from SPEC_FILE {base} ({nbytes} B) — opening now"
+                    claim_notice = (
+                        f"[QUEUE] stage {n} claimed_stage={cs} ({passed}/{total} suites passed);\n"
+                        f"{wake_line}"
+                    )
+                    await self._post_queue_notice(room_id, claim_notice, tools=tools_override)
+                    self._log_jsonl("queue_advance", f"S{next_n}/PLAN/A1/DISPATCH", message=f"claimed_stage={cs}")
+                    synth = self._synthetic_message(
+                        room_id,
+                        {
+                            "sender": "lead-architect",
+                            "message_id": f"queue-stage-{next_n}",
+                            "body": wake_line,
+                        },
+                    )
+                    await self._run_internal_reinject(room_id, synth, tools_override=tools_override)
+                    return "advanced_after_claim"
+                reason = f"stage {n} blocked and not claimed ({st_label})"
+                self._log_jsonl("queue_stop", f"S{n}", message=reason)
+                await self._emit_and_post_final_report(room_id, reason, tools=tools_override)
+                return "stopped_unclaimed"
+
+            if act == "ADVANCE":
+                next_n = int(info["next_stage"])
+                head_q = info["head"]
+                base = os.path.basename(str(head_q.get("path") or ""))
+                nbytes = int(head_q.get("bytes") or 0)
+                wake_line = f"Queue: next stage-{next_n} from SPEC_FILE {base} ({nbytes} B) — opening now"
+                self._log_jsonl("queue_advance", f"S{next_n}/PLAN/A1/DISPATCH")
+                synth = self._synthetic_message(
+                    room_id,
+                    {
+                        "sender": "lead-architect",
+                        "message_id": f"queue-stage-{next_n}",
+                        "body": wake_line,
+                    },
+                )
+                await self._run_internal_reinject(room_id, synth, tools_override=tools_override)
+                return "advanced"
+            return "noop"
+        finally:
+            self._queue_eval_active = False
+
     async def startup_sweep(self) -> list[str]:
         posted: list[str] = []
         room_id = self._load_room_id()
         if not room_id:
             return posted
+        last_posted_text = ""
         for seat, slot in outbox.sweep([self._seat]):
             if seat != self._seat:
                 continue
@@ -1124,6 +1297,9 @@ class DarkFactoryAdapter(OpencodeAdapter):
                     self._run_outbox_hook("--confirm", commit)
                     self._log_jsonl("sweep_post", str(slot.get("key") or ""))
                     posted.append(commit)
+                    last_posted_text = msg
+        if self._seat == "lead-architect":
+            await self._evaluate_lead_queue(room_id, posted_text=last_posted_text)
         return posted
 
     async def on_started(self, agent_name: str, agent_description: str) -> None:
@@ -1150,6 +1326,36 @@ class DarkFactoryAdapter(OpencodeAdapter):
         *,
         is_session_bootstrap: bool,
         room_id: str,
+    ) -> None:
+        queue_check_after: list[str] = []
+        await self._on_turn_locked(
+            messages,
+            tools,
+            history,
+            participants_msg,
+            contacts_msg,
+            is_session_bootstrap=is_session_bootstrap,
+            room_id=room_id,
+            queue_check_after=queue_check_after,
+        )
+        if self._seat == "lead-architect" and queue_check_after:
+            await self._evaluate_lead_queue(
+                room_id,
+                tools_override=(tools if self._rest is None else None),
+                posted_text=queue_check_after[-1],
+            )
+
+    async def _on_turn_locked(
+        self,
+        messages: Sequence[band.PlatformMessage],
+        tools: Any,
+        history: Any,
+        participants_msg: str | None,
+        contacts_msg: str | None,
+        *,
+        is_session_bootstrap: bool,
+        room_id: str,
+        queue_check_after: list[str],
     ) -> None:
         async with self._turn_lock:
             is_pause_probe = self._next_turn_is_pause_probe
@@ -1181,14 +1387,19 @@ class DarkFactoryAdapter(OpencodeAdapter):
 
             if outcome == "NO_REPLY":
                 await tools.no_reply(pre.get("why") or "preturn_no_reply")
+                if self._seat == "lead-architect" and not str(getattr(last, "id", "") or "").startswith("queue-stage-"):
+                    queue_check_after.append("")
                 return
 
             if outcome == "SEND":
-                await self._post_via_tools(tools, pre.get("to") or "", pre.get("message") or "")
+                sent_msg = pre.get("message") or ""
+                await self._post_via_tools(tools, pre.get("to") or "", sent_msg)
                 self._log_jsonl("post", turn_key)
                 if pre.get("commit"):
                     self._run_outbox_hook("--confirm", pre["commit"])
                     self._log_jsonl("confirm", turn_key)
+                if self._seat == "lead-architect":
+                    queue_check_after.append(sent_msg)
                 return
 
             # A2-5.5: while paused, preturn has already recorded inbox/state; skip LLM call.
@@ -1428,6 +1639,9 @@ class DarkFactoryAdapter(OpencodeAdapter):
                 self._log_jsonl("confirm", turn_key, session=cur_sid or None)
                 await _maybe_finish_resume(True)
                 self._log_jsonl("turn_end", turn_key, session=cur_sid or None)
+                if self._seat == "lead-architect":
+                    slot_now = outbox.get_slot(self._seat) or {}
+                    queue_check_after.append(str(slot_now.get("message") or ""))
                 return
 
             if decision == "DEFER_WAIT":
@@ -1460,6 +1674,8 @@ class DarkFactoryAdapter(OpencodeAdapter):
                 if decision == "POST_SLOT":
                     await _maybe_finish_resume(True)
                 self._log_jsonl("turn_end", turn_key, session=cur_sid or None)
+                if self._seat == "lead-architect":
+                    queue_check_after.append(msg or "")
                 return
 
             if decision == "REINJECT":
