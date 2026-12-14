@@ -283,6 +283,7 @@ _TEST_FRAME_SETUP_RX = re.compile(
     r"(?m)^\s*(?:file\s+)?\S*(verification/stage-\d+/[^:\s,]+)(?::(\d+)|,\s*line\s+(\d+))\s*$"
 )
 _EXC_PREFIX_RX = re.compile(r"^([A-Za-z_][\w.]*):\s*")
+_SINGLE_IDENT_RX = re.compile(r"^[A-Za-z_][\w.]*$")
 _E_LINE_EXC_RX = re.compile(r"(?m)^E\s+([A-Za-z_][\w.]*):\s*")
 _FIXTURE_NOT_FOUND_RX = re.compile(r"fixture '[^']+' not found")
 _NAMED_EXC_RX = re.compile(r"\b([A-Za-z_][A-Za-z0-9_]*(?:Error|Exception|Failure))\b")
@@ -308,29 +309,43 @@ def _extract_test_frames(text: str) -> list[str]:
 
 
 def _extract_exc_class(kind: str, raw_msg: str, raw_text: str, attr_type: str | None) -> str:
-    combined = (raw_msg or "") + "\n" + (raw_text or "")
-    if _FIXTURE_NOT_FOUND_RX.search(combined):
-        return "FixtureLookupError"
-    m_pref = _EXC_PREFIX_RX.match((raw_msg or "").strip())
-    if m_pref:
-        return m_pref.group(1)
+    # V1.3.6 B1.1 FIX-1: for kind == "failure", extract ONLY from the first-line prefix
+    # or a single-identifier message; never fall back to E-lines or free-text regex
+    # (which false-positives on product HTTP 500 JSON diffs containing "NameError", etc.).
+    msg = (raw_msg or "").strip()
+    first_line = msg.splitlines()[0].strip() if msg else ""
+    if kind == "failure":
+        if first_line:
+            m_pref = _EXC_PREFIX_RX.match(first_line)
+            if m_pref:
+                return m_pref.group(1)
+            if _SINGLE_IDENT_RX.match(msg):
+                return msg
+        return "AssertionError"
+    if kind == "setup_error":
+        combined = (raw_msg or "") + "\n" + (raw_text or "")
+        if _FIXTURE_NOT_FOUND_RX.search(combined):
+            return "FixtureLookupError"
+        if first_line:
+            m_pref = _EXC_PREFIX_RX.match(first_line)
+            if m_pref:
+                return m_pref.group(1)
+        e_hits = _E_LINE_EXC_RX.findall(raw_text or "")
+        if e_hits:
+            return e_hits[-1]
+        return attr_type or "SetupError"
+    # collection_error (always DEFECT in classify_failure_entry)
+    if first_line:
+        m_pref = _EXC_PREFIX_RX.match(first_line)
+        if m_pref:
+            return m_pref.group(1)
     e_hits = _E_LINE_EXC_RX.findall(raw_text or "")
     if e_hits:
         return e_hits[-1]
-    e_msg_hits = _E_LINE_EXC_RX.findall(raw_msg or "")
-    if e_msg_hits:
-        return e_msg_hits[-1]
-    if kind == "collection_error":
-        m_named = _NAMED_EXC_RX.search(raw_text or "")
-        if m_named:
-            return m_named.group(1)
-        return attr_type or "CollectionError"
-    m_named = _NAMED_EXC_RX.search(combined)
+    m_named = _NAMED_EXC_RX.search(raw_text or "")
     if m_named:
         return m_named.group(1)
-    if attr_type:
-        return attr_type
-    return "SetupError" if kind == "setup_error" else "AssertionError"
+    return attr_type or "CollectionError"
 
 
 def _compact_excerpt(raw_msg: str, raw_text: str, limit: int = 320) -> str:
@@ -433,7 +448,7 @@ def _format_structured_failures(entries: list[dict], max_chars: int = 4500) -> s
 
 def _retain_raw_logs(
     log_dir: str,
-    max_files: int = 40,
+    max_files: int = 200,
     max_bytes: int = 50 * 1024 * 1024,
 ) -> list[str]:
     if not os.path.isdir(log_dir):

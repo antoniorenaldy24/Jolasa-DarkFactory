@@ -39,7 +39,26 @@ from dfturn import engine, protocol, secretscan  # noqa: E402
 from dfturn.plan import parse_ledger  # noqa: E402
 
 RUNNER_IMAGE = os.environ.get("DF_RUNNER_IMAGE", "df-runner:v1")
-PREFLIGHT_BUDGET_S = float(os.environ.get("DF_PREFLIGHT_BUDGET_S", "55.0"))
+DEFAULT_PREFLIGHT_BUDGET_S = 55.0
+MIN_PREFLIGHT_BUDGET_S = 45.0
+
+
+def _host_config(config_path: str | None = None) -> dict:
+    # V1.3.6 B1.1 FIX-3(e): never read DF_CONFIG from seat env; only host constant or explicit kwarg.
+    path = config_path if config_path is not None else engine.HOST_CONFIG_PATH
+    return read_json(path, {}) or {}
+
+
+def _resolve_budget_s(budget_s: float | None = None, config_path: str | None = None) -> float:
+    # V1.3.6 B1.1 FIX-3(a): budget is never read from DF_PREFLIGHT_BUDGET_S env.
+    if budget_s is not None:
+        return float(budget_s)
+    raw = _host_config(config_path).get("preflight_budget_s", DEFAULT_PREFLIGHT_BUDGET_S)
+    try:
+        val = float(raw)
+    except (TypeError, ValueError):
+        val = DEFAULT_PREFLIGHT_BUDGET_S
+    return max(MIN_PREFLIGHT_BUDGET_S, val)
 
 
 def _repo() -> str:
@@ -353,9 +372,15 @@ def _export_stage_tests(repo: str, stage: int, dst_dir: str) -> tuple[str, dict[
     return protocol.hash_file_map(cur_files), wt_py
 
 
-def run_preflight(stage: int, *, repo: str | None = None, budget_s: float | None = None) -> tuple[dict, int]:
+def run_preflight(
+    stage: int,
+    *,
+    repo: str | None = None,
+    budget_s: float | None = None,
+    config_path: str | None = None,
+) -> tuple[dict, int]:
     repo = repo or _repo()
-    budget = PREFLIGHT_BUDGET_S if budget_s is None else float(budget_s)
+    budget = _resolve_budget_s(budget_s=budget_s, config_path=config_path)
     v_prefix = f"verification/stage-{stage}/"
     wt_files = engine._read_worktree_files(repo, v_prefix)
     wt_py = {p: b.decode("utf-8", errors="replace") for p, b in wt_files.items() if p.endswith(".py")}
@@ -365,6 +390,10 @@ def run_preflight(stage: int, *, repo: str | None = None, budget_s: float | None
             "status": "REFUSE",
             "tests_sha": "",
             "docker_skipped": False,
+            "budget_s": budget,
+            "executed_a": 0,
+            "executed_b": 0,
+            "selected_count": 0,
             "reasons": [f"no Python test files found in {v_prefix}"],
             "advisories": [],
             "unchecked": [],
@@ -413,6 +442,10 @@ def run_preflight(stage: int, *, repo: str | None = None, budget_s: float | None
             "status": "REFUSE",
             "tests_sha": tests_sha,
             "docker_skipped": skip_docker,
+            "budget_s": budget,
+            "executed_a": 0,
+            "executed_b": 0,
+            "selected_count": 0,
             "reasons": ast_errs[:30],
             "advisories": [],
             "unchecked": [],
@@ -426,6 +459,10 @@ def run_preflight(stage: int, *, repo: str | None = None, budget_s: float | None
             "status": "OK",
             "tests_sha": tests_sha,
             "docker_skipped": True,
+            "budget_s": budget,
+            "executed_a": 0,
+            "executed_b": 0,
+            "selected_count": 0,
             "reasons": [],
             "advisories": ["docker preflight skipped via DF_SKIP_DOCKER_PREFLIGHT=1"],
             "unchecked": [],
@@ -509,14 +546,24 @@ def run_preflight(stage: int, *, repo: str | None = None, budget_s: float | None
             else:
                 reasons.append(f"pytest --collect-only failed (rc={collect_rc}): {summary.get('collect_output', '')[-400:]}")
 
+        collect_rep = read_json(os.path.join(out_dir, "collect-report.json"), {}) or {}
+        collect_selected = list(collect_rep.get("selected") or [])
         sel_a = read_json(os.path.join(out_dir, "selected-a.json"), {}) or {}
         sel_b = read_json(os.path.join(out_dir, "selected-b.json"), {}) or {}
-        selected_all = list(sel_a.get("selected") or sel_b.get("selected") or [])
+        selected_stubs = list(sel_a.get("selected") or sel_b.get("selected") or [])
         skipped_page = list(sel_a.get("skipped_page") or sel_b.get("skipped_page") or [])
+        # V1.3.6 B1.1 FIX-3(b): selected_count from collect-only report so timeout before stub start
+        # never falsely reports 0 selected / 0 unchecked.
+        selected_count = len(collect_selected) if collect_selected else len(selected_stubs)
+        selected_universe = selected_stubs or collect_selected
+        executed_a = 0
+        executed_b = 0
 
         if summary.get("ran_stubs") or timed_out_outer:
             ev_a = _parse_events_jsonl(os.path.join(out_dir, "events-a.jsonl"))
             ev_b = _parse_events_jsonl(os.path.join(out_dir, "events-b.jsonl"))
+            executed_a = len(ev_a)
+            executed_b = len(ev_b)
 
             passed_a = {nid for nid, ph in ev_a.items() if ph.get("call") == "passed"}
             passed_b = {nid for nid, ph in ev_b.items() if ph.get("call") == "passed"}
@@ -546,9 +593,9 @@ def run_preflight(stage: int, *, repo: str | None = None, budget_s: float | None
                 done_a = {nid for nid, ph in ev_a.items() if "call" in ph or ph.get("setup") in ("skipped", "failed")}
                 done_b = {nid for nid, ph in ev_b.items() if "call" in ph or ph.get("setup") in ("skipped", "failed")}
                 done_both = done_a & done_b
-                unchecked = [nid for nid in selected_all if nid not in done_both]
-                if not unchecked and selected_all:
-                    unchecked = list(selected_all)
+                unchecked = [nid for nid in selected_universe if nid not in done_both]
+                if not unchecked and selected_universe:
+                    unchecked = list(selected_universe)
                 advisories.append(
                     f"preflight budget ({budget:.0f}s) reached; {len(unchecked)} unchecked test(s)"
                 )
@@ -574,7 +621,10 @@ def run_preflight(stage: int, *, repo: str | None = None, budget_s: float | None
             "docker_skipped": False,
             "interface": iface,
             "wall_s": wall_s,
-            "selected_count": len(selected_all),
+            "budget_s": budget,
+            "executed_a": executed_a,
+            "executed_b": executed_b,
+            "selected_count": selected_count,
             "skipped_page": skipped_page,
             "reasons": reasons[:30],
             "advisories": advisories[:30],

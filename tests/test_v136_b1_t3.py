@@ -222,6 +222,44 @@ def test_valid_constructs():
     errs = engine._check_verifier_test_ast({"verification/stage-1/test_ok.py": src}, interface="http")
     assert errs == [], errs
 
+    # B1.1 FIX-2: 5 scope/decorator/posonly-kwargs patterns that must yield 0 errors
+    fp_cases = {
+        "verification/stage-1/test_fp_fixture.py": (
+            'import pytest\n'
+            '@pytest.fixture\ndef make_thing(http, base_url):\n'
+            '    def _make(name, qty=1):\n        return http.post(base_url + "/things", json={"name": name, "qty": qty})\n'
+            '    return _make\n'
+            '@pytest.mark.req("REQ-01")\ndef test_a(make_thing):\n    assert make_thing("a", qty=2).status_code == 201\n'
+        ),
+        "verification/stage-1/test_fp_shadow_def.py": (
+            'import pytest\n'
+            'def _post(http, path, body):\n    return http.post(path, json=body)\n'
+            '@pytest.mark.req("REQ-01")\ndef test_b(http, base_url):\n'
+            '    def _post(body):\n        return http.post(base_url + "/x", json=body)\n'
+            '    assert _post({"a": 1}).status_code == 201\n'
+        ),
+        "verification/stage-1/test_fp_shadow_assign.py": (
+            'import pytest, functools\n'
+            'def _get(http, url, params):\n    return http.get(url, params=params)\n'
+            '@pytest.mark.req("REQ-01")\ndef test_c(http, base_url):\n'
+            '    _get = functools.partial(http.get, base_url + "/x")\n'
+            '    assert _get().status_code == 200\n'
+        ),
+        "verification/stage-1/test_fp_posonly_kw.py": (
+            'import pytest\n'
+            'def _f(a, /, **kw):\n    return a, kw\n'
+            '@pytest.mark.req("REQ-01")\ndef test_d():\n    assert _f(1, a=2) == (1, {"a": 2})\n'
+        ),
+        "verification/stage-1/test_fp_param_shadow.py": (
+            'import pytest\n'
+            'def _check(r, code):\n    assert r.status_code == code\n'
+            '@pytest.mark.req("REQ-01")\n@pytest.mark.parametrize("_check", [lambda r: None])\n'
+            'def test_e(http, base_url, _check):\n    _check(http.get(base_url + "/x"))\n'
+        ),
+    }
+    fp_errs = engine._check_verifier_test_ast(fp_cases, interface="http")
+    assert fp_errs == [], fp_errs
+
 
 # T3-04 [U, R->G]
 def test_t3_04_write_tests_commit_refuses_arity_error_before_any_writes(tmp_path):
@@ -392,7 +430,7 @@ def test_t3_08_docker_skipped_refused_by_default_and_ast_still_runs_in_skip_mode
     cfg_doc = json.loads(open(cfg, encoding="utf-8").read())
     cfg_doc["allow_skip_preflight"] = True
     open(cfg, "w", encoding="utf-8").write(json.dumps(cfg_doc))
-    with mock.patch.dict(os.environ, env):
+    with mock.patch.dict(os.environ, env), mock.patch.object(engine, "HOST_CONFIG_PATH", cfg):
         out, rc = engine.cmd_commit([])
     assert rc == 0, out
 

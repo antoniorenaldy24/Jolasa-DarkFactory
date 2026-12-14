@@ -99,7 +99,7 @@ def _norm(v):
 
 RECEIPT_KEYS = ("stage", "work_order", "attempt", "commit_sha", "verdict", "route", "reason", "tests_sha256")
 RECEIPT_COPY_RX = re.compile(r"^review/stage-(\d+)/receipts/(.+)\.json$")
-ARCHIVE_RX = re.compile(r"^review/stage-(\d+)/(WO-[^/]+|TESTS[^/]*)-a(\d)\.md$")
+ARCHIVE_RX = re.compile(r"^review/stage-(\d+)/(WO-[^/]+|TESTS[^/]*)-a(\d)(?:-td(\d+))?\.md$")
 
 
 def _ls(rev, path):
@@ -111,7 +111,12 @@ def _check_verdict_doc(label, text, errs):
     if not fm:
         errs.append(f"{label}: missing gate frontmatter")
         return
-    rp = os.path.join(state_dir(), "receipts", f"{fm.get('stage')}-{fm.get('work_order')}-a{fm.get('attempt')}.json")
+    m_arch = ARCHIVE_RX.match(label)
+    td_suf = f"-td{m_arch.group(4)}" if (m_arch and m_arch.group(4)) else ""
+    rp = os.path.join(
+        state_dir(), "receipts",
+        f"{fm.get('stage')}-{fm.get('work_order')}-a{fm.get('attempt')}{td_suf}.json",
+    )
     try:
         rc = json.load(open(rp, encoding="utf-8"))
     except (OSError, ValueError):

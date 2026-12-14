@@ -29,7 +29,7 @@ def main(argv: list[str]) -> int:
     inbox.write_inbox(seat, args.sender, args.message_id, body)
 
     try:
-        raw_out, rc = cmd_begin()
+        raw_out, rc = cmd_begin(config_path=os.environ.get("DF_CONFIG"))
     except RefusedError as exc:
         print(json.dumps({"outcome": "ERROR", "error": str(exc)}))
         return 3

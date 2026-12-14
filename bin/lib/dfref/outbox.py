@@ -35,6 +35,13 @@ def count(seat, kind, key):
     return ((read_json(_counters(seat), {}) or {}).get(kind, {}) or {}).get(key, 0)
 
 
+def reset(seat, kind, key):
+    """V1.3.6 B1.1 FIX-5(a): reset a per-KEY counter to 0 (e.g., on re-VERIFY after TEST_DEFECT)."""
+    d = read_json(_counters(seat), {}) or {}
+    d.setdefault(kind, {})[key] = 0
+    write_json(_counters(seat), d)
+
+
 def set_slot(seat, key, mode, to=None, message=None, commit=None):
     """Write this turn's slot. Every wake of a seat consumes its defer marker (the job is re-attached
     by the model's next call). Re-inject/defer counters live in counters/<seat>.json per KEY, so

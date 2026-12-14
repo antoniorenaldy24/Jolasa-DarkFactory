@@ -61,6 +61,10 @@ DENY_ALL = [(r"--no-verify", "hooks are mandatory"), (GIT_WRITE_TEXT, "git write
             (r"\b(curl|wget|nc|ncat|telnet)\b(?![^|;&\n]*\b(localhost|127\.0\.0\.1)\b)", "no network except localhost"),
             (re.escape(STATE), "$DF_STATE is bin/turn's; use bin/* tools"),
             (r"\bbin/turn\s+(emergency|sweep)\b", "hook-only subcommand"),
+            (r"\bbin/(?:preturn|outbox)-hook\b", "hook-only subcommand"),
+            # V1.3.6 B1.1 FIX-3(d): seats cannot override DF_* factory env vars
+            (r"(?:^|[\s;|&(])(?:(?:export|declare|typeset|env)\s+(?:-[A-Za-z0-9]+\s+)*)?DF_[A-Z0-9_]+=", "factory env is fixed"),
+            (r"(?:^|[\s;|&(])(?:export|unset)\s+(?:-[A-Za-z]+\s+)*DF_[A-Z0-9_]+\b", "factory env is fixed"),
             (r"\b(pkill|killall)\b", "pkill/killall forbidden on shared host (bin/run manages timeouts and process groups)"),
             (r"\bkill\s+(?:-[A-Za-z0-9]+\s+)*-1\b", "broadcast kill forbidden"),
             # V1.3.4 Rehearsal 2: prevent seats wasting turns snooping factory docs/ref/self-tests via shell
@@ -434,6 +438,16 @@ def check_deny(words, pipeline):
         if re.search(rx, text):
             return why
     segs = segments(pipeline) if pipeline is not None else [words]
+    for seg in segs:
+        for tok in seg:
+            if re.match(r"^DF_[A-Z0-9_]+=", tok):
+                return "factory env is fixed"
+        if seg and os.path.basename(seg[0]) == "env":
+            for i_t, tok in enumerate(seg[1:], 1):
+                if tok in ("-u", "--unset") and i_t + 1 < len(seg) and seg[i_t + 1].startswith("DF_"):
+                    return "factory env is fixed"
+                if tok.startswith("--unset=DF_") or tok.startswith("-uDF_"):
+                    return "factory env is fixed"
     if SEAT == "core-builder":
         why = _check_builder_review(segs)
         if why:

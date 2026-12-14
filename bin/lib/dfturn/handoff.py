@@ -324,11 +324,14 @@ def build_handoff(
     if act == "WRITE_TESTS":
         lines.append(f"Preflight (required before commit): `bin/run tp -- bin/test-preflight {stage}`")
         _append_contract_header(lines, ledger)
-        retest_targets = list(dict.fromkeys(
-            list(st.get("retest_reqs") or [])
-            + list(st.get("clarified_reqs") or [])
-            + list(st.get("changed_reqs") or [])
-        ))
+        if (reason or "").upper() == "TEST_DEFECT":
+            retest_targets = list(dict.fromkeys(list(st.get("retest_reqs") or [])))
+        else:
+            retest_targets = list(dict.fromkeys(
+                list(st.get("retest_reqs") or [])
+                + list(st.get("clarified_reqs") or [])
+                + list(st.get("changed_reqs") or [])
+            ))
         if wo.startswith("TESTS.r") and retest_targets:
             _append_req_rows(lines, "Retest target REQs:", ledger, retest_targets)
         else:

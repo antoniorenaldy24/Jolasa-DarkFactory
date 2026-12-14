@@ -339,18 +339,19 @@ def _seed_stage_in_progress_wo02(repo: str, state: str, cfg: str):
     subprocess.run(["git", "-C", repo, "commit", "-q", "-m", "OPERATOR: seed stage"], check=True, env=env_op)
 
     _write(repo, "stage-1/app.py", "APP = 2\n")
-    cand_sha = gitops.commit(
-        repo=repo,
-        author="core-builder",
-        subject=protocol.format_commit_subject("S1/WO-02/A1/BUILD", "VERIFY", "B"),
-        paths=["stage-1/"],
-        body=protocol.format_commit_body(
-            to="@gate-verifier", stage=1, wo="WO-02", attempt=1,
-            artifacts="stage-1/", action="VERIFY", reason="NONE",
-            summary_lines=["Candidate ready for WO-02 a1"],
-        ),
-        turn=True,
-    )
+    with mock.patch.dict(os.environ, _seat_env(repo, state, cfg, "core-builder")):
+        cand_sha = gitops.commit(
+            repo=repo,
+            author="core-builder",
+            subject=protocol.format_commit_subject("S1/WO-02/A1/BUILD", "VERIFY", "B"),
+            paths=["stage-1/"],
+            body=protocol.format_commit_body(
+                to="@gate-verifier", stage=1, wo="WO-02", attempt=1,
+                artifacts="stage-1/", action="VERIFY", reason="NONE",
+                summary_lines=["Candidate ready for WO-02 a1"],
+            ),
+            turn=True,
+        )
     tree_sha = gitops.git(repo, "rev-parse", f"{cand_sha}:stage-1").stdout.strip()
     return st, rev_st, cand_sha, tree_sha, t_sha
 
@@ -402,7 +403,7 @@ def _write_preflight_receipt(state: str, stage: int, tests_sha: str) -> None:
     p = os.path.join(state, "preflight", f"stage-{stage}-tests.json")
     os.makedirs(os.path.dirname(p), exist_ok=True)
     with open(p, "w", encoding="utf-8") as f:
-        json.dump({"stage": stage, "status": "OK", "tests_sha": tests_sha, "docker_skipped": True}, f)
+        json.dump({"stage": stage, "status": "OK", "tests_sha": tests_sha, "docker_skipped": False}, f)
 
 
 def _run_gate_with_junit(tmp_path, gc, xml_text: str, *, rc: int = 1, stats: dict | None = None,
@@ -641,7 +642,8 @@ def test_t2_08_auto_lead_routes_test_defect_to_write_tests_preserving_wo_and_sha
     assert hdr_esc["action"] == "ESCALATE" and hdr_esc["reason"] == "TEST_DEFECT"
 
     st_now = json.loads(gitops.git(repo, "show", "HEAD:plan/stage-1/state.json").stdout)
-    auto = engine._handle_auto_lead(repo, st_now, engine._head_events(repo), hdr_esc)
+    with mock.patch.dict(os.environ, _seat_env(repo, state, cfg, "lead-architect")):
+        auto = engine._handle_auto_lead(repo, st_now, engine._head_events(repo), hdr_esc)
     assert auto is not None
     _, to_wt, msg_wt = auto
     hdr_wt = protocol.parse_header(msg_wt)
@@ -671,7 +673,8 @@ def test_t2_09_tests_ready_after_test_defect_returns_to_verify_same_wo_attempt_a
     hdr_esc = protocol.parse_header(out_v.split("MESSAGE:\n", 1)[1])
 
     st_now = json.loads(gitops.git(repo, "show", "HEAD:plan/stage-1/state.json").stdout)
-    _, _, msg_wt = engine._handle_auto_lead(repo, st_now, engine._head_events(repo), hdr_esc)
+    with mock.patch.dict(os.environ, _seat_env(repo, state, cfg, "lead-architect")):
+        _, _, msg_wt = engine._handle_auto_lead(repo, st_now, engine._head_events(repo), hdr_esc)
 
     fixed_src = (
         'import pytest\n'
@@ -694,7 +697,8 @@ def test_t2_09_tests_ready_after_test_defect_returns_to_verify_same_wo_attempt_a
     assert hdr_tr["action"] == "TESTS_READY"
 
     st_tr = json.loads(gitops.git(repo, "show", "HEAD:plan/stage-1/state.json").stdout)
-    auto_rv = engine._handle_auto_lead(repo, st_tr, engine._head_events(repo), hdr_tr)
+    with mock.patch.dict(os.environ, _seat_env(repo, state, cfg, "lead-architect")):
+        auto_rv = engine._handle_auto_lead(repo, st_tr, engine._head_events(repo), hdr_tr)
     assert auto_rv is not None
     _, to_rv, msg_rv = auto_rv
     hdr_rv = protocol.parse_header(msg_rv)
@@ -748,7 +752,8 @@ def test_t2_11_third_test_defect_on_same_wo_hands_off_to_lead_llm_no_loop(tmp_pa
 
     st = json.loads(gitops.git(repo, "show", "HEAD:plan/stage-1/state.json").stdout)
     st["test_defect_retests"] = {"WO-02": 2}
-    res = engine._handle_auto_lead(repo, st, engine._head_events(repo), hdr_esc)
+    with mock.patch.dict(os.environ, _seat_env(repo, state, cfg, "lead-architect")):
+        res = engine._handle_auto_lead(repo, st, engine._head_events(repo), hdr_esc)
     assert res is None
 
 

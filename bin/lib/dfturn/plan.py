@@ -493,8 +493,9 @@ def render_stage_report(state: dict, receipts: list[dict], *, craft_summary: str
             m = rc.get("metrics") or {}
             mut = m.get("mutants") or {}
             mut_s = "/".join(f"{k}:{v}" for k, v in sorted(mut.items())) if mut else "n/a"
+            td_suf = rc.get("_td_suffix") or ""
             lines.append(
-                f"- {rc.get('work_order')} a{rc.get('attempt')}: {rc.get('verdict')} -> {rc.get('route')} ({rc.get('reason')}) "
+                f"- {rc.get('work_order')} a{rc.get('attempt')}{td_suf}: {rc.get('verdict')} -> {rc.get('route')} ({rc.get('reason')}) "
                 f"tests={m.get('tests_total', 0) - m.get('tests_failed', 0)}/{m.get('tests_total', 0)} mutants=[{mut_s}] sha={rc.get('commit_sha')}"
             )
     if craft_summary:

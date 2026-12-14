@@ -1,5 +1,6 @@
 import ast
 import builtins
+from contextlib import contextmanager
 import hashlib
 import json
 import os
@@ -73,8 +74,34 @@ def _nudged_path() -> str:
     return os.path.join(state_dir(), "nudged.json")
 
 
-def _config() -> dict:
-    path = os.environ.get("DF_CONFIG", "/opt/darkfactory/config.json")
+HOST_CONFIG_PATH = "/opt/darkfactory/config.json"
+PREFLIGHT_BUDGET_FLOOR_S = 45.0
+_CONFIG_OVERRIDE_PATH: str | None = None
+
+
+@contextmanager
+def _use_config_path(config_path: str | None):
+    global _CONFIG_OVERRIDE_PATH
+    prev = _CONFIG_OVERRIDE_PATH
+    if config_path is not None:
+        _CONFIG_OVERRIDE_PATH = config_path
+    try:
+        yield
+    finally:
+        _CONFIG_OVERRIDE_PATH = prev
+
+
+def _config(config_path: str | None = None) -> dict:
+    # V1.3.6 B1.1 FIX-3(e): in seat context (DF_SEAT set), never trust DF_CONFIG from env;
+    # read HOST_CONFIG_PATH unless an explicit host-side config_path parameter was supplied.
+    if config_path is not None:
+        path = config_path
+    elif _CONFIG_OVERRIDE_PATH is not None:
+        path = _CONFIG_OVERRIDE_PATH
+    elif os.environ.get("DF_SEAT"):
+        path = HOST_CONFIG_PATH
+    else:
+        path = os.environ.get("DF_CONFIG", HOST_CONFIG_PATH)
     return read_json(path, {}) or {}
 
 
@@ -531,15 +558,28 @@ def _prior_stage_req_ids(repo: str, n: int) -> set[str]:
     return ids
 
 
+def _receipt_sort_key(rel: str) -> tuple:
+    base = os.path.basename(rel)
+    m = re.match(r"^(.+)-a(\d+)(?:-td(\d+))?\.json$", base)
+    if m:
+        td_i = int(m.group(3)) if m.group(3) else 0
+        return (m.group(1), int(m.group(2)), 0 if m.group(3) else 1, td_i, base)
+    return (base, 0, 2, 0, base)
+
+
 def _stage_receipts_from_head(repo: str, n: int) -> list[dict]:
     files = _read_head_tree_files(repo, f"review/stage-{n}/receipts/")
     out: list[dict] = []
-    for rel in sorted(files):
+    for rel in sorted(files, key=_receipt_sort_key):
         if rel.endswith(".json"):
             try:
-                out.append(json.loads(files[rel].decode("utf-8")))
+                doc = json.loads(files[rel].decode("utf-8"))
             except ValueError:
-                pass
+                continue
+            m_td = re.search(r"-td(\d+)\.json$", rel)
+            if m_td and isinstance(doc, dict):
+                doc["_td_suffix"] = f"-td{m_td.group(1)}"
+            out.append(doc)
     return out
 
 
@@ -621,6 +661,7 @@ def _auto_block_stage(
 ) -> tuple[str, str, str]:
     n = st["stage"]
     st = dict(st)
+    st.pop("test_defect_pending_verify", None)
     st["status"] = "BLOCKED"
     st["current"] = "BLOCKED"
     state_rel = f"plan/stage-{n}/state.json"
@@ -1049,33 +1090,61 @@ def _handle_auto_lead(repo: str, st: dict, events: list[dict], hdr: dict) -> tup
     if action == "TESTS_READY":
         st_new = json.loads(json.dumps(st))
         pv = st_new.get("test_defect_pending_verify")
-        if isinstance(pv, dict) and pv.get("wo") in st_new.get("wo", {}) and pv.get("commit_sha"):
-            target_wo = str(pv["wo"])
-            target_attempt = int(pv.get("attempt", 1))
-            cand_sha = str(pv["commit_sha"])
+        if isinstance(pv, dict):
+            target_wo = str(pv.get("wo") or "")
+            if (
+                target_wo in st_new.get("wo", {})
+                and pv.get("commit_sha")
+                and st_new["wo"][target_wo].get("status") == "IN_PROGRESS"
+            ):
+                target_attempt = int(pv.get("attempt", 1))
+                cand_sha = str(pv["commit_sha"])
+                st_new.pop("test_defect_pending_verify", None)
+                st_new["retest_reqs"] = []
+                st_new["current"] = target_wo
+                st_new["wo"][target_wo]["status"] = "IN_PROGRESS"
+                # V1.3.6 B1.1 FIX-5(a): move per-KEY mutant state aside and reset verifier reinject counter
+                verify_key = make_key(n, target_wo, target_attempt, "VERIFY")
+                td_i = max(1, int((st_new.get("test_defect_retests") or {}).get(target_wo, 1)))
+                mut_dir = os.path.join(state_dir(), "mutants")
+                mut_stem = verify_key.replace("/", "_")
+                mut_src = os.path.join(mut_dir, f"{mut_stem}.json")
+                if os.path.isfile(mut_src):
+                    mut_dst = os.path.join(mut_dir, f"{mut_stem}.td{td_i}.json")
+                    while os.path.exists(mut_dst):
+                        td_i += 1
+                        mut_dst = os.path.join(mut_dir, f"{mut_stem}.td{td_i}.json")
+                    os.replace(mut_src, mut_dst)
+                if hasattr(outbox, "reset"):
+                    outbox.reset("gate-verifier", "reinjects", verify_key)
+                else:
+                    _cpath = os.path.join(state_dir(), "counters", "gate-verifier.json")
+                    _cdoc = read_json(_cpath, {}) or {}
+                    _cdoc.setdefault("reinjects", {})[verify_key] = 0
+                    write_json(_cpath, _cdoc)
+                state_rel = f"plan/stage-{n}/state.json"
+                _write_repo_file(repo, state_rel, json.dumps(st_new, indent=2) + "\n")
+                return _commit_event(
+                    repo=repo,
+                    seat="lead-architect",
+                    in_key=in_key,
+                    in_tag=in_tag,
+                    out_stage=n,
+                    out_wo=target_wo,
+                    out_attempt=target_attempt,
+                    out_action="VERIFY",
+                    out_reason="NONE",
+                    to=route_for("VERIFY"),
+                    paths=[state_rel],
+                    summary_lines=[
+                        f"Tests fixed ({hdr['wo']}); re-verifying {target_wo} attempt {target_attempt}/3 on candidate {cand_sha[:7]}",
+                    ],
+                    message_commit_sha=cand_sha,
+                )
+            # V1.3.6 B1.1 FIX-6: drop stale pending verify when target WO is no longer IN_PROGRESS
             st_new.pop("test_defect_pending_verify", None)
-            st_new["retest_reqs"] = []
-            st_new["current"] = target_wo
-            st_new["wo"][target_wo]["status"] = "IN_PROGRESS"
-            state_rel = f"plan/stage-{n}/state.json"
-            _write_repo_file(repo, state_rel, json.dumps(st_new, indent=2) + "\n")
-            return _commit_event(
-                repo=repo,
-                seat="lead-architect",
-                in_key=in_key,
-                in_tag=in_tag,
-                out_stage=n,
-                out_wo=target_wo,
-                out_attempt=target_attempt,
-                out_action="VERIFY",
-                out_reason="NONE",
-                to=route_for("VERIFY"),
-                paths=[state_rel],
-                summary_lines=[
-                    f"Tests fixed ({hdr['wo']}); re-verifying {target_wo} attempt {target_attempt}/3 on candidate {cand_sha[:7]}",
-                ],
-                message_commit_sha=cand_sha,
-            )
+        elif pv is not None:
+            st_new.pop("test_defect_pending_verify", None)
         next_wo = next((w for w in st_new["wo_order"] if st_new["wo"][w]["status"] == "PENDING"), None)
         if not next_wo:
             return _auto_block_stage(repo, st_new, in_key, in_tag, "INFRA", ["TESTS_READY but no PENDING WO found"])
@@ -1521,7 +1590,7 @@ def _build_task_block(repo: str, case: str, stage: int, st: dict | None, wo: str
             f"If your inspection confirms all target REQs are already implemented in stage-{stage}/ (add/refine code or unit tests if any edge case is missing), run `bin/run pre -- bin/preflight` then `bin/run commit -- bin/turn commit --action VERIFY` immediately (committing VERIFY is valid even when stage-{stage}/ is unchanged).",
             (
                 "Build-network & static-scan note: outbound network IS enabled during `docker build` (you may run `pip install` / `npm ci` / `go mod download` in Dockerfile; prefer `python:3.12-slim` over `python:3.12-alpine` for packages with native wheels); runtime remains strictly offline (`--internal`/`--network none`). Never embed external CDN/network URLs in served HTML/CSS/JS/code unless explicitly mandated in dispatch.md."
-                if (os.environ.get("DF_ALLOW_BUILD_NET", "").strip() == "1" or (not os.environ.get("DF_ALLOW_BUILD_NET", "").strip() and (read_json(os.environ.get("DF_CONFIG", "/opt/darkfactory/config.json"), {}) or {}).get("allow_build_net") is True))
+                if (os.environ.get("DF_ALLOW_BUILD_NET", "").strip() == "1" or (not os.environ.get("DF_ALLOW_BUILD_NET", "").strip() and _config().get("allow_build_net") is True))
                 else "Offline & static-scan note: vendor third-party deps via `bin/run vf -- bin/vendor-fetch stage-<n>` before offline `--network none` builds; never embed external CDN/network URLs in HTML/CSS/JS/code (RFC 2606 example domains only if needed; localhost/127.0.0.1/0.0.0.0 allowed)."
             ),
             CREDENTIAL_RULE,
@@ -1831,7 +1900,12 @@ def _process_valid_header(
     return _format_work(case, hdr["stage"], hdr["wo"], hdr["attempt"], task, next_cmd), turn_ctx
 
 
-def cmd_begin() -> tuple[str, int]:
+def cmd_begin(config_path: str | None = None) -> tuple[str, int]:
+    with _use_config_path(config_path):
+        return _cmd_begin_impl()
+
+
+def _cmd_begin_impl() -> tuple[str, int]:
     repo = _repo()
     seat = _seat()
     msg = inbox.read_inbox(seat)
@@ -2102,7 +2176,7 @@ def _undefined_names(tree: ast.AST) -> list[tuple[str, int]]:
     return out
 
 
-_SAFE_ARITY_DECOS = frozenset({"staticmethod", "classmethod", "lru_cache", "cache", "fixture"})
+_SAFE_ARITY_DECOS = frozenset({"staticmethod", "classmethod", "lru_cache", "cache"})
 
 
 def _arity_deco_name(d: ast.AST) -> str:
@@ -2115,10 +2189,44 @@ def _arity_deco_name(d: ast.AST) -> str:
     return "?"
 
 
+def _arity_bound_in(fn: ast.AST) -> set[str]:
+    """Return local names bound in a FunctionDef / AsyncFunctionDef / Lambda scope."""
+    names: set[str] = set()
+    a = getattr(fn, "args", None)
+    if a is not None:
+        for p in a.posonlyargs + a.args + a.kwonlyargs:
+            names.add(p.arg)
+        if a.vararg:
+            names.add(a.vararg.arg)
+        if a.kwarg:
+            names.add(a.kwarg.arg)
+    body = fn.body if isinstance(fn.body, list) else [fn.body]
+    stack = list(body)
+    while stack:
+        n = stack.pop()
+        if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            names.add(n.name)
+            continue  # nested scope: its own bindings do not leak outward
+        if isinstance(n, ast.Lambda):
+            continue
+        if isinstance(n, ast.Name) and isinstance(n.ctx, (ast.Store, ast.Del)):
+            names.add(n.id)
+        elif isinstance(n, (ast.Import, ast.ImportFrom)):
+            for al in n.names:
+                names.add((al.asname or al.name).split(".")[0])
+        elif isinstance(n, ast.ExceptHandler) and n.name:
+            names.add(n.name)
+        elif isinstance(n, ast.Global):
+            names.difference_update(n.names)
+        stack.extend(ast.iter_child_nodes(n))
+    return names
+
+
 def check_local_call_arity(src: str, rel: str = "<test>", tree: ast.AST | None = None) -> list[str]:
-    """V1.3.6 T3: Static call-arity check for top-level helpers defined in a test file.
-    Conservatively skips tainted names (reassigned, imported, class, non-safe decorator, global)
-    and calls using *args/**kwargs unpacking (0 false positives across sandbox corpus)."""
+    """V1.3.6 T3 + B1.1 FIX-2: Scope-aware static call-arity check for top-level helpers.
+    Conservatively skips tainted names (reassigned, imported, class, non-safe decorator incl.
+    @pytest.fixture, global), names shadowed in any enclosing function/lambda/comprehension
+    scope, posonly-as-keyword when callee accepts **kwargs, and calls with *args/**kwargs."""
     if tree is None:
         tree = ast.parse(src, filename=rel)
     defs: dict[str, ast.FunctionDef | ast.AsyncFunctionDef] = {}
@@ -2128,26 +2236,47 @@ def check_local_call_arity(src: str, rel: str = "<test>", tree: ast.AST | None =
             if any(_arity_deco_name(d) not in _SAFE_ARITY_DECOS for d in node.decorator_list):
                 tainted.add(node.name)
             defs[node.name] = node  # last top-level def wins
-        elif isinstance(node, (ast.Assign, ast.AnnAssign, ast.AugAssign)):
-            tg = node.targets if isinstance(node, ast.Assign) else [node.target]
-            for t in tg:
-                for n in ast.walk(t):
-                    if isinstance(n, ast.Name):
-                        tainted.add(n.id)
-        elif isinstance(node, (ast.Import, ast.ImportFrom)):
-            for a in node.names:
-                tainted.add((a.asname or a.name).split(".")[0])
         elif isinstance(node, ast.ClassDef):
             tainted.add(node.name)
+        elif isinstance(node, (ast.Import, ast.ImportFrom)):
+            for al in node.names:
+                tainted.add((al.asname or al.name).split(".")[0])
+        else:
+            for n in ast.walk(node):
+                if isinstance(n, ast.Name) and isinstance(n.ctx, (ast.Store, ast.Del)):
+                    tainted.add(n.id)
     for n in ast.walk(tree):
         if isinstance(n, ast.Global):
             tainted.update(n.names)
+
+    parents: dict[ast.AST, ast.AST] = {}
+    for parent in ast.walk(tree):
+        for child in ast.iter_child_nodes(parent):
+            parents[child] = parent
+    scope_cache: dict[ast.AST, set[str]] = {}
+
+    def _shadowed(call_node: ast.AST, name: str) -> bool:
+        p = parents.get(call_node)
+        while p is not None:
+            if isinstance(p, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
+                if p not in scope_cache:
+                    scope_cache[p] = _arity_bound_in(p)
+                if name in scope_cache[p]:
+                    return True
+            elif isinstance(p, (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)):
+                for g in p.generators:
+                    for t in ast.walk(g.target):
+                        if isinstance(t, ast.Name) and t.id == name:
+                            return True
+            p = parents.get(p)
+        return False
+
     out: list[str] = []
     for call in ast.walk(tree):
         if not (isinstance(call, ast.Call) and isinstance(call.func, ast.Name)):
             continue
         name = call.func.id
-        if name not in defs or name in tainted:
+        if name not in defs or name in tainted or _shadowed(call, name):
             continue
         if any(isinstance(arg, ast.Starred) for arg in call.args) or any(kw.arg is None for kw in call.keywords):
             continue
@@ -2165,8 +2294,10 @@ def check_local_call_arity(src: str, rel: str = "<test>", tree: ast.AST | None =
         if a.vararg is None and given_pos > len(pos):
             errs.append(f"takes {len(pos)} positional but {given_pos} given")
         for k in given_kw:
-            if k in posonly_names:
+            if k in posonly_names and a.kwarg is None:
                 errs.append(f"positional-only {k} passed as keyword")
+            elif k in posonly_names:
+                continue
             elif k not in posnames and k not in kwonly and a.kwarg is None:
                 errs.append(f"unexpected keyword {k}")
             elif k in posnames[:given_pos]:
@@ -2482,6 +2613,19 @@ def cmd_commit(argv: list[str]) -> tuple[str, int]:
                 raise RefusedError(
                     f"test-preflight REFUSED stage-{n} ({reasons_s or pf.get('status')}) — fix tests and rerun `bin/run tp -- bin/test-preflight {n}`"
                 )
+            if pf.get("status") == "PARTIAL":
+                exec_total = int(pf.get("executed_a") or 0) + int(pf.get("executed_b") or 0)
+                try:
+                    pf_budget = float(pf.get("budget_s") or 0.0)
+                except (TypeError, ValueError):
+                    pf_budget = 0.0
+                sel_count = int(pf.get("selected_count") or 0)
+                if exec_total == 0 or pf_budget < PREFLIGHT_BUDGET_FLOOR_S or sel_count == 0:
+                    raise RefusedError(
+                        f"test-preflight PARTIAL receipt invalid for stage-{n} "
+                        f"(executed={exec_total}, budget_s={pf_budget}, selected_count={sel_count}) — "
+                        f"rerun `bin/run tp -- bin/test-preflight {n}` under normal host budget"
+                    )
             if pf.get("docker_skipped") is True and _config().get("allow_skip_preflight") is not True:
                 raise RefusedError(
                     f"test-preflight receipt has docker_skipped=true (not permitted by host config allow_skip_preflight) — "
@@ -2617,6 +2761,31 @@ def cmd_commit(argv: list[str]) -> tuple[str, int]:
             _write_repo_file(repo, archive_rel, rebuilt_verdict)
             _write_repo_file(repo, receipt_copy_rel, master_bytes)
 
+            # V1.3.6 B1.1 FIX-5(b): preserve TEST_DEFECT receipt & archive under -td{i} so re-VERIFY
+            # on the same (wo, attempt) does not erase Teamwork audit evidence from HEAD.
+            td_extra_paths: list[str] = []
+            td_archive_rel: str | None = None
+            if rc.get("reason") == "TEST_DEFECT":
+                st_cur = json.loads(_read_head_file(repo, f"plan/stage-{n}/state.json") or "{}")
+                td_idx = int((st_cur.get("test_defect_retests") or {}).get(wo, 0)) + 1
+                while _read_head_file(repo, f"review/stage-{n}/receipts/{wo}-a{k}-td{td_idx}.json") is not None:
+                    td_idx += 1
+                td_master_path = os.path.join(state_dir(), "receipts", f"{n}-{wo}-a{k}-td{td_idx}.json")
+                os.makedirs(os.path.dirname(td_master_path), exist_ok=True)
+                td_tmp = f"{td_master_path}.tmp.{os.getpid()}"
+                with open(td_tmp, "wb") as f_td:
+                    f_td.write(master_bytes)
+                    f_td.flush()
+                    os.fsync(f_td.fileno())
+                os.replace(td_tmp, td_master_path)
+                td_receipt_copy_rel = f"review/stage-{n}/receipts/{wo}-a{k}-td{td_idx}.json"
+                td_archive_rel = f"review/stage-{n}/{wo}-a{k}-td{td_idx}.md"
+                td_fm = render_verdict_frontmatter(rc, td_receipt_copy_rel)
+                td_verdict = td_fm + "\n## DEFECTS\n" + (f"\n{defects_body}\n" if defects_body else "\nnone\n")
+                _write_repo_file(repo, td_archive_rel, td_verdict)
+                _write_repo_file(repo, td_receipt_copy_rel, master_bytes)
+                td_extra_paths = [td_archive_rel, td_receipt_copy_rel]
+
             rev_rel = f"review/stage-{n}/state.json"
             rev_raw = _read_head_file(repo, rev_rel)
             if not rev_raw:
@@ -2641,11 +2810,13 @@ def cmd_commit(argv: list[str]) -> tuple[str, int]:
                 rev_st["signatures"][f"lineage:{base_wo_id(wo)}"] = dict(sig_rec, wo=wo)
             if rc["route"] == "REPAIR":
                 rev_st["repairs_sent"] = rev_st.get("repairs_sent", 0) + 1
+            if td_archive_rel and td_archive_rel not in rev_st.setdefault("verdicts", []):
+                rev_st["verdicts"].append(td_archive_rel)
             if archive_rel not in rev_st.setdefault("verdicts", []):
                 rev_st["verdicts"].append(archive_rel)
             _write_repo_file(repo, rev_rel, json.dumps(rev_st, indent=2) + "\n")
 
-            paths = ["review/VERDICT.md", archive_rel, receipt_copy_rel, rev_rel]
+            paths = ["review/VERDICT.md", archive_rel, receipt_copy_rel, *td_extra_paths, rev_rel]
             if rc["verdict"] == "ACCEPT":
                 for aux_rel in (f"review/stage-{n}/ui-audit.json", *(f"review/stage-{n}/{p}" for p in UI_PREVIEW_FILES)):
                     if os.path.isfile(os.path.join(repo, aux_rel)):
@@ -2737,6 +2908,7 @@ def cmd_commit(argv: list[str]) -> tuple[str, int]:
                 raise RefusedError("combine only one fix per escalation (wo.md re-slice OR ledger.md clarify OR --retest)")
 
             st_new = json.loads(json.dumps(st))
+            st_new.pop("test_defect_pending_verify", None)
             cur = st_new["current"]
             base = base_wo_id(cur)
             rev = next_revision_index(list(st_new["wo"].keys()), base)

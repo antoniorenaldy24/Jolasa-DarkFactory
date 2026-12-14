@@ -13,5 +13,6 @@
     "/home/wsl/df-audit-bridge/refs"
   ],
   "allow_build_net": true,
-  "allow_skip_preflight": false
+  "allow_skip_preflight": false,
+  "preflight_budget_s": 55
 }

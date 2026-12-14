@@ -292,13 +292,15 @@ def test_t4_05_weak_mutation_flag_visible_in_accepted_event_summary_and_state_js
     subprocess.run(["git", "-C", repo, "commit", "-q", "-m", "OPERATOR: seed t4-05"], check=True, env=env_op)
 
     _w("stage-1/app.py", "X = 2\n")
-    cand_sha = gitops.commit(
-        repo=repo, author="core-builder",
-        subject=protocol.format_commit_subject("S1/WO-01/A1/BUILD", "VERIFY", "B"),
-        paths=["stage-1/"],
-        body=protocol.format_commit_body(to="@gate-verifier", stage=1, wo="WO-01", attempt=1, artifacts="stage-1/", action="VERIFY", reason="NONE", summary_lines=["ready"]),
-        turn=True,
-    )
+    env_b = {"DF_REPO": repo, "DF_STATE": state, "DF_CONFIG": cfg, "DF_MANIFEST": os.path.join(state, "no-manifest"), "DF_SEAT": "core-builder"}
+    with mock.patch.dict(os.environ, env_b):
+        cand_sha = gitops.commit(
+            repo=repo, author="core-builder",
+            subject=protocol.format_commit_subject("S1/WO-01/A1/BUILD", "VERIFY", "B"),
+            paths=["stage-1/"],
+            body=protocol.format_commit_body(to="@gate-verifier", stage=1, wo="WO-01", attempt=1, artifacts="stage-1/", action="VERIFY", reason="NONE", summary_lines=["ready"]),
+            turn=True,
+        )
     tree_sha = gitops.git(repo, "rev-parse", f"{cand_sha}:stage-1").stdout.strip()
 
     key = protocol.make_key(1, "WO-01", 1, "VERIFY")
@@ -344,7 +346,7 @@ def test_t4_05_weak_mutation_flag_visible_in_accepted_event_summary_and_state_js
     hdr_acc = protocol.parse_header(msg_acc)
     st_now = json.loads(gitops.git(repo, "show", "HEAD:plan/stage-1/state.json").stdout)
     env_l = dict(env_v, DF_SEAT="lead-architect")
-    with mock.patch.dict(os.environ, env_l):
+    with mock.patch.dict(os.environ, env_l), mock.patch.object(engine, "HOST_CONFIG_PATH", cfg):
         auto = engine._handle_auto_lead(repo, st_now, engine._head_events(repo), hdr_acc)
     assert auto is not None
     st_after = json.loads(gitops.git(repo, "show", "HEAD:plan/stage-1/state.json").stdout)

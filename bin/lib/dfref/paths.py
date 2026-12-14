@@ -13,4 +13,7 @@ SUBJECT_RX = re.compile(
 
 
 def state_dir():
-    return os.environ.get("DF_STATE", "/var/factory")
+    d = os.environ.get("DF_STATE", "/var/factory")
+    if os.environ.get("PYTEST_CURRENT_TEST") and os.path.normpath(d) == "/var/factory":
+        raise RuntimeError("refusing default /var/factory state_dir under pytest; set DF_STATE to a tmp path")
+    return d
