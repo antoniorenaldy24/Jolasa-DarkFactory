@@ -1,0 +1,392 @@
+{
+ "schema": "df.b2.provider-errors/1",
+ "cases": [
+  {
+   "id": "E01",
+   "source": "observed-shape (opencode.db, 8 events, sanitised)",
+   "input": {
+    "name": "APIError",
+    "data": {
+     "message": "This request requires more credits, or fewer max_tokens. You requested up to 32000 tokens, but can only afford 10978. To increase, visit <redacted-url>",
+     "statusCode": 402,
+     "isRetryable": false,
+     "metadata": {
+      "url": "<redacted-url>"
+     },
+     "responseBody": "{\"error\": {\"message\": \"This request requires more credits, or fewer max_tokens. You requested up to 16384 tokens, but can only afford 7181. To increase, visit <redacted-url>\", \"code\": 402, \"metadata\": {\"limit_source\": \"openrouter_key_limit\", \"scope\": \"key_limit\", \"remedy_hint\": \"<redacted>\", \"manage_url\": \"<redacted-url>\", \"provider_name\": null, \"previous_errors\": []}}, \"user_id\": \"<redacted>\"}"
+    }
+   },
+   "expect_class": "INFRA_FATAL",
+   "expect_subtype": "credits"
+  },
+  {
+   "id": "E02",
+   "source": "documented (openrouter limits: in-flight budget, retry after Retry-After)",
+   "input": {
+    "name": "APIError",
+    "data": {
+     "message": "In-flight budget exhausted; retry later",
+     "statusCode": 402,
+     "isRetryable": false,
+     "metadata": {
+      "url": "<redacted-url>"
+     },
+     "responseBody": "{\"error\": {\"code\": 402, \"message\": \"In-flight budget exhausted\", \"metadata\": {\"reason\": \"in_flight_budget_exhausted\"}}}"
+    }
+   },
+   "expect_class": "INFRA_TRANSIENT",
+   "expect_subtype": "in_flight_budget"
+  },
+  {
+   "id": "E03",
+   "source": "documented (openrouter limits: weight_exceeds_budget)",
+   "input": {
+    "name": "APIError",
+    "data": {
+     "message": "Request weight exceeds budget",
+     "statusCode": 402,
+     "isRetryable": false,
+     "metadata": {
+      "url": "<redacted-url>"
+     },
+     "responseBody": "{\"error\": {\"code\": 402, \"message\": \"weight exceeds budget\", \"metadata\": {\"reason\": \"weight_exceeds_budget\"}}}"
+    }
+   },
+   "expect_class": "INFRA_FATAL",
+   "expect_subtype": "credits"
+  },
+  {
+   "id": "E04",
+   "source": "synthetic (402 without parsable body)",
+   "input": {
+    "name": "APIError",
+    "data": {
+     "message": "Payment Required",
+     "statusCode": 402,
+     "isRetryable": false,
+     "metadata": {
+      "url": "<redacted-url>"
+     }
+    }
+   },
+   "expect_class": "INFRA_FATAL",
+   "expect_subtype": "credits"
+  },
+  {
+   "id": "E05",
+   "source": "observed-shape (opencode.db, 4 events)",
+   "input": {
+    "name": "UnknownError",
+    "data": {
+     "message": "getaddrinfo EAI_AGAIN <redacted-host>"
+    }
+   },
+   "expect_class": "INFRA_TRANSIENT",
+   "expect_subtype": "network"
+  },
+  {
+   "id": "E06",
+   "source": "synthetic",
+   "input": {
+    "name": "UnknownError",
+    "data": {
+     "message": "getaddrinfo ENOTFOUND <redacted-host>"
+    }
+   },
+   "expect_class": "INFRA_TRANSIENT",
+   "expect_subtype": "network"
+  },
+  {
+   "id": "E07",
+   "source": "synthetic",
+   "input": {
+    "name": "UnknownError",
+    "data": {
+     "message": "read ECONNRESET"
+    }
+   },
+   "expect_class": "INFRA_TRANSIENT",
+   "expect_subtype": "network"
+  },
+  {
+   "id": "E08",
+   "source": "synthetic",
+   "input": {
+    "name": "UnknownError",
+    "data": {
+     "message": "socket hang up"
+    }
+   },
+   "expect_class": "INFRA_TRANSIENT",
+   "expect_subtype": "network"
+  },
+  {
+   "id": "E09",
+   "source": "synthetic",
+   "input": {
+    "name": "APIError",
+    "data": {
+     "message": "Rate limit exceeded",
+     "statusCode": 429,
+     "isRetryable": true,
+     "metadata": {
+      "url": "<redacted-url>"
+     }
+    }
+   },
+   "expect_class": "INFRA_TRANSIENT",
+   "expect_subtype": "rate_limit"
+  },
+  {
+   "id": "E10",
+   "source": "synthetic",
+   "input": {
+    "name": "APIError",
+    "data": {
+     "message": "Provider overloaded",
+     "statusCode": 503,
+     "isRetryable": true,
+     "metadata": {
+      "url": "<redacted-url>"
+     }
+    }
+   },
+   "expect_class": "INFRA_TRANSIENT",
+   "expect_subtype": "upstream"
+  },
+  {
+   "id": "E11",
+   "source": "synthetic",
+   "input": {
+    "name": "APIError",
+    "data": {
+     "message": "Internal Server Error",
+     "statusCode": 500,
+     "isRetryable": false,
+     "metadata": {
+      "url": "<redacted-url>"
+     }
+    }
+   },
+   "expect_class": "INFRA_TRANSIENT",
+   "expect_subtype": "upstream"
+  },
+  {
+   "id": "E12",
+   "source": "synthetic",
+   "input": {
+    "name": "APIError",
+    "data": {
+     "message": "A timeout occurred",
+     "statusCode": 524,
+     "isRetryable": false,
+     "metadata": {
+      "url": "<redacted-url>"
+     }
+    }
+   },
+   "expect_class": "INFRA_TRANSIENT",
+   "expect_subtype": "upstream"
+  },
+  {
+   "id": "E13",
+   "source": "synthetic",
+   "input": {
+    "name": "APIError",
+    "data": {
+     "message": "No auth credentials found",
+     "statusCode": 401,
+     "isRetryable": false,
+     "metadata": {
+      "url": "<redacted-url>"
+     }
+    }
+   },
+   "expect_class": "INFRA_FATAL",
+   "expect_subtype": "auth"
+  },
+  {
+   "id": "E14",
+   "source": "synthetic",
+   "input": {
+    "name": "APIError",
+    "data": {
+     "message": "Key disabled",
+     "statusCode": 403,
+     "isRetryable": false,
+     "metadata": {
+      "url": "<redacted-url>"
+     }
+    }
+   },
+   "expect_class": "INFRA_FATAL",
+   "expect_subtype": "auth"
+  },
+  {
+   "id": "E15",
+   "source": "synthetic (OpenCode auth error name, no status)",
+   "input": {
+    "name": "ProviderAuthError",
+    "data": {
+     "message": "provider credentials rejected"
+    }
+   },
+   "expect_class": "INFRA_FATAL",
+   "expect_subtype": "auth"
+  },
+  {
+   "id": "E16",
+   "source": "synthetic",
+   "input": {
+    "name": "APIError",
+    "data": {
+     "message": "This endpoint's maximum context length is 262144 tokens. However, you requested about 300000 tokens",
+     "statusCode": 400,
+     "isRetryable": false,
+     "metadata": {
+      "url": "<redacted-url>"
+     }
+    }
+   },
+   "expect_class": "CONTEXT_OVERFLOW",
+   "expect_subtype": "context"
+  },
+  {
+   "id": "E17",
+   "source": "synthetic",
+   "input": {
+    "name": "APIError",
+    "data": {
+     "message": "Prompt is too long",
+     "statusCode": 413,
+     "isRetryable": false,
+     "metadata": {
+      "url": "<redacted-url>"
+     }
+    }
+   },
+   "expect_class": "CONTEXT_OVERFLOW",
+   "expect_subtype": "context"
+  },
+  {
+   "id": "E18",
+   "source": "synthetic (no status)",
+   "input": {
+    "name": "UnknownError",
+    "data": {
+     "message": "input is too long for the context window"
+    }
+   },
+   "expect_class": "CONTEXT_OVERFLOW",
+   "expect_subtype": "context"
+  },
+  {
+   "id": "E19",
+   "source": "observed-shape (opencode.db, 63 events)",
+   "input": {
+    "name": "MessageAbortedError",
+    "data": {
+     "message": "Aborted"
+    }
+   },
+   "expect_class": "ABORTED",
+   "expect_subtype": "aborted"
+  },
+  {
+   "id": "E20",
+   "source": "synthetic",
+   "input": {
+    "name": "APIError",
+    "data": {
+     "message": "Invalid request: tool_choice is not supported",
+     "statusCode": 400,
+     "isRetryable": false,
+     "metadata": {
+      "url": "<redacted-url>"
+     }
+    }
+   },
+   "expect_class": "MODEL_ERROR",
+   "expect_subtype": "model"
+  },
+  {
+   "id": "E21",
+   "source": "synthetic",
+   "input": {
+    "name": "UnknownError",
+    "data": {
+     "message": "Unexpected token in JSON at position 0"
+    }
+   },
+   "expect_class": "MODEL_ERROR",
+   "expect_subtype": "model"
+  },
+  {
+   "id": "E22",
+   "source": "synthetic (retryable flag, no code)",
+   "input": {
+    "name": "APIError",
+    "data": {
+     "message": "temporary failure",
+     "isRetryable": true
+    }
+   },
+   "expect_class": "INFRA_TRANSIENT",
+   "expect_subtype": "retryable"
+  },
+  {
+   "id": "E23",
+   "source": "synthetic (statusCode as string)",
+   "input": {
+    "name": "APIError",
+    "data": {
+     "message": "Too Many Requests",
+     "statusCode": "429"
+    }
+   },
+   "expect_class": "INFRA_TRANSIENT",
+   "expect_subtype": "rate_limit"
+  },
+  {
+   "id": "E24",
+   "source": "synthetic (402 text mentioning network words must stay FATAL)",
+   "input": {
+    "name": "APIError",
+    "data": {
+     "message": "insufficient credits (ECONNRESET earlier)",
+     "statusCode": 402,
+     "isRetryable": false,
+     "metadata": {
+      "url": "<redacted-url>"
+     }
+    }
+   },
+   "expect_class": "INFRA_FATAL",
+   "expect_subtype": "credits"
+  },
+  {
+   "id": "E25",
+   "source": "synthetic (400 without context words)",
+   "input": {
+    "name": "APIError",
+    "data": {
+     "message": "Bad request",
+     "statusCode": 400,
+     "isRetryable": false,
+     "metadata": {
+      "url": "<redacted-url>"
+     }
+    }
+   },
+   "expect_class": "MODEL_ERROR",
+   "expect_subtype": "model"
+  },
+  {
+   "id": "E26",
+   "source": "synthetic (empty / None error object)",
+   "input": null,
+   "expect_class": "MODEL_ERROR",
+   "expect_subtype": "model"
+  }
+ ]
+}

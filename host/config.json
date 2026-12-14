@@ -14,5 +14,7 @@
   ],
   "allow_build_net": true,
   "allow_skip_preflight": false,
-  "preflight_budget_s": 55
+  "preflight_budget_s": 55,
+  "min_budget_usd": 30,
+  "pause_max_s": 14400
 }

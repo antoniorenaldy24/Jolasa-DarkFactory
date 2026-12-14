@@ -34,8 +34,8 @@ declare -A HANDLES=(
 mkdir -p "$RUN_DIR" "$LOG_DIR"
 
 ensure_state_dirs() {
-  for sub in inbox outbox confirmed counters turn receipts mutants jobs defer stash preflight \
-             logs/gate logs/lead-architect logs/core-builder logs/gate-verifier logs/craft-reviewer logs/factory-ctl; do
+  for sub in inbox outbox confirmed counters turn receipts mutants jobs defer stash preflight pause \
+             logs/events logs/gate logs/lead-architect logs/core-builder logs/gate-verifier logs/craft-reviewer logs/factory-ctl; do
     mkdir -p "${STATE_DIR}/${sub}"
   done
 }
@@ -171,8 +171,9 @@ cmd_start() {
       export OPENCODE_CONFIG="${HOST_DIR}/opencode-${seat}.json"
       export OPENCODE_SERVER_PASSWORD="${OC_PASSWORDS[$seat]}"
       trap '' HUP
+      printf '\n=== START opencode seat=%s port=%s utc=%s ===\n' "$seat" "$port" "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
       exec setsid "$SEAT_LAUNCH" --seat "$seat" -- "$OC_BIN" serve --hostname 127.0.0.1 --port "$port" --print-logs
-    ) </dev/null >"$oc_log" 2>&1 &
+    ) </dev/null >>"$oc_log" 2>&1 &
     echo $! > "$oc_pid"
     if wait_port "$port"; then
       echo "UP opencode:${seat} port=${port} pid=$(cat "$oc_pid")"
@@ -225,6 +226,7 @@ cmd_start() {
       export DF_MANIFEST="$MANIFEST"
       export OPENCODE_SERVER_PASSWORD="${OC_PASSWORDS[$seat]}"
       trap '' HUP
+      printf '\n=== START adapter seat=%s utc=%s ===\n' "$seat" "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
       exec setsid "$PY_BIN" -u "${repo}/bin/band-adapter" \
         --seat "$seat" \
         --repo "$repo" \
@@ -234,7 +236,7 @@ cmd_start() {
         --turn-timeout "${DF_TURN_BUDGET_S:-1200}" \
         --rest-url "$BAND_REST_URL" \
         --ws-url "$BAND_WS_URL"
-    ) </dev/null >"$ad_log" 2>&1 &
+    ) </dev/null >>"$ad_log" 2>&1 &
     echo $! > "$ad_pid"
     sleep 2
     if is_alive "$ad_pid"; then
@@ -341,7 +343,7 @@ cmd_prune_images() {
 # V1.3.4 ADR-009: validate installed profile.json, opencode-*.json, config.json and mandate headers.
 check_host_configs() {
   local repo="$1"
-  PYTHONDONTWRITEBYTECODE=1 "$PY_BIN" "${repo}/tools/profile_lib.py" --validate-installed "$HOST_DIR"
+  PYTHONDONTWRITEBYTECODE=1 "$PY_BIN" "${repo}/tools/profile_lib.py" --validate-installed "$HOST_DIR" --template-config "${repo}/host/config.json"
 }
 
 check_mandate_headers() {
@@ -609,14 +611,166 @@ INNER_PY
   fi
 }
 
+cmd_budget_check() {
+  local min_usd="" skip_budget=0
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --min-usd) min_usd="$2"; shift ;;
+      --skip-budget) skip_budget=1 ;;
+      *) echo "Usage: $0 budget-check [--min-usd X] [--skip-budget]" >&2; exit 2 ;;
+    esac
+    shift
+  done
+  if [[ "$skip_budget" -eq 1 ]]; then
+    echo "BUDGET_CHECK: SKIP (--skip-budget)"
+    return 0
+  fi
+  "$PY_BIN" - "$HOST_DIR" "$CONFIG_JSON" "$min_usd" <<'BUDGET_PY'
+import json, os, re, sys, urllib.error, urllib.request
+
+host_dir, cfg_path, min_arg = sys.argv[1:4]
+cfg = {}
+if os.path.isfile(cfg_path):
+    try:
+        cfg = json.load(open(cfg_path, encoding="utf-8"))
+    except Exception:
+        cfg = {}
+if min_arg:
+    min_usd = float(min_arg)
+else:
+    min_usd = float(cfg.get("min_budget_usd", 30))
+
+base_url = (os.environ.get("DF_OPENROUTER_BASE_URL") or "https://openrouter.ai").rstrip("/")
+
+def read_env_key(path, var_name):
+    if not os.path.isfile(path):
+        return ""
+    for line in open(path, encoding="utf-8", errors="replace").read().splitlines():
+        s = line.strip()
+        if not s or s.startswith("#"):
+            continue
+        if s.startswith("export "):
+            s = s[7:].strip()
+        m = re.match(rf"^{re.escape(var_name)}\s*=\s*(.*)$", s)
+        if m:
+            val = m.group(1).strip()
+            if len(val) >= 2 and val[0] == val[-1] and val[0] in ("'", '"'):
+                val = val[1:-1]
+            if val:
+                return val
+    return ""
+
+def read_auth_key():
+    xdg = os.environ.get("XDG_DATA_HOME") or os.path.join(os.path.expanduser("~"), ".local", "share")
+    auth_p = os.path.join(xdg, "opencode", "auth.json")
+    if not os.path.isfile(auth_p):
+        return ""
+    try:
+        doc = json.load(open(auth_p, encoding="utf-8"))
+    except Exception:
+        return ""
+    ent = doc.get("openrouter")
+    if isinstance(ent, str):
+        return ent.strip()
+    if isinstance(ent, dict):
+        for k in ("key", "apiKey", "api_key", "token"):
+            v = ent.get(k)
+            if isinstance(v, str) and v.strip():
+                return v.strip()
+    return ""
+
+def http_get_json(url, bearer):
+    req = urllib.request.Request(url, headers={"Authorization": f"Bearer {bearer}", "Accept": "application/json"})
+    with urllib.request.urlopen(req, timeout=8) as resp:
+        return json.loads(resp.read().decode("utf-8", errors="replace"))
+
+seats_key = read_env_key(os.path.join(host_dir, "seats.env"), "OPENROUTER_API_KEY")
+auth_key = read_auth_key()
+mgmt_key = (
+    os.environ.get("DF_OPENROUTER_MANAGEMENT_KEY", "").strip()
+    or read_env_key(os.path.join(host_dir, "management.env"), "OPENROUTER_MANAGEMENT_KEY")
+)
+if not mgmt_key and os.path.isfile(os.path.join(host_dir, "management.key")):
+    mgmt_key = open(os.path.join(host_dir, "management.key"), encoding="utf-8").read().strip()
+
+sources = []
+if seats_key:
+    sources.append("seats.env")
+if auth_key:
+    sources.append("auth.json")
+if mgmt_key:
+    sources.append("management")
+key_source = "+".join(sources) if sources else "none"
+
+if not seats_key and not auth_key and not mgmt_key:
+    print(f"BUDGET_CHECK: WARN(unknown) key_source={key_source} reason=no_key_found")
+    sys.exit(2)
+
+# Check ambiguity if BOTH seats.env and auth.json carry provider keys
+seats_key_info = None
+auth_key_info = None
+net_err = None
+
+if seats_key and auth_key and seats_key != auth_key:
+    try:
+        seats_key_info = http_get_json(f"{base_url}/api/v1/key", seats_key)
+        auth_key_info = http_get_json(f"{base_url}/api/v1/key", auth_key)
+        sd = seats_key_info.get("data") if isinstance(seats_key_info.get("data"), dict) else seats_key_info
+        ad = auth_key_info.get("data") if isinstance(auth_key_info.get("data"), dict) else auth_key_info
+        if sd.get("label") != ad.get("label") or sd.get("creator_user_id") != ad.get("creator_user_id"):
+            print("BUDGET_CHECK: FAIL ambiguous key source (seats.env and auth.json resolve to different OpenRouter keys)")
+            sys.exit(1)
+    except Exception as exc:
+        net_err = type(exc).__name__
+
+known = []
+if mgmt_key:
+    try:
+        cres = http_get_json(f"{base_url}/api/v1/credits", mgmt_key)
+        cd = cres.get("data") if isinstance(cres.get("data"), dict) else cres
+        tc = cd.get("total_credits")
+        tu = cd.get("total_usage")
+        if isinstance(tc, (int, float)) and isinstance(tu, (int, float)):
+            known.append(("credits", float(tc) - float(tu)))
+    except Exception as exc:
+        net_err = type(exc).__name__
+
+active_key = seats_key or auth_key
+if active_key:
+    try:
+        kres = seats_key_info if (seats_key and seats_key_info is not None) else http_get_json(f"{base_url}/api/v1/key", active_key)
+        kd = kres.get("data") if isinstance(kres.get("data"), dict) else kres
+        lr = kd.get("limit_remaining")
+        if isinstance(lr, (int, float)) and not isinstance(lr, bool):
+            known.append(("key", float(lr)))
+    except Exception as exc:
+        net_err = type(exc).__name__
+
+if known:
+    # Effective spendable balance (min across known limits/credits)
+    rem = min(v for _, v in known)
+    if rem >= min_usd:
+        print(f"BUDGET_CHECK: PASS key_source={key_source} remaining_usd={rem:.2f} min_usd={min_usd:.2f}")
+        sys.exit(0)
+    else:
+        print(f"BUDGET_CHECK: FAIL key_source={key_source} remaining_usd={rem:.2f} min_usd={min_usd:.2f}")
+        sys.exit(1)
+
+reason = net_err or "limit_remaining_null"
+print(f"BUDGET_CHECK: WARN(unknown) key_source={key_source} min_usd={min_usd:.2f} reason={reason}")
+sys.exit(2)
+BUDGET_PY
+}
+
 case "${1:-status}" in
-  start)       shift; cmd_start "${1:-}" ;;
-  stop)        cmd_stop ;;
-  status)      cmd_status ;;
-  logs)        shift; cmd_logs "${1:-all}" ;;
-  reset-state) cmd_reset_state ;;
-  switch-room) shift; cmd_switch_room "${1:-}" ;;
+  start)        shift; cmd_start "${1:-}" ;;
+  stop)         cmd_stop ;;
+  status)       cmd_status ;;
+  logs)         shift; cmd_logs "${1:-all}" ;;
+  reset-state)  cmd_reset_state ;;
+  switch-room)  shift; cmd_switch_room "${1:-}" ;;
   prune-images) cmd_prune_images ;;
-  doctor)      shift; cmd_doctor "$@" ;;
-  *) echo "Usage: $0 {start [repo]|stop|status|logs [all|adapter-<seat>|opencode-<seat>]|reset-state|switch-room <uuid>|prune-images|doctor [--skip-seats] [repo]}" >&2; exit 2 ;;
+  budget-check) shift; cmd_budget_check "$@" ;;
+  doctor)       shift; cmd_doctor "$@" ;;
+  *) echo "Usage: $0 {start [repo]|stop|status|logs [all|adapter-<seat>|opencode-<seat>]|reset-state|switch-room <uuid>|prune-images|budget-check [--min-usd X] [--skip-budget]|doctor [--skip-seats] [repo]}" >&2; exit 2 ;;
 esac

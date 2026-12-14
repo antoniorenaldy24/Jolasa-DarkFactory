@@ -70,3 +70,74 @@ def test_t8_09b_live_hardened_preflight_valid_suite_ok(tmp_path):
         "--tmpfs /tmp:rw,size=256m", "-e PYTHONDONTWRITEBYTECODE=1",
     ):
         assert flag in cmd_s, (flag, cmd_s)
+
+
+# ---------------------------------------------------------------------------
+# T5-13b [D] R->G: missing runner image (DF_RUNNER_IMAGE=df-nonexistent:none) -> INFRA exit 75
+# ---------------------------------------------------------------------------
+def test_t5_13b_preflight_missing_runner_image_infra(tmp_path, monkeypatch):
+    import importlib.util
+    import json
+    import shutil
+    import subprocess
+
+    repo = str(tmp_path / "repo")
+    state = str(tmp_path / "state")
+    cfg = str(tmp_path / "config.json")
+    os.makedirs(repo, exist_ok=True)
+    for sub in ("preflight", "logs/events"):
+        os.makedirs(os.path.join(state, sub), exist_ok=True)
+    shutil.copytree(os.path.join(ROOT, "bin"), os.path.join(repo, "bin"))
+    shutil.copytree(os.path.join(ROOT, "verification"), os.path.join(repo, "verification"))
+    os.makedirs(os.path.join(repo, "plan", "stage-1"), exist_ok=True)
+    os.makedirs(os.path.join(repo, "verification", "stage-1"), exist_ok=True)
+    with open(cfg, "w", encoding="utf-8") as f:
+        json.dump({"allow_skip_preflight": False, "preflight_budget_s": 55}, f)
+    with open(os.path.join(repo, "plan", "stage-1", "ledger.md"), "w", encoding="utf-8") as f:
+        f.write('INTERFACE: http\nHEALTH: /health\n\nREQ-01 | NEW | Health returns 200 | GET /health 200 | "health returns 200"\n')
+    with open(os.path.join(repo, "plan", "stage-1", "state.json"), "w", encoding="utf-8") as f:
+        json.dump(
+            {
+                "stage": 1,
+                "status": "OPEN",
+                "interface": "http",
+                "health": "/health",
+                "baseline_reqs": [],
+                "wos": {"WO-01": {"reqs": ["REQ-01"], "status": "PENDING"}},
+                "dispatch_author": "@renaldy",
+            },
+            f,
+        )
+    with open(os.path.join(repo, "verification", "stage-1", "test_health.py"), "w", encoding="utf-8") as f:
+        f.write(
+            "import pytest\n\n"
+            "@pytest.mark.req('REQ-01')\n"
+            "def test_health(http):\n"
+            "    r = http.get('/health')\n"
+            "    assert r.status_code == 200\n"
+        )
+    subprocess.run(["git", "-C", repo, "init", "-q"], check=True)
+    subprocess.run(["git", "-C", repo, "config", "user.name", "operator"], check=True)
+    subprocess.run(["git", "-C", repo, "config", "user.email", "operator@factory.local"], check=True)
+    subprocess.run(["git", "-C", repo, "add", "."], check=True)
+    subprocess.run(["git", "-C", repo, "commit", "-q", "-m", "OPERATOR: seed"], check=True)
+
+    monkeypatch.delenv("DF_SEAT", raising=False)
+    monkeypatch.setenv("DF_REPO", repo)
+    monkeypatch.setenv("DF_STATE", state)
+    monkeypatch.setenv("DF_CONFIG", cfg)
+    monkeypatch.setenv("DF_RUNNER_IMAGE", "df-nonexistent:none")
+
+    import importlib.machinery
+
+    loader = importlib.machinery.SourceFileLoader("tp_t5_13b", os.path.join(ROOT, "bin", "test-preflight"))
+    spec = importlib.util.spec_from_loader("tp_t5_13b", loader)
+    tp = importlib.util.module_from_spec(spec)
+    loader.exec_module(tp)
+
+    doc, rc = tp.run_preflight(1, repo=repo, config_path=cfg, infra_retry_delay_s=0.01)
+    assert rc == 75, f"expected rc=75, got {rc} doc={doc}"
+    assert doc["status"] == "INFRA"
+    assert doc["reasons"] == []
+    assert doc.get("attempts") == 2
+    assert doc.get("infra_reason")

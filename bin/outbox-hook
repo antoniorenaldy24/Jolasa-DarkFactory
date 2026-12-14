@@ -35,6 +35,9 @@ def main(argv: list[str]) -> int:
     ap.add_argument("--no-reply-called", type=int, default=0)
     ap.add_argument("--tool-calls-json")
     ap.add_argument("--cap", type=int)
+    ap.add_argument("--force-emergency", action="store_true")
+    ap.add_argument("--reason")
+    ap.add_argument("--evidence")
     args = ap.parse_args(argv)
 
     if args.sweep:
@@ -71,8 +74,11 @@ def main(argv: list[str]) -> int:
                 if slot and slot.get("key") == turn_key and matches_slot(slot, body, mentions):
                     sent_ok = True
 
-    cap = args.cap if args.cap is not None else _default_cap(seat)
-    decision = outbox.hook_decision(seat, turn_key, sent_ok, no_reply_called, cap)
+    if args.force_emergency:
+        decision = "EMERGENCY"
+    else:
+        cap = args.cap if args.cap is not None else _default_cap(seat)
+        decision = outbox.hook_decision(seat, turn_key, sent_ok, no_reply_called, cap)
 
     result = {"decision": decision, "seat": seat, "turn_key": turn_key, "to": None, "message": None, "commit": None}
     if decision == "CONFIRMED" and slot and slot.get("commit"):
@@ -85,7 +91,7 @@ def main(argv: list[str]) -> int:
     elif decision == "EMERGENCY":
         os.environ["DF_HOOK"] = "1"
         try:
-            cmd_emergency()
+            cmd_emergency(reason_override=args.reason, evidence_override=args.evidence)
         except RefusedError as exc:
             print(json.dumps({"decision": "ERROR", "error": str(exc)}))
             return 3

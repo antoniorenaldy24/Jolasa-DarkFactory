@@ -30,7 +30,19 @@ def main(argv: list[str]) -> int:
                 return 2
             text, rc = cmd_ctx()
         elif sub == "emergency":
-            text, rc = cmd_emergency()
+            em_reason = None
+            em_evidence = None
+            i = 1
+            while i < len(argv):
+                if argv[i] == "--reason" and i + 1 < len(argv):
+                    em_reason = argv[i + 1]
+                    i += 2
+                elif argv[i] == "--evidence" and i + 1 < len(argv):
+                    em_evidence = argv[i + 1]
+                    i += 2
+                else:
+                    raise RefusedError(f"unknown argument to emergency: {argv[i]!r}")
+            text, rc = cmd_emergency(reason_override=em_reason, evidence_override=em_evidence)
         elif sub == "sweep":
             text, rc = cmd_sweep()
         else:

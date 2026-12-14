@@ -8,6 +8,7 @@ import re
 import sys
 
 SEATS = ("lead-architect", "core-builder", "gate-verifier", "craft-reviewer")
+CONFIG_LOCAL_KEYS = frozenset({"kickoff_roots"})
 REQUIRED_READ_DENIES = (
     "/var/factory/**",
     "/opt/darkfactory/**",
@@ -162,7 +163,22 @@ def validate_profile(host_root: str, name: str | None = None) -> list[str]:
     return validate_profile_dir(profile_dir(host_root, name))
 
 
-def validate_installed_host(host_dir: str) -> list[str]:
+def config_drift(template: dict, installed: dict) -> list[str]:
+    """Return non-local config keys where installed differs from template (A2-5.9)."""
+    diffs: list[str] = []
+    for key, tval in template.items():
+        if key in CONFIG_LOCAL_KEYS:
+            continue
+        if key not in installed:
+            diffs.append(f"config.json: missing non-local key {key!r} (run host/install.sh --sync-config)")
+        elif installed[key] != tval:
+            diffs.append(
+                f"config.json: drift on {key!r} (installed={installed[key]!r} != template={tval!r}; run host/install.sh --sync-config)"
+            )
+    return diffs
+
+
+def validate_installed_host(host_dir: str, *, template_config_path: str | None = None) -> list[str]:
     errs = validate_profile_dir(host_dir, cfg_dir=host_dir)
     try:
         conf = json.load(open(os.path.join(host_dir, "config.json"), encoding="utf-8"))
@@ -172,6 +188,11 @@ def validate_installed_host(host_dir: str) -> list[str]:
             errs.append("config.json: craft_review_enabled must be true or false")
         if "allow_build_net" in conf and not isinstance(conf.get("allow_build_net"), bool):
             errs.append("config.json: allow_build_net must be true or false")
+        if conf.get("allow_skip_preflight") is not False:
+            errs.append("config.json: allow_skip_preflight must be strictly false")
+        pb = conf.get("preflight_budget_s")
+        if not isinstance(pb, (int, float)) or isinstance(pb, bool) or pb < 45:
+            errs.append("config.json: preflight_budget_s must be present and >= 45")
         caps = conf.get("reinject_cap") or {}
         if sorted(caps) != sorted(SEATS) or not all(isinstance(v, int) and v > 0 for v in caps.values()):
             errs.append("config.json: reinject_cap needs a positive integer for every seat")
@@ -180,6 +201,9 @@ def validate_installed_host(host_dir: str) -> list[str]:
         roots = conf.get("kickoff_roots")
         if roots is not None and not (isinstance(roots, list) and all(isinstance(r, str) and os.path.isabs(r) for r in roots)):
             errs.append("config.json: kickoff_roots must be a list of absolute paths")
+        if template_config_path and os.path.isfile(template_config_path):
+            tmpl = json.load(open(template_config_path, encoding="utf-8"))
+            errs.extend(config_drift(tmpl, conf))
     except (OSError, ValueError) as exc:
         errs.append(f"config.json: {exc}")
     return errs
@@ -190,6 +214,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--host-root", default=os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "host"))
     ap.add_argument("--validate-profile", metavar="NAME")
     ap.add_argument("--validate-installed", metavar="DIR")
+    ap.add_argument("--template-config", metavar="PATH")
     ap.add_argument("--seat-model", metavar="JSON_PATH")
     ap.add_argument("--mandate-headers", metavar="REPO_DIR", help="Check repo mandates/*.md lines 1-3 against --profile-dir or --host-root ACTIVE")
     ap.add_argument("--profile-dir", metavar="DIR")
@@ -206,7 +231,7 @@ def main(argv: list[str] | None = None) -> int:
             print(e)
         return 1 if errs else 0
     if args.validate_installed:
-        errs = validate_installed_host(args.validate_installed)
+        errs = validate_installed_host(args.validate_installed, template_config_path=args.template_config)
         for e in errs:
             print(e)
         return 1 if errs else 0

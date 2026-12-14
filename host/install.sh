@@ -22,6 +22,7 @@ PROFILE=""
 MIRROR=""
 FORCE=0
 DRY=0
+SYNC_CONFIG=0
 SEATS=(lead-architect core-builder gate-verifier craft-reviewer)
 PROTECTED=(seats.env handles.json base-images.txt df-execd run)
 
@@ -32,6 +33,7 @@ while [[ $# -gt 0 ]]; do
     --mirror) MIRROR="$2"; shift ;;
     --force) FORCE=1 ;;
     --dry-run) DRY=1 ;;
+    --sync-config) SYNC_CONFIG=1 ;;
     -h|--help) sed -n '2,14p' "$0"; exit 0 ;;
     *) echo "install.sh: unknown argument $1" >&2; exit 2 ;;
   esac
@@ -84,9 +86,12 @@ cp "${PDIR}/profile.json" "${STAGE}/profile.json"
 for seat in "${SEATS[@]}"; do
   cp "${PDIR}/opencode-${seat}.json" "${STAGE}/opencode-${seat}.json"
 done
-PYTHONDONTWRITEBYTECODE=1 "$PY" - "${HERE}/config.json" "${TARGET}/config.json" "${STAGE}/config.json" <<'PY'
+PYTHONDONTWRITEBYTECODE=1 "$PY" - "${REPO}" "${HERE}/config.json" "${TARGET}/config.json" "${STAGE}/config.json" "${SYNC_CONFIG}" <<'PY'
 import json, os, sys
-template_path, installed_path, out_path = sys.argv[1:4]
+repo_dir, template_path, installed_path, out_path, sync_flag = sys.argv[1:6]
+sys.path.insert(0, os.path.join(repo_dir, "tools"))
+from profile_lib import CONFIG_LOCAL_KEYS
+sync = sync_flag == "1"
 template = json.load(open(template_path, encoding="utf-8"))
 installed = json.load(open(installed_path, encoding="utf-8")) if os.path.isfile(installed_path) else {}
 merged = dict(installed)
@@ -95,7 +100,11 @@ for key, value in template.items():
         merged[key] = value
         print(f"CONFIG_ADD {key}")
     elif merged[key] != value:
-        print(f"CONFIG_KEEP {key} (installed value differs from the template)")
+        if sync and key not in CONFIG_LOCAL_KEYS:
+            merged[key] = value
+            print(f"CONFIG_SYNC {key}")
+        else:
+            print(f"CONFIG_KEEP {key} (installed value differs from the template)")
 with open(out_path, "w", encoding="utf-8", newline="\n") as f:
     json.dump(merged, f, indent=2)
     f.write("\n")

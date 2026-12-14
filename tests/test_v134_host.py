@@ -223,7 +223,7 @@ def test_f1_factory_ctl_uses_seat_json_and_ignores_seats_env_model_override(tmp_
 
     repo, _ = _clean_repo(tmp_path)
     host = _host_dir(tmp_path, repo)
-    assert _install(repo, host).returncode == 0
+    assert _install(repo, host, "--sync-config").returncode == 0
     # Call seat_provider_model directly for all 4 seats via bash sourcing helper
     for seat in SEATS:
         want = PROF["seats"][seat]
@@ -234,7 +234,7 @@ def test_f1_factory_ctl_uses_seat_json_and_ignores_seats_env_model_override(tmp_
     # Empirical F1 proof: synthetic seats.env with legacy OPENCODE_MODEL_ID_* triggers WARN and does NOT override JSON
     os.chmod(host / "seats.env", 0o600)
     (host / "seats.env").write_text(
-        "DF_TURN_BUDGET_S=900\n"
+        "DF_TURN_BUDGET_S=1200\n"
         "DF_ROOM_ID=00000000-0000-0000-0000-000000000000\n"
         "BAND_API_KEY_CRAFT_REVIEWER=synthetic-placeholder-not-real\n"
         "OPENCODE_MODEL_ID_LEAD_ARCHITECT=qwen/qwen3.8-27b\n"
@@ -276,7 +276,7 @@ def _docker_images_present():
 def test_doctor_skip_seats_pass_then_config_failures_and_drift(tmp_path):
     repo, state = _clean_repo(tmp_path)
     host = _host_dir(tmp_path, repo)
-    assert _install(repo, host).returncode == 0
+    assert _install(repo, host, "--sync-config").returncode == 0
     env = dict(os.environ, DF_HOST_DIR=str(host), DF_STATE=state, DF_PYTHON=sys.executable,
                DF_OPENCODE=OPENCODE, PYTHONDONTWRITEBYTECODE="1")
     ctl = os.path.join(str(host), "factory-ctl")

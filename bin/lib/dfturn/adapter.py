@@ -3,8 +3,10 @@ import base64
 import datetime
 import json
 import os
+import random
 import subprocess
 import sys
+import time
 from pathlib import Path
 from typing import Any, Sequence
 
@@ -25,7 +27,7 @@ from band_rest.types.chat_message_request_mentions_item import (
 from dfref import outbox
 from dfref.atomic import read_json, write_json
 from dfref.paths import SEATS, state_dir
-from dfturn import secretscan
+from dfturn import errors, secretscan
 from dfturn.protocol import load_handle_map, matches_slot, resolve_band_handle
 
 DENIED_TOOL_FRAGMENTS = (
@@ -139,6 +141,68 @@ def _normalize_mentions(mentions: Any) -> list[str]:
     return out
 
 
+_TRANSIENT_BACKOFF_S = (5.0, 10.0, 20.0, 40.0, 80.0, 120.0)
+_TRANSIENT_TOTAL_CAP_S = 900.0
+_PAUSE_PROBE_INTERVAL_S = 60.0
+_DEFAULT_PAUSE_MAX_S = 14400.0
+_DEFAULT_MIN_BUDGET_USD = 30.0
+
+
+def _error_to_dict(err: Any) -> dict[str, Any] | None:
+    if err is None:
+        return None
+    if isinstance(err, dict):
+        return dict(err)
+    if hasattr(err, "model_dump"):
+        try:
+            dumped = err.model_dump()
+            if isinstance(dumped, dict):
+                return dumped
+        except Exception:
+            pass
+    name = getattr(err, "name", None) or type(err).__name__
+    raw_data = getattr(err, "data", None)
+    if isinstance(raw_data, dict):
+        data = dict(raw_data)
+    elif raw_data is not None and hasattr(raw_data, "model_dump"):
+        try:
+            data = raw_data.model_dump()
+        except Exception:
+            data = {"message": str(raw_data)}
+    elif raw_data is not None:
+        data = {"message": str(raw_data)}
+    else:
+        data = {"message": str(err)}
+    return {"name": str(name), "data": data}
+
+
+def _failure_text(failure: Any) -> str:
+    if failure is None:
+        return ""
+    for attr in ("message", "detail", "reason"):
+        v = getattr(failure, attr, None)
+        if v:
+            return str(v)
+    return str(failure)
+
+
+def _ts_to_epoch(val: Any, default: float) -> float:
+    if isinstance(val, (int, float)) and not isinstance(val, bool):
+        return float(val)
+    if isinstance(val, str) and val.strip():
+        s = val.strip()
+        try:
+            return float(s)
+        except ValueError:
+            pass
+        try:
+            dt = datetime.datetime.fromisoformat(s.replace("Z", "+00:00"))
+            return dt.timestamp()
+        except ValueError:
+            pass
+    return default
+
+
 class _FallbackInternalTools:
     def __init__(self, adapter: "DarkFactoryAdapter", room_id: str) -> None:
         self._adapter = adapter
@@ -159,6 +223,17 @@ class _FallbackInternalTools:
     async def no_reply(self, reason: str | None = None) -> dict[str, str]:
         return {"status": "no_reply"}
 
+    async def send_failure(self, failure: Any, *_args: Any, **_kwargs: Any) -> dict[str, Any]:
+        # A2-5.4: never post raw provider error text or URLs into the room.
+        self._adapter._log_jsonl(
+            "provider_error",
+            self._adapter._active_turn_key or "",
+            cls="MODEL_ERROR",
+            subtype="send_failure_suppressed",
+            message=_failure_text(failure),
+        )
+        return {"suppressed": True}
+
 
 class ToolCallRecorder:
     def __init__(
@@ -169,15 +244,35 @@ class ToolCallRecorder:
         turn_key: str | None = None,
         max_guard_rejections: int = 4,
         on_abort: Any = None,
+        on_failure: Any = None,
     ) -> None:
         self._inner = inner
         self._seat = seat
         self._turn_key = turn_key
         self._max_guard_rejections = max_guard_rejections
         self._on_abort = on_abort
+        self._on_failure = on_failure
         self.calls: list[dict[str, Any]] = []
         self.settled: bool = False
         self.guard_rejections: int = 0
+        self.suppressed_failures: list[str] = []
+
+    async def send_failure(self, failure: Any, *_args: Any, **_kwargs: Any) -> dict[str, Any]:
+        # A2-5.4: never forward provider failure text/URLs to BAND room.
+        text = _failure_text(failure)
+        self.suppressed_failures.append(text)
+        if self._on_failure is not None:
+            self._on_failure(text)
+        elif self._seat:
+            errors.log_event(
+                self._seat,
+                "provider_error",
+                self._turn_key or "",
+                cls="MODEL_ERROR",
+                subtype="send_failure_suppressed",
+                message=text,
+            )
+        return {"suppressed": True}
 
     def _reject_guard(self, message: str) -> None:
         self.guard_rejections += 1
@@ -298,6 +393,8 @@ class ToolCallRecorder:
         return res
 
     async def execute_tool_call(self, name: str, arguments: dict[str, Any], *args: Any, **kwargs: Any) -> Any:
+        if name == "send_failure" or name.endswith("_send_failure"):
+            return await self.send_failure(arguments.get("message") or arguments.get("failure") or arguments)
         if any(frag in name for frag in MCP_DENIED_TOOL_FRAGMENTS):
             raise PermissionError(f"Tool {name} is denied by Dark Factory policy")
         call_args = arguments
@@ -312,6 +409,8 @@ class ToolCallRecorder:
         return res
 
     async def execute_tool_call_structured(self, name: str, arguments: dict[str, Any], *args: Any, **kwargs: Any) -> Any:
+        if name == "send_failure" or name.endswith("_send_failure"):
+            return await self.send_failure(arguments.get("message") or arguments.get("failure") or arguments)
         if any(frag in name for frag in MCP_DENIED_TOOL_FRAGMENTS):
             raise PermissionError(f"Tool {name} is denied by Dark Factory policy")
         call_args = arguments
@@ -339,6 +438,11 @@ class DarkFactoryAdapter(OpencodeAdapter):
         skip_preflight: bool = False,
         opencode_password: str | None = None,
         opencode_transport: Any = None,
+        sleep_fn: Any = None,
+        now_fn: Any = None,
+        rand_fn: Any = None,
+        jsonl_max_bytes: int = errors.DEFAULT_JSONL_MAX_BYTES,
+        budget_reader: Any = None,
     ) -> None:
         mandate_path = Path(repo) / "mandates" / f"{seat}.md"
         mandate_text = mandate_path.read_text(encoding="utf-8") if mandate_path.is_file() else ""
@@ -376,6 +480,16 @@ class DarkFactoryAdapter(OpencodeAdapter):
         self._max_steps_per_turn: int = int(os.environ.get("DF_MAX_STEPS_PER_TURN", "60"))
         self._max_session_steps: int = int(os.environ.get("DF_MAX_SESSION_STEPS", "90"))
         self._max_guard_rejections: int = int(os.environ.get("DF_MAX_GUARD_REJECTIONS", "4"))
+        self._sleep = sleep_fn if sleep_fn is not None else asyncio.sleep
+        self._now = now_fn if now_fn is not None else time.time
+        self._rand = rand_fn if rand_fn is not None else random.random
+        self._jsonl_max_bytes = int(jsonl_max_bytes)
+        self._budget_reader = budget_reader
+        self._room_errors: dict[str, dict[str, Any]] = {}
+        self._transient_retries: dict[str, int] = {}
+        self._transient_elapsed: dict[str, float] = {}
+        self._context_rotation_rooms: set[str] = set()
+        self._next_turn_is_pause_probe: bool = False
 
     def _default_client_factory(self, config: OpencodeAdapterConfig) -> HttpOpencodeClient:
         return build_opencode_client(
@@ -446,8 +560,41 @@ class DarkFactoryAdapter(OpencodeAdapter):
         await self._abort_turn(turn, reason)
         self._finish_turn(room_state)
 
+    def _record_room_error(self, room_id: str | None, err_obj: Any) -> None:
+        if not room_id or err_obj is None:
+            return
+        d = _error_to_dict(err_obj)
+        if d:
+            self._room_errors[str(room_id)] = d
+
+    async def _handle_event(self, event: Any) -> None:
+        ev_type = event.get("type") if isinstance(event, dict) else getattr(event, "type", None)
+        cls_name = type(event).__name__
+        if ev_type == "session.error" or cls_name == "SessionErrorEvent":
+            sid = event.get("session_id") if isinstance(event, dict) else getattr(event, "session_id", None)
+            props = event.get("properties") if isinstance(event, dict) else getattr(event, "properties", None)
+            err_obj = props.get("error") if isinstance(props, dict) else getattr(props, "error", None)
+            if sid is None and props is not None:
+                sid = props.get("sessionID") if isinstance(props, dict) else getattr(props, "session_id", None)
+            room_id = event.get("room_id") if isinstance(event, dict) else getattr(event, "room_id", None)
+            if not room_id and sid:
+                room_id = self._room_by_session.get(str(sid))
+                if not room_id:
+                    rs = await self._room_state_for_session(str(sid))
+                    if rs is not None:
+                        room_id = rs.room_id
+            self._record_room_error(room_id, err_obj)
+        if isinstance(event, dict) or not hasattr(event, "session_id"):
+            return
+        await super()._handle_event(event)
+
     async def _handle_message_update(self, room_state: Any, info: Any) -> None:
-        await super()._handle_message_update(room_state, info)
+        if info is not None:
+            err_obj = info.get("error") if isinstance(info, dict) else getattr(info, "error", None)
+            if err_obj is not None:
+                self._record_room_error(getattr(room_state, "room_id", None), err_obj)
+        if not isinstance(info, dict):
+            await super()._handle_message_update(room_state, info)
         if info is not None:
             role = info.get("role") if isinstance(info, dict) else getattr(info, "role", None)
             if role == "assistant":
@@ -690,23 +837,134 @@ class DarkFactoryAdapter(OpencodeAdapter):
             created_at=datetime.datetime.now(datetime.timezone.utc),
         )
 
+    def _log_jsonl(self, event: str, turn_key: str = "", **kwargs: Any) -> dict[str, Any] | None:
+        try:
+            return errors.log_event(
+                self._seat,
+                event,
+                turn_key,
+                max_bytes=self._jsonl_max_bytes,
+                **kwargs,
+            )
+        except OSError:
+            return None
+
+    def _cfg(self) -> dict[str, Any]:
+        cfg_path = os.environ.get("DF_CONFIG", "/opt/darkfactory/config.json")
+        return read_json(cfg_path, {}) or {}
+
+    def _pause_max_s(self) -> float:
+        raw = self._cfg().get("pause_max_s", _DEFAULT_PAUSE_MAX_S)
+        try:
+            val = float(raw)
+            return val if val > 0 else _DEFAULT_PAUSE_MAX_S
+        except (TypeError, ValueError):
+            return _DEFAULT_PAUSE_MAX_S
+
+    def _min_budget_usd(self) -> float:
+        raw = self._cfg().get("min_budget_usd", _DEFAULT_MIN_BUDGET_USD)
+        try:
+            return float(raw)
+        except (TypeError, ValueError):
+            return _DEFAULT_MIN_BUDGET_USD
+
+    def _pause_path(self) -> str:
+        return os.path.join(state_dir(), "pause", f"{self._seat}.json")
+
+    def _read_pause(self) -> dict[str, Any] | None:
+        rec = read_json(self._pause_path(), None)
+        return rec if isinstance(rec, dict) else None
+
+    def _write_pause(self, doc: dict[str, Any]) -> None:
+        write_json(self._pause_path(), doc)
+
+    def _clear_pause(self) -> None:
+        try:
+            os.unlink(self._pause_path())
+        except FileNotFoundError:
+            pass
+
+    async def _post_notice(self, room_id: str, tools: Any, notice: str, *, settled: bool = False) -> None:
+        """Post a fixed-template [INFRA] notice with 0 mentions and 0 provider text (A2-5.4)."""
+        if tools is not None and (not settled or self._rest is None):
+            await self._retry_band_send(lambda: tools.send_message(notice, mentions=[]))
+        elif self._rest is not None:
+            await self._post_unsolicited(room_id, "", notice)
+
+    async def _enter_or_update_pause(
+        self,
+        room_id: str,
+        turn_key: str,
+        cls: str,
+        subtype: str,
+        tools: Any,
+        settled: bool,
+    ) -> None:
+        now = float(self._now())
+        existing = self._read_pause()
+        if existing is None:
+            doc = {
+                "class": cls,
+                "subtype": subtype,
+                "since": round(now, 3),
+                "turn_key": turn_key,
+                "room_id": room_id,
+                "attempts": 1,
+                "next_probe_at": round(now + _PAUSE_PROBE_INTERVAL_S, 3),
+            }
+            self._write_pause(doc)
+            self._log_jsonl("pause", turn_key, cls=cls, subtype=subtype, attempt=1)
+            notice = f"[INFRA] {self._seat} paused: provider {subtype} (auto-retry every 60 s)"
+            await self._post_notice(room_id, tools, notice, settled=settled)
+        else:
+            existing["attempts"] = int(existing.get("attempts") or 0) + 1
+            existing["next_probe_at"] = round(now + _PAUSE_PROBE_INTERVAL_S, 3)
+            existing["turn_key"] = turn_key
+            existing["room_id"] = room_id
+            self._write_pause(existing)
+            if not settled and tools is not None:
+                await tools.no_reply("paused")
+
+    def _is_turn_settled(self, turn_key: str, calls: list[dict[str, Any]]) -> bool:
+        slot = outbox.get_slot(self._seat)
+        if not slot or slot.get("key") != turn_key:
+            return False
+        for c in calls:
+            if c.get("name") == "band_send_message":
+                c_args = c.get("args") or {}
+                body = c_args.get("content") or c_args.get("message") or ""
+                mentions = c_args.get("mentions") or []
+                if matches_slot(slot, body, mentions):
+                    return True
+        if slot.get("mode") in ("SEND", "NO_REPLY"):
+            return True
+        return False
+
     async def _run_internal_reinject(
         self,
         room_id: str,
         msg: band.PlatformMessage,
         participants_msg: str | None = None,
         contacts_msg: str | None = None,
+        *,
+        is_pause_probe: bool = False,
+        tools_override: Any = None,
     ) -> None:
-        internal_tools = await self._build_internal_tools(room_id)
-        await self.on_turn(
-            [msg],
-            internal_tools,
-            None,
-            participants_msg,
-            contacts_msg,
-            is_session_bootstrap=False,
-            room_id=room_id,
-        )
+        internal_tools = tools_override if tools_override is not None else await self._build_internal_tools(room_id)
+        prev = self._next_turn_is_pause_probe
+        self._next_turn_is_pause_probe = is_pause_probe
+        try:
+            await self.on_turn(
+                [msg],
+                internal_tools,
+                None,
+                participants_msg,
+                contacts_msg,
+                is_session_bootstrap=False,
+                room_id=room_id,
+            )
+        finally:
+            self._next_turn_is_pause_probe = prev
 
     async def _delayed_reinject(
         self,
@@ -714,14 +972,117 @@ class DarkFactoryAdapter(OpencodeAdapter):
         msg: band.PlatformMessage,
         participants_msg: str | None = None,
         contacts_msg: str | None = None,
+        delay_s: float = 1.5,
     ) -> None:
-        await asyncio.sleep(1.5)
+        await self._sleep(delay_s)
         await self._run_internal_reinject(room_id, msg, participants_msg, contacts_msg)
+
+    async def _delayed_infra_retry(
+        self,
+        delay_s: float,
+        room_id: str,
+        msg: band.PlatformMessage,
+        participants_msg: str | None = None,
+        contacts_msg: str | None = None,
+        tools_override: Any = None,
+    ) -> None:
+        await self._sleep(delay_s)
+        await self._run_internal_reinject(
+            room_id,
+            msg,
+            participants_msg,
+            contacts_msg,
+            tools_override=tools_override,
+        )
+
+    async def _pause_probe_step(self, *, tools_override: Any = None) -> str:
+        """One 60s auto-resume / pause_max_s check step (A2-5.6)."""
+        pause = self._read_pause()
+        if not pause:
+            return "not_paused"
+        now = float(self._now())
+        since = _ts_to_epoch(pause.get("since"), now)
+        pause_max_s = self._pause_max_s()
+        turn_key = str(pause.get("turn_key") or "")
+        room_id = str(pause.get("room_id") or self._load_room_id() or "")
+
+        if (now - since) >= pause_max_s:
+            hours_f = (now - since) / 3600.0
+            hours_s = str(int(hours_f)) if abs(hours_f - round(hours_f)) < 0.05 else f"{hours_f:.1f}"
+            evidence = f"provider unavailable for {hours_s} h"
+            dec = self._run_outbox_hook(
+                "--turn-key",
+                turn_key,
+                "--force-emergency",
+                "--reason",
+                "INFRA",
+                "--evidence",
+                evidence,
+            )
+            self._clear_pause()
+            self._log_jsonl(
+                "emergency",
+                turn_key,
+                cls="INFRA_FATAL",
+                subtype=str(pause.get("subtype") or "pause_expired"),
+                message=evidence,
+            )
+            if dec.get("decision") == "EMERGENCY":
+                to_target = dec.get("to") or ""
+                msg = dec.get("message") or ""
+                commit = dec.get("commit")
+                if msg and to_target:
+                    if tools_override is not None:
+                        await self._post_via_tools(tools_override, to_target, msg)
+                    elif self._rest is not None and room_id:
+                        await self._post_unsolicited(room_id, to_target, msg)
+                    if commit:
+                        self._run_outbox_hook("--confirm", commit)
+            return "expired"
+
+        next_probe_at = _ts_to_epoch(pause.get("next_probe_at"), 0.0)
+        if now < next_probe_at:
+            return "waiting"
+
+        if self._budget_reader is not None:
+            bal = None
+            try:
+                bal = self._budget_reader()
+            except Exception:
+                bal = None
+            if bal is not None and float(bal) < self._min_budget_usd():
+                pause["next_probe_at"] = round(now + _PAUSE_PROBE_INTERVAL_S, 3)
+                self._write_pause(pause)
+                return "budget_low"
+
+        inb = read_json(os.path.join(state_dir(), "inbox", f"{self._seat}.json"), {}) or {}
+        if not room_id or not inb.get("body"):
+            pause["next_probe_at"] = round(now + _PAUSE_PROBE_INTERVAL_S, 3)
+            self._write_pause(pause)
+            return "no_inbox"
+
+        await self._run_internal_reinject(
+            room_id,
+            self._synthetic_message(room_id, inb),
+            is_pause_probe=True,
+            tools_override=tools_override,
+        )
+        return "probed"
 
     async def _defer_poller_loop(self) -> None:
         defer_path = os.path.join(state_dir(), "defer", f"{self._seat}.json")
         while True:
-            await asyncio.sleep(2.0)
+            await self._sleep(2.0)
+            try:
+                await self._pause_probe_step()
+            except Exception as exc:
+                self._log_jsonl(
+                    "provider_error",
+                    "",
+                    cls="MODEL_ERROR",
+                    subtype="pause_probe",
+                    message=f"{type(exc).__name__}: {exc}",
+                )
             rec = read_json(defer_path)
             if not rec:
                 continue
@@ -737,8 +1098,14 @@ class DarkFactoryAdapter(OpencodeAdapter):
                 if room_id and inb.get("body"):
                     try:
                         await self._run_internal_reinject(room_id, self._synthetic_message(room_id, inb))
-                    except Exception:
-                        pass
+                    except Exception as exc:
+                        self._log_jsonl(
+                            "provider_error",
+                            "",
+                            cls="MODEL_ERROR",
+                            subtype="defer_reinject",
+                            message=f"{type(exc).__name__}: {exc}",
+                        )
 
     async def startup_sweep(self) -> list[str]:
         posted: list[str] = []
@@ -755,6 +1122,7 @@ class DarkFactoryAdapter(OpencodeAdapter):
                 await self._post_unsolicited(room_id, to_target, msg)
                 if commit:
                     self._run_outbox_hook("--confirm", commit)
+                    self._log_jsonl("sweep_post", str(slot.get("key") or ""))
                     posted.append(commit)
         return posted
 
@@ -784,6 +1152,8 @@ class DarkFactoryAdapter(OpencodeAdapter):
         room_id: str,
     ) -> None:
         async with self._turn_lock:
+            is_pause_probe = self._next_turn_is_pause_probe
+            self._next_turn_is_pause_probe = False
             expected_room = os.environ.get("DF_ROOM_ID", "").strip()
             if expected_room and room_id != expected_room:
                 await tools.no_reply(f"ignoring message from non-active room {room_id}")
@@ -815,9 +1185,24 @@ class DarkFactoryAdapter(OpencodeAdapter):
 
             if outcome == "SEND":
                 await self._post_via_tools(tools, pre.get("to") or "", pre.get("message") or "")
+                self._log_jsonl("post", turn_key)
                 if pre.get("commit"):
                     self._run_outbox_hook("--confirm", pre["commit"])
+                    self._log_jsonl("confirm", turn_key)
                 return
+
+            # A2-5.5: while paused, preturn has already recorded inbox/state; skip LLM call.
+            if not is_pause_probe:
+                paused = self._read_pause()
+                if paused is not None:
+                    paused["turn_key"] = turn_key
+                    paused["room_id"] = room_id
+                    self._write_pause(paused)
+                    await tools.no_reply("paused")
+                    return
+
+            self._room_errors.pop(room_id, None)
+            self._log_jsonl("turn_start", turn_key)
 
             recorder = ToolCallRecorder(
                 tools,
@@ -825,10 +1210,21 @@ class DarkFactoryAdapter(OpencodeAdapter):
                 turn_key=turn_key,
                 max_guard_rejections=self._max_guard_rejections,
                 on_abort=lambda reason: self._spawn_bg(self._abort_room_turn(room_id, reason)),
+                on_failure=lambda text: self._log_jsonl(
+                    "provider_error",
+                    turn_key,
+                    cls="MODEL_ERROR",
+                    subtype="send_failure_suppressed",
+                    message=text,
+                ),
             )
             self._active_turn_key = turn_key
             self._active_preturn_output = pre.get("raw_output") or ""
             same_key_prior = bool(turn_key and self._session_turn_keys.get(room_id) == turn_key)
+            ctx_rotated = room_id in self._context_rotation_rooms
+            if ctx_rotated:
+                self._context_rotation_rooms.discard(room_id)
+                self._force_fresh_session.add(room_id)
             is_same_key_continuation = same_key_prior and room_id not in self._force_fresh_session
             if is_same_key_continuation:
                 if room_id in self._last_finish_length_rooms:
@@ -848,12 +1244,16 @@ class DarkFactoryAdapter(OpencodeAdapter):
                     )
             else:
                 self._active_reinject_nudge = None
-                if same_key_prior and room_id in self._force_fresh_session:
+                if ctx_rotated or (same_key_prior and room_id in self._force_fresh_session):
+                    rot_reason = " (context_overflow)" if ctx_rotated else ""
                     self._active_preturn_output = (
                         f"{self._active_preturn_output}\n\n"
-                        f"[Fresh Session Rotation — Prior edits preserved on disk. Worktree status: {self._worktree_hint()}. "
+                        f"[Fresh Session Rotation{rot_reason} — Prior edits preserved on disk. Worktree status: {self._worktree_hint()}. "
                         "Inspect modified files directly instead of starting from scratch.]"
                     ).strip()
+
+            adapter_exc: Exception | None = None
+            cur_sid = ""
             try:
                 await super().on_turn(
                     messages,
@@ -866,8 +1266,15 @@ class DarkFactoryAdapter(OpencodeAdapter):
                 )
             except asyncio.CancelledError:
                 raise
-            except Exception:
-                pass
+            except Exception as exc:
+                adapter_exc = exc
+                self._log_jsonl(
+                    "provider_error",
+                    turn_key,
+                    cls="MODEL_ERROR",
+                    subtype="adapter",
+                    message=f"{type(exc).__name__}: {exc}",
+                )
             finally:
                 rs = getattr(self, "_rooms", {}).get(room_id)
                 cur_sid = str(getattr(rs, "session_id", "") or "")
@@ -881,6 +1288,122 @@ class DarkFactoryAdapter(OpencodeAdapter):
                 self._active_turn_key = None
                 self._active_reinject_nudge = None
 
+            # A2-5.2: check settlement BEFORE classifying provider error.
+            settled_turn = self._is_turn_settled(turn_key, recorder.calls)
+            reinject_delay_s = 1.5
+            room_err = self._room_errors.get(room_id)
+            if not settled_turn and (room_err is not None or adapter_exc is not None):
+                if room_err is not None:
+                    cls, subtype = errors.classify(room_err)
+                    err_code = errors.extract_status_code(room_err)
+                    err_data = room_err.get("data") if isinstance(room_err.get("data"), dict) else {}
+                    err_msg = str(err_data.get("message") or room_err.get("name") or "")
+                else:
+                    cls, subtype = "MODEL_ERROR", "adapter"
+                    err_code = None
+                    err_msg = f"{type(adapter_exc).__name__}: {adapter_exc}"
+
+                if cls == "INFRA_TRANSIENT":
+                    attempt = self._transient_retries.get(turn_key, 0) + 1
+                    self._transient_retries[turn_key] = attempt
+                    base = _TRANSIENT_BACKOFF_S[min(attempt - 1, len(_TRANSIENT_BACKOFF_S) - 1)]
+                    jitter = 0.8 + 0.4 * float(self._rand())
+                    delay = round(base * jitter, 3)
+                    ra = errors.extract_retry_after_s(room_err, cap=300.0)
+                    if ra is not None and ra > delay:
+                        delay = float(ra)
+                    elapsed = self._transient_elapsed.get(turn_key, 0.0) + delay
+                    self._log_jsonl(
+                        "provider_error",
+                        turn_key,
+                        cls=cls,
+                        subtype=subtype,
+                        status_code=err_code,
+                        attempt=attempt,
+                        session=cur_sid or None,
+                        message=err_msg,
+                    )
+                    if elapsed > _TRANSIENT_TOTAL_CAP_S:
+                        await self._enter_or_update_pause(
+                            room_id, turn_key, "INFRA_FATAL", "transient_exhausted", tools, recorder.settled
+                        )
+                        return
+                    self._transient_elapsed[turn_key] = elapsed
+                    self._log_jsonl(
+                        "retry_scheduled",
+                        turn_key,
+                        cls=cls,
+                        subtype=subtype,
+                        status_code=err_code,
+                        attempt=attempt,
+                        delay_s=delay,
+                        session=cur_sid or None,
+                    )
+                    if not recorder.settled:
+                        await tools.no_reply("infra_retry")
+                    self._spawn_bg(
+                        self._delayed_infra_retry(
+                            delay,
+                            room_id,
+                            last,
+                            participants_msg,
+                            contacts_msg,
+                            tools_override=(tools if self._rest is None else None),
+                        )
+                    )
+                    return
+
+                if cls == "INFRA_FATAL":
+                    self._log_jsonl(
+                        "provider_error",
+                        turn_key,
+                        cls=cls,
+                        subtype=subtype,
+                        status_code=err_code,
+                        session=cur_sid or None,
+                        message=err_msg,
+                    )
+                    await self._enter_or_update_pause(
+                        room_id, turn_key, cls, subtype, tools, recorder.settled
+                    )
+                    return
+
+                if cls == "CONTEXT_OVERFLOW":
+                    self._log_jsonl(
+                        "provider_error",
+                        turn_key,
+                        cls=cls,
+                        subtype=subtype,
+                        status_code=err_code,
+                        session=cur_sid or None,
+                        message=err_msg,
+                    )
+                    self._force_fresh_session.add(room_id)
+                    self._context_rotation_rooms.add(room_id)
+                    self._log_jsonl("fresh_session", turn_key, cls=cls, subtype=subtype, session=cur_sid or None)
+                elif cls == "MODEL_ERROR":
+                    if room_err is not None:
+                        self._log_jsonl(
+                            "provider_error",
+                            turn_key,
+                            cls=cls,
+                            subtype=subtype,
+                            status_code=err_code,
+                            session=cur_sid or None,
+                            message=err_msg,
+                        )
+                    self._last_finish_length_rooms.discard(room_id)
+                    reinject_delay_s = 3.0
+                elif cls == "ABORTED":
+                    self._log_jsonl(
+                        "provider_error",
+                        turn_key,
+                        cls=cls,
+                        subtype=subtype,
+                        session=cur_sid or None,
+                        message=err_msg,
+                    )
+
             dec = self._run_outbox_hook(
                 "--turn-key",
                 turn_key,
@@ -889,17 +1412,36 @@ class DarkFactoryAdapter(OpencodeAdapter):
             )
             decision = dec.get("decision")
 
+            async def _maybe_finish_resume(settled_flag: bool) -> None:
+                self._transient_retries.pop(turn_key, None)
+                self._transient_elapsed.pop(turn_key, None)
+                if is_pause_probe:
+                    pause_doc = self._read_pause()
+                    self._clear_pause()
+                    since = _ts_to_epoch((pause_doc or {}).get("since"), float(self._now()))
+                    mins = max(0, int(round((float(self._now()) - since) / 60.0)))
+                    self._log_jsonl("resume", turn_key, session=cur_sid or None)
+                    notice = f"[INFRA] {self._seat} resumed after {mins} min"
+                    await self._post_notice(room_id, tools, notice, settled=settled_flag)
+
             if decision == "CONFIRMED":
+                self._log_jsonl("confirm", turn_key, session=cur_sid or None)
+                await _maybe_finish_resume(True)
+                self._log_jsonl("turn_end", turn_key, session=cur_sid or None)
                 return
 
             if decision == "DEFER_WAIT":
                 if not recorder.settled:
                     await tools.no_reply("deferred_job_waiting")
+                await _maybe_finish_resume(True)
+                self._log_jsonl("turn_end", turn_key, session=cur_sid or None)
                 return
 
             if decision == "SETTLE_NO_REPLY":
                 if not recorder.settled:
                     await tools.no_reply("slot_no_reply")
+                await _maybe_finish_resume(True)
+                self._log_jsonl("turn_end", turn_key, session=cur_sid or None)
                 return
 
             if decision in ("POST_SLOT", "EMERGENCY"):
@@ -911,12 +1453,26 @@ class DarkFactoryAdapter(OpencodeAdapter):
                         await self._post_via_tools(tools, to_target, msg)
                     else:
                         await self._post_unsolicited(room_id, to_target, msg)
+                    self._log_jsonl("emergency" if decision == "EMERGENCY" else "post", turn_key, session=cur_sid or None)
                     if commit:
                         self._run_outbox_hook("--confirm", commit)
+                        self._log_jsonl("confirm", turn_key, session=cur_sid or None)
+                if decision == "POST_SLOT":
+                    await _maybe_finish_resume(True)
+                self._log_jsonl("turn_end", turn_key, session=cur_sid or None)
                 return
 
             if decision == "REINJECT":
+                self._log_jsonl("reinject", turn_key, delay_s=reinject_delay_s, session=cur_sid or None)
                 if not recorder.settled:
                     await tools.no_reply("reinject_pending")
-                self._spawn_bg(self._delayed_reinject(room_id, last, participants_msg, contacts_msg))
+                self._spawn_bg(
+                    self._delayed_reinject(
+                        room_id,
+                        last,
+                        participants_msg,
+                        contacts_msg,
+                        delay_s=reinject_delay_s,
+                    )
+                )
                 return

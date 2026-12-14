@@ -43,6 +43,15 @@ def _budget():
     return float((read_json(_config_path(), {}) or {}).get("turn_budget_s", 1200))
 
 
+def _defer_cap():
+    raw = (read_json(_config_path(), {}) or {}).get("defer_cap", 3)
+    try:
+        val = int(raw)
+        return val if val >= 0 else 3
+    except (TypeError, ValueError):
+        return 3
+
+
 # allowlisted commands: exact argv prefix -> (seats, timeout, job mode). Never content-scanned.
 ALLOW = [(["bin/turn", "begin"], None, 120, False), (["bin/turn", "commit"], None, 120, False),
          (["bin/turn", "ctx"], None, 30, False),
@@ -1078,14 +1087,15 @@ def job(words, timeout, banner=""):
         left_turn = _budget() - 60 - (time.time() - began)
         if left_turn <= 0:
             key = (read_json(os.path.join(STATE, "turn", f"{SEAT}.json"), {}) or {}).get("key", "")
-            if outbox.count(SEAT, "defers", key) >= 3:      # bounded: 3 deferrals per KEY, then give up
+            d_cap = _defer_cap()
+            if outbox.count(SEAT, "defers", key) >= d_cap:  # bounded by trusted config defer_cap
                 child = (read_json(os.path.join(jd, "child.json"), {}) or {}).get("pgid")
                 for g in (child, m.get("pgid")):
                     if g:
                         kill_group(g)
                 m.update(done=True, rc=124, delivered=True, lost=True)
                 write_json(meta_p, m)
-                out(f"EXIT: 124  JOB: {jid}  the job outlived 3 turn budgets — commit BLOCKED/ESCALATE (NO_PROGRESS) now.", 124)
+                out(f"EXIT: 124  JOB: {jid}  the job outlived {d_cap} turn budgets — commit BLOCKED/ESCALATE (NO_PROGRESS) now.", 124)
             outbox.bump(SEAT, "defers", key)
             write_json(os.path.join(STATE, "defer", f"{SEAT}.json"), {"jid": jid, "since": time.time(), "key": key})
             # OUTCOME must stay the first line: no banner here (re-audit M5.2)

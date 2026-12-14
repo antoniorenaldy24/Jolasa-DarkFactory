@@ -2634,6 +2634,10 @@ def cmd_commit(argv: list[str]) -> tuple[str, int]:
                 raise RefusedError(
                     f"test-preflight receipt {why_pf} for stage-{n} — run `bin/run tp -- bin/test-preflight {n}` before committing"
                 )
+            if pf.get("status") == "INFRA":
+                raise RefusedError(
+                    f"test-preflight INFRA (docker): not a test defect — rerun bin/run tp -- bin/test-preflight {n}"
+                )
             if pf.get("status") not in ("OK", "PARTIAL"):
                 reasons_s = "; ".join(str(r) for r in (pf.get("reasons") or [])[:4])
                 raise RefusedError(
@@ -3144,11 +3148,14 @@ def cmd_ctx() -> tuple[str, int]:
     return "\n".join(lines), 0
 
 
-def cmd_emergency() -> tuple[str, int]:
+def cmd_emergency(reason_override: str | None = None, evidence_override: str | None = None) -> tuple[str, int]:
     if seatctx.seat_context() is not None:
         raise RefusedError("bin/turn emergency is hook-only and forbidden in seat context")
     if seatctx.trusted_env("DF_HOOK") != "1":
         raise RefusedError("bin/turn emergency requires DF_HOOK=1 (adapter hook only)")
+    if reason_override is not None and reason_override not in ("NO_PROGRESS", "INFRA"):
+        raise RefusedError(f"unsupported emergency reason_override={reason_override!r}")
+    eff_reason = reason_override or "NO_PROGRESS"
     repo = _repo()
     seat = _seat()
 
@@ -3172,25 +3179,28 @@ def cmd_emergency() -> tuple[str, int]:
         case = turn.get("case", "")
 
         if seat == "core-builder":
+            ev_line = evidence_override or f"Emergency close after re-inject cap on {wo}"
             _, target, text = _commit_event(
-                repo, seat, key, "E", n, wo, k, "BLOCKED", "NO_PROGRESS",
-                route_for("BLOCKED"), [], [f"Emergency close after re-inject cap on {wo}"],
+                repo, seat, key, "E", n, wo, k, "BLOCKED", eff_reason,
+                route_for("BLOCKED"), [], [ev_line],
                 empty=True, extra_env={"DF_HOOK": "1"},
             )
             return _format_send(target, text), 0
 
         if seat == "gate-verifier":
+            ev_line = evidence_override or f"Emergency close after re-inject cap on {wo}"
             _, target, text = _commit_event(
-                repo, seat, key, "E", n, wo, k, "ESCALATE", "NO_PROGRESS",
-                route_for("ESCALATE"), [], [f"Emergency close after re-inject cap on {wo}"],
+                repo, seat, key, "E", n, wo, k, "ESCALATE", eff_reason,
+                route_for("ESCALATE"), [], [ev_line],
                 empty=True, extra_env={"DF_HOOK": "1"},
             )
             return _format_send(target, text), 0
 
         if seat == "craft-reviewer":
+            ev_line = evidence_override or "Emergency craft-review auto-approval after re-inject cap (functional gate already passed)"
             _, target, text = _commit_event(
-                repo, seat, key, "E", n, "CRAFT", 1, "CRAFT_APPROVED", "NO_PROGRESS",
-                route_for("CRAFT_APPROVED"), [], ["Emergency craft-review auto-approval after re-inject cap (functional gate already passed)"],
+                repo, seat, key, "E", n, "CRAFT", 1, "CRAFT_APPROVED", eff_reason,
+                route_for("CRAFT_APPROVED"), [], [ev_line],
                 empty=True, extra_env={"DF_HOOK": "1"},
             )
             return _format_send(target, text), 0
@@ -3230,9 +3240,10 @@ def cmd_emergency() -> tuple[str, int]:
                                                                 exact=bool(turn.get("dispatch_source"))))
                 paths.append(disp_rel)
             to = route_for("STAGE_BLOCKED", st_block["dispatch_author"])
+            ev_line = evidence_override or f"Emergency DISPATCH close on stage {n} after re-inject cap"
             _, target, text = _commit_event(
                 repo, seat, key, "E", n, "BLOCKED", 1, "STAGE_BLOCKED", "INFRA",
-                to, paths, [f"Emergency DISPATCH close on stage {n} after re-inject cap"],
+                to, paths, [ev_line],
                 extra_env={"DF_HOOK": "1"},
             )
             return _format_send(target, text), 0
@@ -3242,6 +3253,12 @@ def cmd_emergency() -> tuple[str, int]:
             st = stages.get(n)
             if not st or st.get("status") != "OPEN":
                 raise RefusedError(f"stage {n} is not OPEN for emergency")
+            if eff_reason == "INFRA":
+                ev_line = evidence_override or f"Emergency INFRA blocker on stage {n}"
+                _, target, text = _auto_block_stage(
+                    repo, st, key, "E", "INFRA", [ev_line], extra_env={"DF_HOOK": "1"}
+                )
+                return _format_send(target, text), 0
             _, target, text = _auto_protocol_reissue(
                 repo, st, events, key, "E", "Emergency lead re-issue", extra_env={"DF_HOOK": "1"}
             )
