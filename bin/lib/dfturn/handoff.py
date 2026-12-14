@@ -11,6 +11,7 @@ sections. Guarantees:
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -20,8 +21,118 @@ from typing import Any
 from dfref.paths import state_dir
 from dfturn import plan, protocol, scorelab, secretscan
 
-MAX_HANDOFF_CHARS = 24000
-TRUNC_NOTICE = "\n...[handoff truncated at 24000 chars; full artifacts in repo]"
+MAX_PART_CHARS = 20000
+MAX_PARTS = 12
+HEADER_RESERVE = 200
+WINDOW = MAX_PART_CHARS - HEADER_RESERVE
+MAX_HANDOFF_CHARS = MAX_PARTS * WINDOW
+TRUNC_NOTICE = "\n...[handoff truncated at {n} chars; full artifacts in repo]"
+HEADER_RX = re.compile(
+    r"^\[HANDOFF_PART (\d{1,2})/(\d{1,2}) KEY=(\S{1,120}) COMMIT=([0-9a-f]{7}) SHA=([0-9a-f]{16}) LEN=(\d{1,6})\]$"
+)
+
+
+class PartError(ValueError):
+    """Raised when multi-part handoff reassembly fails integrity checks."""
+
+
+def _cap_to(full: str, limit: int) -> str:
+    if len(full) <= limit:
+        return full
+    notice = TRUNC_NOTICE.format(n=limit)
+    cut = full[: limit - len(notice)]
+    if "\n" in cut:
+        cut = cut.rsplit("\n", 1)[0]
+    return cut + notice
+
+
+def _boundary(full: str, a: int, b: int) -> int:
+    j = full.rfind("\n", a + 1, b + 1)
+    first = j
+    while j > a:
+        if not full[j - 1].isspace():
+            return j
+        j = full.rfind("\n", a + 1, j)
+    return first
+
+
+def _chunks(text: str) -> list[str]:
+    payloads: list[str] = []
+    a = 0
+    while a < len(text):
+        b = min(a + WINDOW, len(text))
+        if b < len(text):
+            cut = _boundary(text, a, b)
+            if cut > a:
+                b = cut
+        payloads.append(text[a:b])
+        a = b
+    return payloads
+
+
+def plan_parts(full: str) -> tuple[str, list[str]]:
+    """Return (text actually sent, payloads) capped to at most MAX_PARTS parts (P8)."""
+    text = _cap_to(full, MAX_PARTS * WINDOW)
+    payloads = _chunks(text)
+    while len(payloads) > MAX_PARTS:
+        text = _cap_to(full, sum(len(p) for p in payloads[:MAX_PARTS]) - 1)
+        payloads = _chunks(text)
+    return text, payloads
+
+
+def split_handoff_parts(full: str, *, turn_key: str, commit_sha: str) -> list[str]:
+    if len(full) <= MAX_PART_CHARS:
+        return [full]
+    text, payloads = plan_parts(full)
+    digest = hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
+    m = len(payloads)
+    return [
+        f"[HANDOFF_PART {i}/{m} KEY={turn_key} COMMIT={commit_sha[:7]} SHA={digest} LEN={len(p)}]\n{p}"
+        for i, p in enumerate(payloads, 1)
+    ]
+
+
+def parse_part(text: str) -> dict[str, Any] | None:
+    if not isinstance(text, str):
+        return None
+    head, sep, payload = text.partition("\n")
+    mt = HEADER_RX.match(head)
+    if not mt or not sep:
+        return None
+    i_s, m_s, key, commit, digest, ln_s = mt.groups()
+    i, m, ln = int(i_s), int(m_s), int(ln_s)
+    if not (1 <= i <= m <= MAX_PARTS) or m < 2:
+        return None
+    return {"i": i, "m": m, "key": key, "commit": commit, "sha": digest, "len": ln, "payload": payload}
+
+
+def reassemble(parts: list[str]) -> str:
+    if not parts:
+        raise PartError("empty parts")
+    got: dict[int, str] = {}
+    ident = None
+    for t in parts:
+        p = parse_part(t)
+        if p is None:
+            raise PartError("not a handoff part")
+        k = (p["key"], p["commit"], p["sha"], p["m"])
+        if ident is None:
+            ident = k
+        elif k != ident:
+            raise PartError("mixed handoff identities")
+        if len(p["payload"]) != p["len"]:
+            raise PartError(f"part {p['i']} length {len(p['payload'])} != LEN {p['len']}")
+        if p["i"] in got and got[p["i"]] != p["payload"]:
+            raise PartError(f"conflicting duplicate of part {p['i']}")
+        got[p["i"]] = p["payload"]
+    m = ident[3]
+    missing = [i for i in range(1, m + 1) if i not in got]
+    if missing:
+        raise PartError(f"missing parts {missing}")
+    full = "".join(got[i] for i in range(1, m + 1))
+    if hashlib.sha256(full.encode("utf-8")).hexdigest()[:16] != ident[2]:
+        raise PartError("sha mismatch")
+    return full
 _HEADER_KEY_SET = set(protocol.HEADER_KEYS) | {"VIA"}
 
 HANDOFF_ACTIONS = {
@@ -244,10 +355,13 @@ def format_test_defect_handoff(
             f"Product failures (note only — not test defects; re-evaluated after test fix, {len(product_failures)}):"
         )
         for pf in product_failures:
-            frames = pf.get("test_frames") or []
-            loc = str(frames[-1]) if frames else str(pf.get("nodeid") or "unknown")
-            msg = " ".join(str(pf.get("message") or "").splitlines()).strip()
-            lines.append(f"  - {loc} ({pf.get('nodeid', '?')}): {msg}")
+            exc_cls = str(pf.get("exc_class") or pf.get("exc_type") or pf.get("exception") or "").strip()
+            if not exc_cls:
+                raw_m = str(pf.get("message") or "").strip()
+                m_cls = re.match(r"^([A-Za-z_][A-Za-z0-9_.]*(?:Error|Exception|Failure))\b", raw_m)
+                exc_cls = m_cls.group(1) if m_cls else "Failure"
+            nodeid = str(pf.get("nodeid") or "unknown")
+            lines.append(f"  - {exc_cls} on {nodeid}")
     return lines
 
 
@@ -299,13 +413,8 @@ def sanitize_handoff(text: str) -> str:
     # 4. Belt-and-suspenders second scan after transformations.
     if secretscan.scan(clean, config=True):
         clean = secretscan.redact(clean, config=True).replace("@", "\uff20")
-    # 5. Enforce 24,000-char cap cleanly.
-    if len(clean) > MAX_HANDOFF_CHARS:
-        limit = MAX_HANDOFF_CHARS - len(TRUNC_NOTICE)
-        cut = clean[:limit]
-        if "\n" in cut:
-            cut = cut.rsplit("\n", 1)[0]
-        clean = cut + TRUNC_NOTICE
+    # 5. Enforce multi-part plan_parts() cap cleanly (K11a.1).
+    clean, _ = plan_parts(clean)
     return clean
 
 

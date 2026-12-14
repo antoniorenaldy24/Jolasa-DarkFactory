@@ -11,6 +11,7 @@ Python 3.10.12 compatible, stdlib only.
 """
 from dataclasses import dataclass
 import os
+import re
 from typing import Dict, Iterable, List, Optional, Tuple
 
 SEATS = ("lead-architect", "core-builder", "gate-verifier", "craft-reviewer")
@@ -206,27 +207,30 @@ def has_trusted_tool_ancestor(rel_tools: Iterable[str]) -> bool:
     for anc in _ancestors_from(os.getpid()):
         if anc == ctx.launcher_pid:
             break
+        try:
+            exe_path = os.readlink(f"/proc/{anc}/exe")
+        except OSError:
+            continue
+        exe_base = os.path.basename(exe_path)
+        if not re.match(r"^python(?:\d+(?:\.\d+)*)?$", exe_base):
+            continue
         argv = _read_cmdline(anc)
-        if not argv:
+        if len(argv) < 2:
             continue
         script_tok = None
-        b0 = os.path.basename(argv[0])
-        if b0.startswith("python"):
-            j = 1
-            while j < len(argv):
-                tok = argv[j]
-                if tok in ("-c", "-m", "--"):
-                    break
-                if tok.startswith("-"):
-                    if tok in ("-W", "-X", "-Q") and j + 1 < len(argv):
-                        j += 2
-                    else:
-                        j += 1
-                    continue
-                script_tok = tok
+        j = 1
+        while j < len(argv):
+            tok = argv[j]
+            if tok in ("-c", "-m", "--"):
                 break
-        else:
-            script_tok = argv[0]
+            if tok.startswith("-"):
+                if tok in ("-W", "-X", "-Q") and j + 1 < len(argv):
+                    j += 2
+                else:
+                    j += 1
+                continue
+            script_tok = tok
+            break
         if not script_tok:
             continue
         cand = script_tok if os.path.isabs(script_tok) else os.path.join(repo_real, script_tok)

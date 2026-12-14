@@ -1,9 +1,11 @@
 import asyncio
 import base64
 import datetime
+import hashlib
 import json
 import os
 import random
+import re
 import subprocess
 import sys
 import time
@@ -40,10 +42,31 @@ except ImportError:
 from dfref.atomic import read_json, write_json
 from dfref.paths import SEATS, state_dir
 from dfturn import engine as df_engine
+from dfturn import handoff as df_handoff
 from dfturn import releasegate as df_releasegate
 from dfturn import errors
+from dfturn import protocol as df_protocol
 from dfturn import specfile as df_specfile, secretscan
 from dfturn.protocol import load_handle_map, matches_slot, resolve_band_handle
+
+_DEFAULT_HANDOFF_PART_TIMEOUT_S = 120.0
+
+
+def _split_for_send(message: str, *, turn_key: str = "", commit_sha: str = "") -> list[str]:
+    """Deterministically derive 1..M BAND parts from a full handoff message (K11a.2)."""
+    if len(message) <= df_handoff.MAX_PART_CHARS:
+        return [message]
+    hdr = df_protocol.parse_header(message)
+    raw_key = (turn_key or "").strip()
+    if not raw_key and hdr:
+        raw_key = str(hdr.get("key") or "")
+    tk = re.sub(r"\s+", "_", raw_key)[:120] or "HANDOFF"
+    raw_sha = (commit_sha or "").strip().lower()
+    if len(re.sub(r"[^0-9a-f]", "", raw_sha)) < 7 and hdr:
+        raw_sha = str(hdr.get("commit_sha") or "").strip().lower()
+    hex_only = re.sub(r"[^0-9a-f]", "", raw_sha)
+    sha7 = (hex_only + "0000000")[:7]
+    return df_handoff.split_handoff_parts(message, turn_key=tk, commit_sha=sha7)
 
 DENIED_TOOL_FRAGMENTS = (
     "create_chatroom",
@@ -392,7 +415,15 @@ class ToolCallRecorder:
         norm = _normalize_mentions(mentions)
         slot = self._guard_send_message(content, norm)
         out_content = slot["message"] if (slot and slot.get("message")) else content
-        res = await self._inner.send_message(out_content, mentions, attachment_ids=attachment_ids)
+        parts = _split_for_send(
+            out_content,
+            turn_key=str((slot.get("key") if slot else self._turn_key) or ""),
+            commit_sha=str((slot.get("commit") if slot else "") or ""),
+        )
+        res = None
+        for idx, part in enumerate(parts):
+            aids = attachment_ids if idx == 0 else None
+            res = await self._inner.send_message(part, mentions, attachment_ids=aids)
         self.calls.append({
             "name": "band_send_message",
             "args": {"content": out_content, "mentions": norm},
@@ -407,19 +438,41 @@ class ToolCallRecorder:
         self.settled = True
         return res
 
+    @staticmethod
+    def _part_arguments(call_args: dict[str, Any], part: str) -> dict[str, Any]:
+        out = dict(call_args)
+        if "content" in out or "message" not in out:
+            out["content"] = part
+        else:
+            out["message"] = part
+        return out
+
     async def execute_tool_call(self, name: str, arguments: dict[str, Any], *args: Any, **kwargs: Any) -> Any:
         if name == "send_failure" or name.endswith("_send_failure"):
             return await self.send_failure(arguments.get("message") or arguments.get("failure") or arguments)
         if any(frag in name for frag in MCP_DENIED_TOOL_FRAGMENTS):
             raise PermissionError(f"Tool {name} is denied by Dark Factory policy")
         call_args = arguments
-        if name in ("band_send_message", "send_message") or name.endswith("_band_send_message"):
+        slot = None
+        is_send = name in ("band_send_message", "send_message") or name.endswith("_band_send_message")
+        if is_send:
             content = arguments.get("content") or arguments.get("message") or ""
             slot = self._guard_send_message(content, _normalize_mentions(arguments.get("mentions")))
             call_args = self._verbatim_arguments(arguments, slot)
         elif name in ("band_no_reply", "no_reply") or name.endswith("_band_no_reply"):
             self._guard_no_reply()
-        res = await self._inner.execute_tool_call(name, call_args, *args, **kwargs)
+        if is_send:
+            full_msg = call_args.get("content") or call_args.get("message") or ""
+            parts = _split_for_send(
+                full_msg,
+                turn_key=str((slot.get("key") if slot else self._turn_key) or ""),
+                commit_sha=str((slot.get("commit") if slot else "") or ""),
+            )
+            res = None
+            for part in parts:
+                res = await self._inner.execute_tool_call(name, self._part_arguments(call_args, part), *args, **kwargs)
+        else:
+            res = await self._inner.execute_tool_call(name, call_args, *args, **kwargs)
         self._record_if_settlement(name, call_args)
         return res
 
@@ -429,13 +482,26 @@ class ToolCallRecorder:
         if any(frag in name for frag in MCP_DENIED_TOOL_FRAGMENTS):
             raise PermissionError(f"Tool {name} is denied by Dark Factory policy")
         call_args = arguments
-        if name in ("band_send_message", "send_message") or name.endswith("_band_send_message"):
+        slot = None
+        is_send = name in ("band_send_message", "send_message") or name.endswith("_band_send_message")
+        if is_send:
             content = arguments.get("content") or arguments.get("message") or ""
             slot = self._guard_send_message(content, _normalize_mentions(arguments.get("mentions")))
             call_args = self._verbatim_arguments(arguments, slot)
         elif name in ("band_no_reply", "no_reply") or name.endswith("_band_no_reply"):
             self._guard_no_reply()
-        res = await self._inner.execute_tool_call_structured(name, call_args, *args, **kwargs)
+        if is_send:
+            full_msg = call_args.get("content") or call_args.get("message") or ""
+            parts = _split_for_send(
+                full_msg,
+                turn_key=str((slot.get("key") if slot else self._turn_key) or ""),
+                commit_sha=str((slot.get("commit") if slot else "") or ""),
+            )
+            res = None
+            for part in parts:
+                res = await self._inner.execute_tool_call_structured(name, self._part_arguments(call_args, part), *args, **kwargs)
+        else:
+            res = await self._inner.execute_tool_call_structured(name, call_args, *args, **kwargs)
         self._record_if_settlement(name, call_args)
         return res
 
@@ -798,19 +864,213 @@ class DarkFactoryAdapter(OpencodeAdapter):
                     raise
                 await asyncio.sleep(delays[idx])
 
-    async def _post_via_tools(self, tools: Any, to_target: str, message: str) -> None:
+    async def _post_via_tools(
+        self,
+        tools: Any,
+        to_target: str,
+        message: str,
+        *,
+        turn_key: str = "",
+        commit: str = "",
+    ) -> None:
         hmap = load_handle_map()
         handle = resolve_band_handle(to_target, hmap)
         mentions = [{"handle": handle}] if handle else None
-        await self._retry_band_send(lambda: tools.send_message(message, mentions=mentions))
+        parts = _split_for_send(message, turn_key=turn_key, commit_sha=commit)
+        for part in parts:
+            await self._retry_band_send(lambda p=part: tools.send_message(p, mentions=mentions))
 
-    async def _post_unsolicited(self, room_id: str, to_target: str, message: str) -> None:
+    async def _post_unsolicited(
+        self,
+        room_id: str,
+        to_target: str,
+        message: str,
+        *,
+        turn_key: str = "",
+        commit: str = "",
+    ) -> None:
         rest = self.require_rest_client(self._rest)
         hmap = load_handle_map()
         handle = resolve_band_handle(to_target, hmap)
         mentions = [ChatMessageRequestMentionsItem(handle=handle)] if handle else []
-        req = ChatMessageRequest(content=message, mentions=mentions)
-        await self._retry_band_send(lambda: rest.agent_api_messages.create_agent_chat_message(room_id, message=req))
+        parts = _split_for_send(message, turn_key=turn_key, commit_sha=commit)
+        for part in parts:
+            req = ChatMessageRequest(content=part, mentions=mentions)
+            await self._retry_band_send(
+                lambda r=req: rest.agent_api_messages.create_agent_chat_message(room_id, message=r)
+            )
+
+    def _handoff_part_timeout_s(self) -> float:
+        raw = self._cfg().get("handoff_part_timeout_s", _DEFAULT_HANDOFF_PART_TIMEOUT_S)
+        try:
+            val = float(raw)
+            return val if val > 0 else _DEFAULT_HANDOFF_PART_TIMEOUT_S
+        except (TypeError, ValueError):
+            return _DEFAULT_HANDOFF_PART_TIMEOUT_S
+
+    def _parts_dir(self) -> str:
+        return os.path.join(state_dir(), "inbox", f"{self._seat}-parts")
+
+    @staticmethod
+    def _safe_part_filename(key: str, commit7: str) -> str:
+        cleaned = re.sub(r"[^A-Za-z0-9._-]", "_", key)[:80]
+        h8 = hashlib.sha256(key.encode("utf-8")).hexdigest()[:8]
+        return f"{cleaned}-{h8}-{commit7}.json"
+
+    def _write_part_buffer(self, path: str, doc: dict[str, Any]) -> None:
+        d = os.path.dirname(path)
+        os.makedirs(d, mode=0o700, exist_ok=True)
+        tmp = f"{path}.{os.getpid()}.tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(doc, f, indent=2, sort_keys=True)
+            f.write("\n")
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, path)
+
+    def _ingest_handoff_part(
+        self,
+        *,
+        raw_content: str,
+        sender: str,
+        room_id: str,
+        message_id: str,
+        participants_msg: str | None,
+        contacts_msg: str | None,
+    ) -> tuple[str, str]:
+        """K11a.3 receiver buffer.
+        Returns (status, payload_or_reason):
+          - ("NOT_PART", raw_content)
+          - ("BUFFERED", "handoff_part_<i>_of_<M>")
+          - ("COMPLETE", full_reassembled_text)
+          - ("FAILED", reason)
+        """
+        parsed = df_handoff.parse_part(raw_content)
+        if parsed is None:
+            return "NOT_PART", raw_content
+        key = parsed["key"]
+        commit7 = parsed["commit"]
+        sha16 = parsed["sha"]
+        m = parsed["m"]
+        idx = parsed["i"]
+        if len(parsed["payload"]) != parsed["len"]:
+            self._log_jsonl("handoff_reassembly_failed", key, subtype="length_mismatch", message=f"part {idx}/{m}", extra={"part": idx, "total": m})
+            return "FAILED", "length_mismatch"
+
+        buf_path = os.path.join(self._parts_dir(), self._safe_part_filename(key, commit7))
+        existing = read_json(buf_path, None)
+        if isinstance(existing, dict):
+            same_id = (
+                existing.get("key") == key
+                and existing.get("commit") == commit7
+                and existing.get("sha") == sha16
+                and int(existing.get("m") or 0) == m
+            )
+            if not same_id:
+                self._log_jsonl("handoff_reassembly_failed", key, subtype="mixed_identities", message=f"part {idx}/{m}", extra={"part": idx, "total": m})
+                return "FAILED", "mixed_identities"
+            parts_map = dict(existing.get("parts") or {})
+            prev_raw = parts_map.get(str(idx))
+            if prev_raw is not None and prev_raw != raw_content:
+                self._log_jsonl("handoff_reassembly_failed", key, subtype="conflicting_duplicate", message=f"part {idx}/{m}", extra={"part": idx, "total": m})
+                return "FAILED", "conflicting_duplicate"
+            buf = dict(existing)
+            buf["parts"] = parts_map
+        else:
+            buf = {
+                "key": key,
+                "commit": commit7,
+                "sha": sha16,
+                "m": m,
+                "first_seen": round(float(self._now()), 3),
+                "sender": sender,
+                "room_id": room_id,
+                "message_id": message_id,
+                "participants_msg": participants_msg,
+                "contacts_msg": contacts_msg,
+                "parts": {},
+            }
+
+        buf["parts"][str(idx)] = raw_content
+        buf["last_message_id"] = message_id
+
+        if len(buf["parts"]) < m:
+            self._write_part_buffer(buf_path, buf)
+            return "BUFFERED", f"handoff_part_{idx}_of_{m}"
+
+        try:
+            full_text = df_handoff.reassemble(list(buf["parts"].values()))
+        except df_handoff.PartError as exc:
+            try:
+                os.unlink(buf_path)
+            except FileNotFoundError:
+                pass
+            self._log_jsonl("handoff_reassembly_failed", key, subtype="integrity", message=str(exc), extra={"part": idx, "total": m})
+            return "FAILED", str(exc)
+
+        try:
+            os.unlink(buf_path)
+        except FileNotFoundError:
+            pass
+        return "COMPLETE", full_text
+
+    async def _check_orphan_handoff_parts(self, *, tools_override: Any = None) -> list[str]:
+        """K11a.4: flush incomplete part buffers older than handoff_part_timeout_s exactly once."""
+        pdir = self._parts_dir()
+        if not os.path.isdir(pdir):
+            return []
+        now = float(self._now())
+        timeout_s = self._handoff_part_timeout_s()
+        flushed: list[str] = []
+        for fn in sorted(os.listdir(pdir)):
+            if not fn.endswith(".json"):
+                continue
+            full_p = os.path.join(pdir, fn)
+            buf = read_json(full_p, None)
+            if not isinstance(buf, dict):
+                continue
+            first_seen = float(buf.get("first_seen") or 0.0)
+            if (now - first_seen) < timeout_s:
+                continue
+            key = str(buf.get("key") or "")
+            commit7 = str(buf.get("commit") or "0000000")
+            m = int(buf.get("m") or 0)
+            parts_map = buf.get("parts") if isinstance(buf.get("parts"), dict) else {}
+            missing = [i for i in range(1, m + 1) if str(i) not in parts_map]
+            payload_chunks: list[str] = []
+            for i in range(1, m + 1):
+                raw_i = parts_map.get(str(i))
+                if raw_i is not None:
+                    p_i = df_handoff.parse_part(raw_i)
+                    if p_i is not None:
+                        payload_chunks.append(p_i["payload"])
+            miss_csv = ",".join(str(i) for i in missing)
+            notice = f"[HANDOFF_PARTS_MISSING {miss_csv}/{m} KEY={key} — full artifacts at COMMIT {commit7}]"
+            assembled = "".join(payload_chunks)
+            effective_body = f"{assembled}\n{notice}" if assembled else notice
+            try:
+                os.unlink(full_p)
+            except FileNotFoundError:
+                continue
+            self._log_jsonl("handoff_parts_missing", key, message=notice, extra={"missing": missing, "total": m, "commit": commit7})
+            room_id = str(buf.get("room_id") or self._load_room_id() or "")
+            if room_id:
+                synth = self._synthetic_message(
+                    room_id,
+                    {
+                        "sender": str(buf.get("sender") or ""),
+                        "message_id": str(buf.get("last_message_id") or buf.get("message_id") or f"orphan-{key}"),
+                        "body": effective_body,
+                    },
+                )
+                await self._run_internal_reinject(
+                    room_id,
+                    synth,
+                    participants_msg=buf.get("participants_msg"),
+                    contacts_msg=buf.get("contacts_msg"),
+                    tools_override=tools_override,
+                )
+            flushed.append(key)
+        return flushed
 
     def _spawn_bg(self, coro: Any) -> None:
         task = asyncio.create_task(coro)
@@ -1050,9 +1310,9 @@ class DarkFactoryAdapter(OpencodeAdapter):
                 commit = dec.get("commit")
                 if msg and to_target:
                     if tools_override is not None:
-                        await self._post_via_tools(tools_override, to_target, msg)
+                        await self._post_via_tools(tools_override, to_target, msg, turn_key=turn_key, commit=str(commit or ""))
                     elif self._rest is not None and room_id:
-                        await self._post_unsolicited(room_id, to_target, msg)
+                        await self._post_unsolicited(room_id, to_target, msg, turn_key=turn_key, commit=str(commit or ""))
                     if commit:
                         self._run_outbox_hook("--confirm", commit)
             return "expired"
@@ -1098,6 +1358,16 @@ class DarkFactoryAdapter(OpencodeAdapter):
                     "",
                     cls="MODEL_ERROR",
                     subtype="pause_probe",
+                    message=f"{type(exc).__name__}: {exc}",
+                )
+            try:
+                await self._check_orphan_handoff_parts()
+            except Exception as exc:
+                self._log_jsonl(
+                    "provider_error",
+                    "",
+                    cls="MODEL_ERROR",
+                    subtype="handoff_orphan_check",
                     message=f"{type(exc).__name__}: {exc}",
                 )
             rec = read_json(defer_path)
@@ -1304,7 +1574,13 @@ class DarkFactoryAdapter(OpencodeAdapter):
             msg = slot.get("message") or ""
             commit = slot.get("commit")
             if msg and to_target:
-                await self._post_unsolicited(room_id, to_target, msg)
+                await self._post_unsolicited(
+                    room_id,
+                    to_target,
+                    msg,
+                    turn_key=str(slot.get("key") or ""),
+                    commit=str(commit or ""),
+                )
                 if commit:
                     self._run_outbox_hook("--confirm", commit)
                     self._log_jsonl("sweep_post", str(slot.get("key") or ""))
@@ -1393,7 +1669,21 @@ class DarkFactoryAdapter(OpencodeAdapter):
                 last.metadata,
                 hmap,
             )
-            pre = self._run_preturn_hook(sender, last.id, last.content)
+            part_status, effective_content = self._ingest_handoff_part(
+                raw_content=last.content,
+                sender=sender,
+                room_id=room_id,
+                message_id=last.id,
+                participants_msg=participants_msg,
+                contacts_msg=contacts_msg,
+            )
+            if part_status == "BUFFERED":
+                await tools.no_reply(effective_content)
+                return
+            if part_status == "FAILED":
+                await tools.no_reply("handoff_reassembly_failed")
+                return
+            pre = self._run_preturn_hook(sender, last.id, effective_content)
             outcome = pre.get("outcome")
             turn_key = pre.get("turn_key") or ""
 
@@ -1405,7 +1695,13 @@ class DarkFactoryAdapter(OpencodeAdapter):
 
             if outcome == "SEND":
                 sent_msg = pre.get("message") or ""
-                await self._post_via_tools(tools, pre.get("to") or "", sent_msg)
+                await self._post_via_tools(
+                    tools,
+                    pre.get("to") or "",
+                    sent_msg,
+                    turn_key=turn_key,
+                    commit=str(pre.get("commit") or ""),
+                )
                 self._log_jsonl("post", turn_key)
                 if pre.get("commit"):
                     self._run_outbox_hook("--confirm", pre["commit"])
@@ -1676,9 +1972,9 @@ class DarkFactoryAdapter(OpencodeAdapter):
                 commit = dec.get("commit")
                 if msg and to_target:
                     if not recorder.settled:
-                        await self._post_via_tools(tools, to_target, msg)
+                        await self._post_via_tools(tools, to_target, msg, turn_key=turn_key, commit=str(commit or ""))
                     else:
-                        await self._post_unsolicited(room_id, to_target, msg)
+                        await self._post_unsolicited(room_id, to_target, msg, turn_key=turn_key, commit=str(commit or ""))
                     self._log_jsonl("emergency" if decision == "EMERGENCY" else "post", turn_key, session=cur_sid or None)
                     if commit:
                         self._run_outbox_hook("--confirm", commit)

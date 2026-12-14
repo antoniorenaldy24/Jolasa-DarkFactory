@@ -594,17 +594,34 @@ cmd_doctor() {
     fail "missing executable among df-execd / opencode / python / seat-launch"
   fi
 
-  # V1.3.6 B2 T8 (A2-5.9 / T8-17): warn if host config/manifest/profile files are writable by current (seat) UID
+  # V1.3.6 B3 T11'a (K11a.8): verify all 12 root-owned host files and host directory sticky protection
   local writable_host=()
-  for hf in config.json manifest.sha256 opencode-lead-architect.json opencode-core-builder.json opencode-gate-verifier.json opencode-craft-reviewer.json; do
+  for hf in config.json manifest.sha256 profile.json handles.json base-images.txt opencode-lead-architect.json opencode-core-builder.json opencode-gate-verifier.json opencode-craft-reviewer.json factory-ctl seat-launch df-execd; do
     if [[ -f "${HOST_DIR}/${hf}" && -w "${HOST_DIR}/${hf}" ]]; then
       writable_host+=("$hf")
     fi
   done
+  local dir_insecure=0
+  if [[ -d "$HOST_DIR" && -w "$HOST_DIR" ]]; then
+    local dir_uid dir_mode_oct
+    dir_uid="$(stat -c '%u' "$HOST_DIR" 2>/dev/null || echo 1000)"
+    dir_mode_oct="$(stat -c '%a' "$HOST_DIR" 2>/dev/null || echo 0)"
+    local sticky_ok=0
+    if [[ "$dir_uid" == "0" && "${#dir_mode_oct}" -eq 4 && "${dir_mode_oct:0:1}" =~ [1357] ]]; then
+      sticky_ok=1
+    fi
+    if [[ "$sticky_ok" -ne 1 ]]; then
+      dir_insecure=1
+    fi
+  fi
   if [[ "${#writable_host[@]}" -gt 0 ]]; then
-    warn "host files writable by seat UID: ${writable_host[*]} (harden via root-own in B3)"
-  else
-    ok "host config/manifest/profile files are not writable by seat UID"
+    warn "host files writable by seat UID: ${writable_host[*]} (run: sudo host/install.sh --harden)"
+  fi
+  if [[ "$dir_insecure" -eq 1 ]]; then
+    warn "host directory ${HOST_DIR} is writable by seat UID without root+sticky bit (run: sudo host/install.sh --harden)"
+  fi
+  if [[ "${#writable_host[@]}" -eq 0 && "$dir_insecure" -eq 0 ]]; then
+    ok "host directory and root-owned files hardened against seat UID writes"
   fi
 
   # V1.3.6 B2 T8 (A2-8.6 / T8-15): probe live OpenCode servers without auth (200 -> FAIL, 401 -> OK)

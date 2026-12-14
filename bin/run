@@ -96,7 +96,7 @@ DENY_ALL = [(r"--no-verify", "hooks are mandatory"), (GIT_WRITE_TEXT, "git write
             (r"\b(pkill|killall)\b", "pkill/killall forbidden on shared host (bin/run manages timeouts and process groups)"),
             (r"\bkill\s+(?:-[A-Za-z0-9]+\s+)*-1\b", "broadcast kill forbidden"),
             # V1.3.4 Rehearsal 2: prevent seats wasting turns snooping factory docs/ref/self-tests via shell
-            (r"\b(?:FACTORY|FREEZE|STAGE2-INFRASTRUCTURE-CONTRACT|V1\.2\.2-DISPOSITION|ADR-(?:TOPOLOGY-D|008-PARADIGM-S|009-MULTI-MODEL-PROFILES))\.md\b", "factory internal docs are off limits"),
+            (r"\b(?:FACTORY|FREEZE|STAGE2-INFRASTRUCTURE-CONTRACT|V1\.2\.2-DISPOSITION|ADR-(?:TOPOLOGY-D|008-PARADIGM-S|009-MULTI-MODEL-PROFILES|010-V136-CHAMPIONSHIP))\.md\b", "factory internal docs are off limits"),
             (r"(?<![A-Za-z0-9_/-])ref/(?:lib|bin|tests|mandates)\b", "factory reference tree is off limits"),
             (r"\btest_(?:gate_docker|topology_d|v134_[a-z0-9_]+|v133_[a-z0-9_]+|adapter_hooks|vendor_and_preflight|stage_init|hookcheck|turn_orchestration)\.py\b", "factory self-tests are off limits")]
 SEATS = ("lead-architect", "core-builder", "gate-verifier", "craft-reviewer")
@@ -248,13 +248,63 @@ def _own_tmpdir():
 def _expand_shell_vars(tok):
     home = os.environ.get("HOME", "")
     tmpdir = _own_tmpdir()
+    repo_real = os.path.realpath(REPO)
     out = tok
     if out.startswith("~"):
         out = os.path.expanduser(out)
-    for k, v in (("${HOME}", home), ("$HOME", home), ("${TMPDIR}", tmpdir), ("$TMPDIR", tmpdir)):
+    for k, v in (
+        ("${HOME}", home), ("$HOME", home),
+        ("${TMPDIR}", tmpdir), ("$TMPDIR", tmpdir),
+        ("${PWD}", repo_real), ("$PWD", repo_real),
+        ("${DF_REPO}", repo_real), ("$DF_REPO", repo_real),
+    ):
         if v:
             out = out.replace(k, v)
     return out
+
+
+_DYN_PREFIX_RX = re.compile(
+    r"(?:\$\([^)\n]*\)|`[^`\n]*`|\$\{[^}\n]+\}|\$[A-Za-z_][A-Za-z0-9_]*)/([A-Za-z0-9_./-]+)"
+)
+_KNOWN_EXPANDED_PREFIXES = ("$HOME/", "${HOME}/", "$TMPDIR/", "${TMPDIR}/")
+_FOR_LOOP_RX = re.compile(
+    r"^\s*for\s+([A-Za-z_][A-Za-z0-9_]*)\s+in\s+([^;\n]+?)\s*;\s*do\s+(.+?)\s*;\s*done\s*$",
+    re.DOTALL,
+)
+
+
+def _check_dynamic_prefix_paths(text):
+    """V1.3.6 B3 T11'a (K11a.6 F5/F7): deny unexpanded dynamic prefix ($VAR/${...}/$(...)/`...`)
+    when its literal suffix resolves to an EXISTING path inside FORBIDDEN_REPO_DIRS (or non-stage
+    verification/ for gate-verifier)."""
+    repo_real = os.path.realpath(REPO)
+    forbidden = list(FORBIDDEN_REPO_DIRS)
+    if SEAT == "core-builder":
+        forbidden.extend([".git", "verification"])
+    f_abs = {d: os.path.normpath(os.path.join(repo_real, d)) for d in forbidden}
+    ver_abs = os.path.normpath(os.path.join(repo_real, "verification"))
+    stage_rx = re.compile(r"^verification/stage-\d+(?:/.*)?$")
+
+    for m in _DYN_PREFIX_RX.finditer(text or ""):
+        full_m = m.group(0)
+        if full_m.startswith(_KNOWN_EXPANDED_PREFIXES):
+            continue
+        suffix = m.group(1).lstrip("/")
+        if not suffix:
+            continue
+        cand_abs = os.path.normpath(os.path.join(repo_real, suffix))
+        if not os.path.exists(cand_abs):
+            continue
+        cand_real = os.path.realpath(cand_abs)
+        for cp in (cand_abs, cand_real):
+            for d, d_abs in f_abs.items():
+                if _inside_dir(cp, d_abs):
+                    return f"factory internal path ({d}/) is off limits"
+            if SEAT == "gate-verifier" and _inside_dir(cp, ver_abs):
+                rel = os.path.relpath(cp, repo_real).replace("\\", "/")
+                if not stage_rx.fullmatch(rel):
+                    return "black-box isolation: the gate's own code is unreadable by gate-verifier"
+    return None
 
 
 def _unwrap_cmd(seg):
@@ -831,12 +881,37 @@ def _git_object_type(ref):
 
 
 def check_deny(words, pipeline):
+    if pipeline is not None:
+        m_for = _FOR_LOOP_RX.match(pipeline.strip())
+        if m_for:
+            loop_var = m_for.group(1)
+            raw_items = m_for.group(2).strip().split()
+            loop_body = m_for.group(3).strip()
+            if raw_items and all(re.fullmatch(r"\d+", it) for it in raw_items):
+                var_rx = re.compile(rf"\$\{{{re.escape(loop_var)}\}}|\${re.escape(loop_var)}(?![A-Za-z0-9_])")
+                for lit in raw_items:
+                    expanded = var_rx.sub(lit, loop_body)
+                    why = check_deny(None, expanded)
+                    if why:
+                        return why
+                return None
     text = pipeline if pipeline is not None else " ".join(words)
     for rx, why in DENY_ALL + DENY_SEAT.get(SEAT, []):
         if re.search(rx, text):
             return why
+    why = _check_dynamic_prefix_paths(text)
+    if why:
+        return why
     base_segs = segments(_strip_heredocs(pipeline)) if pipeline is not None else [words]
     segs = _expand_nested_shell_segs(base_segs)
+    # V1.3.6 B3 T11'a (K11a.6 F6): also run DENY_SEAT on shlex-dequoted tokens per segment
+    seat_denies = DENY_SEAT.get(SEAT, [])
+    if seat_denies:
+        for seg in segs:
+            dequoted = " ".join(seg)
+            for rx, why in seat_denies:
+                if re.search(rx, dequoted):
+                    return why
     why = _check_hook_and_escape(segs)
     if why:
         return why

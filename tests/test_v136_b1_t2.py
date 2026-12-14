@@ -518,7 +518,7 @@ def test_t2_03_mixed_run_routes_escalate_test_defect_and_handoff_lists_10_and_5(
         assert d["test_frames"][-1] in ho_text
         assert d["message"].splitlines()[0][:40] in ho_text
     for pf in m["product_failures"]:
-        assert pf["test_frames"][-1] in ho_text
+        assert f"{pf['exc_class']} on {pf['nodeid']}" in ho_text
 
 
 # T2-04 [U, G->G guard]

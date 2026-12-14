@@ -1,0 +1,12 @@
+{
+ "schema": "df.b3.harden_plan/1",
+ "rule": "host/install.sh --harden (root only). Exact end state of the install target; T11a-14 checks the --dry-run plan text against this table, the validator checks the real end state in a user namespace (G3-13).",
+ "dir": {"path": ".", "owner": "root", "group": "<seat group>", "mode": "1775", "why": "seat UID keeps create/replace of its OWN files (seats.env via switch-room mkstemp, run/), sticky bit stops rename/unlink of root-owned files"},
+ "root_files_0644": ["config.json", "manifest.sha256", "profile.json", "handles.json", "base-images.txt",
+                     "opencode-lead-architect.json", "opencode-core-builder.json", "opencode-gate-verifier.json", "opencode-craft-reviewer.json"],
+ "root_files_0755": ["factory-ctl", "seat-launch", "df-execd"],
+ "seat_owned": {"seats.env": "0600", "run/": "0755", "backup/": "unchanged"},
+ "doctor_ok_requires": ["no listed root file writable by the seat UID", "directory not writable by the seat UID OR (owner root AND sticky bit set)"],
+ "without_flag": "byte-identical behaviour and ownership to 8d5f3d0 (G->G)",
+ "non_root": "--harden without effective UID 0 -> exit 2, message names sudo, zero changes"
+}

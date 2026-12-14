@@ -160,10 +160,10 @@ def test_handoff_cap_24000_chars_and_preserves_single_header(tmp_path):
     repo = _init_repo(tmp_path)
     huge_reqs = "\n".join(
         f'REQ-{i:03d} | NEW | {"X" * 300} | {"Y" * 200} | "quote {i}"'
-        for i in range(1, 90)
+        for i in range(1, 520)
     )
     ledger = f"INTERFACE: http\nHEALTH: /health\nREQUEST_LIMIT: none\nCONCURRENCY_LIMIT: none\n{huge_reqs}\n"
-    wo_md = "WO-01 | " + ",".join(f"REQ-{i:03d}" for i in range(1, 90)) + " | big wo | stage-1/app.py\n"
+    wo_md = "WO-01 | " + ",".join(f"REQ-{i:03d}" for i in range(1, 520)) + " | big wo | stage-1/app.py\n"
     sha = _commit_files(
         repo,
         "lead-architect",
@@ -172,7 +172,7 @@ def test_handoff_cap_24000_chars_and_preserves_single_header(tmp_path):
         {"plan/stage-1/ledger.md": ledger, "plan/stage-1/wo.md": wo_md},
     )
     ho = handoff.build_handoff(repo, sha, 1, "TESTS", "WRITE_TESTS", "NONE")
-    assert len(ho) <= 24000
+    assert len(ho) <= handoff.MAX_HANDOFF_CHARS
     assert "truncated" in ho.lower()
     base = protocol.format_message("@gate-verifier", 1, "TESTS", 1, sha, "plan/stage-1/ledger.md", "WRITE_TESTS", "NONE", ["ok"])
     full = handoff.attach_handoff(base, ho)

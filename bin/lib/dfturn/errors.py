@@ -47,6 +47,8 @@ VALID_EVENTS = frozenset({
     "queue_stop",
     "final_report",
     "preflight_infra",
+    "handoff_reassembly_failed",
+    "handoff_parts_missing",
 })
 
 DEFAULT_JSONL_MAX_BYTES = 10 * 1024 * 1024  # 10 MiB
