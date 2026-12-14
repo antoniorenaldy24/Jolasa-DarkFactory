@@ -382,12 +382,26 @@ def base_wo_id(wo_id: str) -> str:
     return re.sub(r"\.r\d+[a-c]$", "", wo_id)
 
 
+VERDICT_SAFE_METRIC_KEYS = frozenset({
+    "tests_total",
+    "tests_failed",
+    "failing_reqs",
+    "requests_seen",
+    "mutants",
+    "mutation",
+    "mutant_details",
+    "organizer_checks_ok",
+    "ui_audit",
+    "durations_s",
+})
+
+
 def _verdict_safe_metrics(metrics):
-    """Strip verifier test-path identifiers from review/VERDICT.md frontmatter (core-builder reads
-    VERDICT.md on REPAIR; full failing_ids and failing_tests_by_req stay in receipts/*.json)."""
+    """Strict whitelist of black-box metrics for review/VERDICT.md frontmatter (core-builder reads
+    VERDICT.md on REPAIR; test-path/nodeid diagnostics stay strictly inside receipts/*.json)."""
     if not isinstance(metrics, dict):
         return metrics
-    return {k: v for k, v in metrics.items() if k not in ("failing_ids", "failing_tests_by_req")}
+    return {k: v for k, v in metrics.items() if k in VERDICT_SAFE_METRIC_KEYS}
 
 
 def render_verdict_frontmatter(receipt: dict, receipt_copy_rel: str) -> str:

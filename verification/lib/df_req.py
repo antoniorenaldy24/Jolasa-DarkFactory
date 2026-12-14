@@ -18,8 +18,6 @@ def pytest_addoption(parser):
     grp.addoption("--df-req-report", action="store", default="", help="Path to write JSON collection report")
 
 
-def pytest_configure(config):
-    config.addinivalue_line("markers", "req(*ids): associate test with one or more REQ-xx IDs")
 
 
 def _stage_num(item) -> int:
@@ -107,6 +105,18 @@ _ACTIVE_TEST_ID: str | None = None
 _ORIG_SESSION_REQUEST = getattr(requests.Session, "request", None)
 
 
+def _default_request_timeout(default: float = 10.0) -> float:
+    raw = os.environ.get("DF_REQUEST_LIMIT", "").strip()
+    if raw:
+        try:
+            val = float(raw)
+            if val > 0:
+                return val
+        except ValueError:
+            pass
+    return default
+
+
 def _patched_session_request(self, method, url, **kwargs):
     tid = _ACTIVE_TEST_ID
     if tid:
@@ -117,11 +127,12 @@ def _patched_session_request(self, method, url, **kwargs):
             merged = dict(hdrs) if isinstance(hdrs, dict) else {}
             merged["X-DF-Test-Id"] = tid
             kwargs["headers"] = merged
-    kwargs.setdefault("timeout", getattr(self, "_df_timeout", 10.0))
+    kwargs.setdefault("timeout", getattr(self, "_df_timeout", _default_request_timeout()))
     return _ORIG_SESSION_REQUEST(self, method, url, **kwargs)
 
 
 def pytest_configure(config) -> None:
+    config.addinivalue_line("markers", "req(*ids): associate test with one or more REQ-xx IDs")
     if _ORIG_SESSION_REQUEST is not None and getattr(requests.Session, "request", None) is not _patched_session_request:
         requests.Session.request = _patched_session_request
 
@@ -145,7 +156,7 @@ def _df_track_active_test_id(request):
 class _TimedSession(requests.Session):
     def __init__(self, test_id: str, timeout: float = 10.0) -> None:
         super().__init__()
-        self._df_timeout = timeout
+        self._df_timeout = _default_request_timeout(default=timeout)
         self.headers["X-DF-Test-Id"] = test_id
 
     def request(self, method, url, **kwargs):

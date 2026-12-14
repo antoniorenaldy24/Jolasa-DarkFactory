@@ -277,6 +277,191 @@ def _sweep_run(run_id: str) -> None:
         subprocess.run(["docker", "network", "rm", *nets], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
+_TEST_FRAME_IN_RX = re.compile(r"(?m)^\S*(verification/stage-\d+/[^:\s]+):(\d+): in \S+")
+_TEST_FRAME_SETUP_RX = re.compile(
+    r"(?m)^\s*(?:file\s+)?\S*(verification/stage-\d+/[^:\s,]+)(?::(\d+)|,\s*line\s+(\d+))\s*$"
+)
+_EXC_PREFIX_RX = re.compile(r"^([A-Za-z_][\w.]*):\s*")
+_E_LINE_EXC_RX = re.compile(r"(?m)^E\s+([A-Za-z_][\w.]*):\s*")
+_FIXTURE_NOT_FOUND_RX = re.compile(r"fixture '[^']+' not found")
+_NAMED_EXC_RX = re.compile(r"\b([A-Za-z_][A-Za-z0-9_]*(?:Error|Exception|Failure))\b")
+
+
+def _extract_test_frames(text: str) -> list[str]:
+    frames: list[str] = []
+    seen: set[str] = set()
+    for m in _TEST_FRAME_IN_RX.finditer(text):
+        f = f"{m.group(1)}:{m.group(2)}"
+        if f not in seen:
+            seen.add(f)
+            frames.append(f)
+    if not frames:
+        for m in _TEST_FRAME_SETUP_RX.finditer(text):
+            ln = m.group(2) or m.group(3)
+            if ln:
+                f = f"{m.group(1)}:{ln}"
+                if f not in seen:
+                    seen.add(f)
+                    frames.append(f)
+    return frames
+
+
+def _extract_exc_class(kind: str, raw_msg: str, raw_text: str, attr_type: str | None) -> str:
+    combined = (raw_msg or "") + "\n" + (raw_text or "")
+    if _FIXTURE_NOT_FOUND_RX.search(combined):
+        return "FixtureLookupError"
+    m_pref = _EXC_PREFIX_RX.match((raw_msg or "").strip())
+    if m_pref:
+        return m_pref.group(1)
+    e_hits = _E_LINE_EXC_RX.findall(raw_text or "")
+    if e_hits:
+        return e_hits[-1]
+    e_msg_hits = _E_LINE_EXC_RX.findall(raw_msg or "")
+    if e_msg_hits:
+        return e_msg_hits[-1]
+    if kind == "collection_error":
+        m_named = _NAMED_EXC_RX.search(raw_text or "")
+        if m_named:
+            return m_named.group(1)
+        return attr_type or "CollectionError"
+    m_named = _NAMED_EXC_RX.search(combined)
+    if m_named:
+        return m_named.group(1)
+    if attr_type:
+        return attr_type
+    return "SetupError" if kind == "setup_error" else "AssertionError"
+
+
+def _compact_excerpt(raw_msg: str, raw_text: str, limit: int = 320) -> str:
+    body = (raw_text or raw_msg or "").replace("\r\n", "\n").strip()
+    clean = secretscan.redact(body, config=False)
+    if len(clean) <= limit:
+        return clean
+    if _FIXTURE_NOT_FOUND_RX.search(clean):
+        return clean[:limit]
+    return clean[-limit:]
+
+
+def _compact_message(kind: str, raw_msg: str, raw_text: str, limit: int = 320) -> str:
+    msg = (raw_msg or "").replace("\r\n", "\n").strip()
+    if kind == "collection_error" and msg.lower() == "collection failure" and (raw_text or "").strip():
+        lines = [ln.strip() for ln in raw_text.replace("\r\n", "\n").splitlines() if ln.strip()]
+        e_lines = [ln[1:].strip() for ln in lines if ln.startswith("E ") or ln.startswith("E\t")]
+        detail = e_lines[-1] if e_lines else lines[0]
+        msg = f"collection failure: {detail}"
+    elif not msg and raw_text:
+        lines = [ln.strip() for ln in raw_text.replace("\r\n", "\n").splitlines() if ln.strip()]
+        msg = lines[-1] if lines else ""
+    clean = secretscan.redact(msg, config=False)
+    return clean[:limit]
+
+
+def _parse_junit_details(xml_path: str) -> list[dict]:
+    if not os.path.isfile(xml_path):
+        return []
+    try:
+        tree = ET.parse(xml_path)
+    except ET.ParseError:
+        return []
+    root = tree.getroot()
+    entries: list[dict] = []
+    for tc in root.iter("testcase"):
+        cls = tc.attrib.get("classname", "")
+        name = tc.attrib.get("name", "")
+        nid = f"{cls}::{name}" if cls else name
+        fail = tc.find("failure")
+        err = tc.find("error")
+        node = fail if fail is not None else err
+        if node is None:
+            continue
+        raw_msg = (node.attrib.get("message") or "").strip()
+        raw_text = (node.text or "").strip()
+        if fail is not None:
+            kind = "failure"
+        elif raw_msg.lower().startswith("collection failure"):
+            kind = "collection_error"
+        else:
+            kind = "setup_error"
+        exc_class = _extract_exc_class(kind, raw_msg, raw_text, node.attrib.get("type"))
+        frames = _extract_test_frames(raw_text or raw_msg)
+        if not frames and raw_msg:
+            frames = _extract_test_frames(raw_msg)
+        entries.append({
+            "nodeid": nid,
+            "kind": kind,
+            "exc_class": exc_class,
+            "message": _compact_message(kind, raw_msg, raw_text),
+            "test_frames": frames,
+            "has_test_frame": bool(frames),
+            "excerpt": _compact_excerpt(raw_msg, raw_text, limit=320),
+        })
+    return entries
+
+
+def _format_structured_failures(entries: list[dict], max_chars: int = 4500) -> str:
+    if not entries:
+        return ""
+    lines: list[str] = []
+    used = 0
+    for idx, entry in enumerate(entries):
+        kind = str(entry.get("kind") or "failure")
+        nid = str(entry.get("nodeid") or "?")
+        frames = entry.get("test_frames") or []
+        loc = " -> ".join(str(f) for f in frames) if frames else "no-test-frame"
+        msg = " ".join(str(entry.get("message") or "").splitlines()).strip()
+        msg = secretscan.redact(msg, config=False)
+        line = f"- [{kind}] {nid} ({loc}): {msg}"
+        remaining = len(entries) - idx - 1
+        reserve = len(f"\n... (+{remaining} more failures)") if remaining > 0 else 0
+        sep = 1 if lines else 0
+        if used + sep + len(line) + reserve > max_chars:
+            if not lines:
+                avail = max(16, max_chars - reserve)
+                lines.append(line[:avail])
+                if remaining > 0:
+                    lines.append(f"... (+{remaining} more failures)")
+            else:
+                more = len(entries) - idx
+                lines.append(f"... (+{more} more failures)")
+            break
+        lines.append(line)
+        used += sep + len(line)
+    out = "\n".join(lines)
+    return out[:max_chars]
+
+
+def _retain_raw_logs(
+    log_dir: str,
+    max_files: int = 40,
+    max_bytes: int = 50 * 1024 * 1024,
+) -> list[str]:
+    if not os.path.isdir(log_dir):
+        return []
+    items: list[tuple[int, str, str, int]] = []
+    total_bytes = 0
+    for fn in os.listdir(log_dir):
+        full = os.path.join(log_dir, fn)
+        if not os.path.isfile(full) or os.path.islink(full):
+            continue
+        try:
+            st = os.stat(full)
+        except OSError:
+            continue
+        items.append((st.st_mtime_ns, fn, full, st.st_size))
+        total_bytes += st.st_size
+    items.sort(key=lambda it: (it[0], it[1]))
+    deleted: list[str] = []
+    while len(items) > 1 and (len(items) > max_files or total_bytes > max_bytes):
+        _, _, full, sz = items.pop(0)
+        try:
+            os.unlink(full)
+            deleted.append(full)
+        except OSError:
+            pass
+        total_bytes -= sz
+    return deleted
+
+
 def _parse_junit(xml_path: str) -> tuple[int, int, list[str], str]:
     if not os.path.isfile(xml_path):
         return 0, 0, [], "NoJUnitXML"
@@ -285,24 +470,11 @@ def _parse_junit(xml_path: str) -> tuple[int, int, list[str], str]:
     except ET.ParseError:
         return 0, 0, [], "JUnitParseError"
     root = tree.getroot()
-    total = 0
-    failing_ids: list[str] = []
-    first_class = "None"
-    for tc in root.iter("testcase"):
-        total += 1
-        cls = tc.attrib.get("classname", "")
-        name = tc.attrib.get("name", "")
-        nid = f"{cls}::{name}" if cls else name
-        fail = tc.find("failure")
-        err = tc.find("error")
-        node = fail if fail is not None else err
-        if node is not None:
-            failing_ids.append(nid)
-            if first_class == "None":
-                msg = (node.attrib.get("message") or node.text or "").strip()
-                m = re.search(r"([A-Za-z_][A-Za-z0-9_]*(?:Error|Exception|Failure))", msg)
-                first_class = m.group(1) if m else (node.attrib.get("type") or "AssertionError")
-    return total, len(failing_ids), sorted(failing_ids), first_class
+    total = sum(1 for _ in root.iter("testcase"))
+    details = _parse_junit_details(xml_path)
+    failing_ids = sorted(e["nodeid"] for e in details)
+    first_class = details[0]["exc_class"] if details else "None"
+    return total, len(failing_ids), failing_ids, first_class
 
 
 def _wait_proxy_ready(net_name: str, run_id: str, iface: str, health: str, timeout_s: float = 20.0) -> bool:
@@ -310,8 +482,8 @@ def _wait_proxy_ready(net_name: str, run_id: str, iface: str, health: str, timeo
 import http.client, os, socket, sys, time
 iface = os.environ["IFACE"]
 health = os.environ["HEALTH"]
-deadline = time.time() + float(os.environ.get("TMO", "20"))
-while time.time() < deadline:
+deadline = time.monotonic() + float(os.environ.get("TMO", "20"))
+while time.monotonic() < deadline:
     try:
         if iface == "cli":
             conn = http.client.HTTPConnection("sut", 8080, timeout=2.0)
@@ -769,6 +941,52 @@ def _spec_allow_hosts(repo: str, stage: int) -> set[str]:
     return spec_allow_hosts(repo, stage)
 
 
+def _build_runner_cmd(
+    *,
+    run_id: str,
+    net_name: str,
+    tests_dir: str,
+    plugin_path: str,
+    out_dir: str,
+    ctrl_dir: str,
+    scope: list[str],
+    changed: list[str],
+    proxy_mode: str = "pass",
+    extra_env: dict[str, str] | None = None,
+    extra_pytest_args: list[str] | None = None,
+) -> list[str]:
+    cmd = [
+        "docker", "run", "--rm",
+        "--label", f"darkfactory.run={run_id}",
+        "--network", net_name,
+        "-v", f"{tests_dir}:/work/verification:ro",
+        "-v", f"{plugin_path}:/df-plugins/df_req.py:ro",
+        "-v", f"{out_dir}:/df-out",
+        "-v", f"{ctrl_dir}:/df-ctrl",
+        "-e", "DF_BASE_URL=http://sut:8080",
+        "-e", "DF_CONTROL_DIR=/df-ctrl",
+        "-e", "COLUMNS=240",
+    ]
+    for ek, ev in sorted((extra_env or {}).items()):
+        cmd.extend(["-e", f"{ek}={ev}"])
+    cmd.extend([
+        _runner_image(),
+        "/work/verification",
+        "--import-mode=importlib",
+        "--strict-markers",
+        "-W", "error::pytest.PytestUnknownMarkWarning",
+        f"--df-req-scope={','.join(scope)}",
+        f"--df-req-changed={','.join(changed)}",
+        "--df-req-report=/df-out/report.json",
+        "--junitxml=/df-out/junit.xml",
+        "-q",
+        "--tb=short",
+    ])
+    if extra_pytest_args:
+        cmd.extend(extra_pytest_args)
+    return cmd
+
+
 def _run_suite_pair(
     *,
     run_id: str,
@@ -873,31 +1091,23 @@ def _run_suite_pair(
                     "tests_failed": 1,
                     "failing_ids": ["candidate_readiness"],
                     "first_class": "ReadinessError",
+                    "failure_details": [],
                     "organizer_checks_ok": True,
                     "organizer_output": "",
                 }
             raise InfraError(f"pair {pair_tag} failed readiness check; cand logs:\n{cand_logs[-600:]}")
 
-        runner_cmd = [
-            "docker", "run", "--rm",
-            "--label", f"darkfactory.run={run_id}",
-            "--network", net_name,
-            "-v", f"{tests_dir}:/work/verification:ro",
-            "-v", f"{plugin_path}:/df-plugins/df_req.py:ro",
-            "-v", f"{out_dir}:/df-out",
-            "-v", f"{ctrl_dir}:/df-ctrl",
-            "-e", "DF_BASE_URL=http://sut:8080",
-            "-e", "DF_CONTROL_DIR=/df-ctrl",
-            _runner_image(),
-            "/work/verification",
-            "--import-mode=importlib",
-            f"--df-req-scope={','.join(scope)}",
-            f"--df-req-changed={','.join(changed)}",
-            "--df-req-report=/df-out/report.json",
-            "--junitxml=/df-out/junit.xml",
-            "-q",
-            "--tb=short",
-        ]
+        runner_cmd = _build_runner_cmd(
+            run_id=run_id,
+            net_name=net_name,
+            tests_dir=tests_dir,
+            plugin_path=plugin_path,
+            out_dir=out_dir,
+            ctrl_dir=ctrl_dir,
+            scope=scope,
+            changed=changed,
+            proxy_mode=proxy_mode,
+        )
         stop_restart = threading.Event()
         restart_thr = threading.Thread(
             target=_watch_restart_requests,
@@ -945,7 +1155,9 @@ def _run_suite_pair(
 
         report = read_json(os.path.join(out_dir, "report.json"), {}) or {}
         stats = read_json(os.path.join(stats_dir, "proxy.json"), {"requests_seen": 0, "mutant_applied": 0, "by_test": {}}) or {}
-        total, failed, failing_ids, first_class = _parse_junit(os.path.join(out_dir, "junit.xml"))
+        junit_path = os.path.join(out_dir, "junit.xml")
+        total, failed, failing_ids, first_class = _parse_junit(junit_path)
+        failure_details = _parse_junit_details(junit_path)
         ui_audit = None
         ui_previews: dict[str, bytes] = {}
         if pair_tag == "pb" and iface == "http" and rc == 0 and failed == 0 and org_ok:
@@ -959,6 +1171,7 @@ def _run_suite_pair(
             "tests_failed": failed,
             "failing_ids": failing_ids,
             "first_class": first_class,
+            "failure_details": failure_details,
             "organizer_checks_ok": org_ok,
             "organizer_output": org_out,
             "ui_audit": ui_audit,
@@ -1049,6 +1262,7 @@ def _write_outputs(
     log_path = os.path.join(log_dir, f"{n}-{wo}-a{k}-{receipt['run_id']}.log")
     with open(log_path, "w", encoding="utf-8") as f:
         f.write(details)
+    _retain_raw_logs(log_dir)
     return master_path, log_path
 
 
@@ -1123,6 +1337,7 @@ def _execute_gate_once(run_id: str) -> tuple[dict, str, dict | None, bytes | Non
         "failing_ids": [],
         "failing_reqs": [],
         "failing_tests_by_req": {},
+        "structured_failures": [],
         "requests_seen": 0,
         "mutants": {},
         "mutation": "ok",
@@ -1185,13 +1400,13 @@ def _execute_gate_once(run_id: str) -> tuple[dict, str, dict | None, bytes | Non
         tree_sha = _export_candidate(repo, cand_sha, n, cand_dir)
         tests_sha, cur_test_files = _export_tests_for_gate(repo, n, use_worktree, tests_dir)
 
-        t0 = time.time()
+        t0 = time.monotonic()
         manifest_errs = verify_infra_manifest(repo, _manifest_path())
         base_sha = plan_st.get("last_accepted_sha") or plan_st.get("stage_init_sha")
         range_errs = _check_commit_range_paths(repo, n, base_sha, cand_sha)
         if manifest_errs or range_errs:
             exit_codes["diff_audit"] = 1
-            durations["diff_audit"] = round(time.time() - t0, 3)
+            durations["diff_audit"] = max(0.0, round(time.monotonic() - t0, 3))
             logs.append("[diff_audit INFRA] " + "; ".join(manifest_errs + range_errs))
             return make_receipt("INFRA", "ESCALATE", "INFRA", tree_sha, tests_sha), "\n".join(logs), None, None
 
@@ -1200,13 +1415,13 @@ def _execute_gate_once(run_id: str) -> tuple[dict, str, dict | None, bytes | Non
         cur_py = {p: b.decode("utf-8", errors="replace") for p, b in cur_test_files.items() if p.endswith(".py")}
         s_errs = guards.strengthen_only(head_py, cur_py, retest=set())
         if s_errs:
-            durations["diff_audit"] = round(time.time() - t0, 3)
+            durations["diff_audit"] = max(0.0, round(time.monotonic() - t0, 3))
             return fail_step("diff_audit", ["strengthen_only"], "StrengthenOnlyError", "; ".join(s_errs), tree_sha, tests_sha)
 
         for rej in rev_st.get("rejected") or []:
             if rej.get("tree") == tree_sha and rej.get("tests") == tests_sha and rej.get("scope") == sc_hash:
                 exit_codes["diff_audit"] = 1
-                durations["diff_audit"] = round(time.time() - t0, 3)
+                durations["diff_audit"] = max(0.0, round(time.monotonic() - t0, 3))
                 logs.append("[diff_audit TREE] duplicate (tree, tests, scope) already rejected")
                 return make_receipt("REJECT", "ESCALATE", "TREE", tree_sha, tests_sha), "\n".join(logs), None, None
 
@@ -1218,7 +1433,7 @@ def _execute_gate_once(run_id: str) -> tuple[dict, str, dict | None, bytes | Non
                 if rx.search(txt):
                     ag_hits.append(f"{rel}: {desc}")
         if ag_hits:
-            durations["diff_audit"] = round(time.time() - t0, 3)
+            durations["diff_audit"] = max(0.0, round(time.monotonic() - t0, 3))
             return fail_step("diff_audit", ["anti_gaming"], "AntiGamingError", "; ".join(ag_hits[:10]), tree_sha, tests_sha)
 
         prev_defects = []
@@ -1230,29 +1445,29 @@ def _execute_gate_once(run_id: str) -> tuple[dict, str, dict | None, bytes | Non
             spec_text = (_read_head_file(repo, f"plan/stage-{n}/ledger.md") or "") + "\n" + (_read_head_file(repo, f"plan/stage-{n}/dispatch.md") or "")
             repro_hits = guards.repro_literal_hits(non_vendor, "\n".join(prev_defects), spec_text)
             if repro_hits:
-                durations["diff_audit"] = round(time.time() - t0, 3)
+                durations["diff_audit"] = max(0.0, round(time.monotonic() - t0, 3))
                 desc = ", ".join(f"{p}:{lit}" for p, lit in repro_hits[:10])
                 return fail_step("diff_audit", ["repro_hardcoding"], "ReproHardcodingError", desc, tree_sha, tests_sha)
 
         df_errs = _check_dockerfile_allowlist(os.path.join(cand_dir, "Dockerfile"), _allowlist_path())
         if df_errs:
-            durations["diff_audit"] = round(time.time() - t0, 3)
+            durations["diff_audit"] = max(0.0, round(time.monotonic() - t0, 3))
             return fail_step("diff_audit", ["dockerfile_allowlist"], "AllowlistError", "; ".join(df_errs), tree_sha, tests_sha)
 
         exit_codes["diff_audit"] = 0
-        durations["diff_audit"] = round(time.time() - t0, 3)
+        durations["diff_audit"] = max(0.0, round(time.monotonic() - t0, 3))
         logs.append("[diff_audit PASS]")
 
-        t0 = time.time()
+        t0 = time.monotonic()
         scan_hits = guards.static_scan(cand_texts, extra_allow_hosts=_spec_allow_hosts(repo, n))
-        durations["static_scan"] = round(time.time() - t0, 3)
+        durations["static_scan"] = max(0.0, round(time.monotonic() - t0, 3))
         if scan_hits:
             desc = "; ".join(f"{rel}: {host}" for rel, host in scan_hits[:20])
             return fail_step("static_scan", sorted({f"{rel}:{host}" for rel, host in scan_hits}), "ExternalHostError", desc, tree_sha, tests_sha)
         exit_codes["static_scan"] = 0
         logs.append("[static_scan PASS]")
 
-        t0 = time.time()
+        t0 = time.monotonic()
         cand_tag = f"df-cand:{tree_sha[:16]}"
         if not _docker_image_exists(cand_tag):
             r_b = subprocess.run(
@@ -1262,11 +1477,11 @@ def _execute_gate_once(run_id: str) -> tuple[dict, str, dict | None, bytes | Non
                 timeout=600,
                 env=_allow_build_net_env(),
             )
-            durations["docker_build"] = round(time.time() - t0, 3)
+            durations["docker_build"] = max(0.0, round(time.monotonic() - t0, 3))
             if r_b.returncode != 0:
                 return fail_step("docker_build", ["docker_build"], "DockerBuildError", (r_b.stdout + "\n" + r_b.stderr)[-1200:], tree_sha, tests_sha)
         else:
-            durations["docker_build"] = round(time.time() - t0, 3)
+            durations["docker_build"] = max(0.0, round(time.monotonic() - t0, 3))
         exit_codes["docker_build"] = 0
         logs.append(f"[docker_build PASS] tag={cand_tag}")
 
@@ -1274,14 +1489,14 @@ def _execute_gate_once(run_id: str) -> tuple[dict, str, dict | None, bytes | Non
         if iface not in ("http", "cli") or not health or health == "unspecified":
             return fail_step("airgap_boot", ["invalid_interface_health"], "ConfigError", f"INTERFACE={iface} HEALTH={health}", tree_sha, tests_sha)
 
-        t0 = time.time()
+        t0 = time.monotonic()
         r_pa = subprocess.run(
             [_airgap_bin(repo), "phase-a", cand_tag, iface, health, run_id, "25"],
             capture_output=True,
             text=True,
             timeout=45,
         )
-        durations["airgap_boot"] = round(time.time() - t0, 3)
+        durations["airgap_boot"] = max(0.0, round(time.monotonic() - t0, 3))
         if r_pa.returncode != 0:
             return fail_step("airgap_boot", ["airgap_boot"], "AirgapBootError", (r_pa.stdout + "\n" + r_pa.stderr)[-1000:], tree_sha, tests_sha)
         exit_codes["airgap_boot"] = 0
@@ -1291,7 +1506,7 @@ def _execute_gate_once(run_id: str) -> tuple[dict, str, dict | None, bytes | Non
             wid == wo or winfo.get("status") in ("ACCEPTED", "SUPERSEDED")
             for wid, winfo in (plan_st.get("wo") or {}).items()
         )
-        t0 = time.time()
+        t0 = time.monotonic()
         pb = _run_suite_pair(
             run_id=run_id,
             pair_tag="pb",
@@ -1309,11 +1524,20 @@ def _execute_gate_once(run_id: str) -> tuple[dict, str, dict | None, bytes | Non
             timeout_s=450,
             org_checks=org_checks if is_last_wo else None,
         )
-        durations["isolated_suite"] = round(time.time() - t0, 3)
+        durations["isolated_suite"] = max(0.0, round(time.monotonic() - t0, 3))
         metrics["tests_total"] = pb["tests_total"]
         metrics["tests_failed"] = pb["tests_failed"]
         metrics["failing_ids"] = pb["failing_ids"]
         metrics["organizer_checks_ok"] = pb["organizer_checks_ok"]
+        pb_details = list(pb.get("failure_details") or [])
+        metrics["structured_failures"] = [
+            {
+                **item,
+                "message": secretscan.redact(str(item.get("message") or ""), config=False),
+                "excerpt": secretscan.redact(str(item.get("excerpt") or ""), config=False)[:320],
+            }
+            for item in pb_details[:10]
+        ]
 
         req_counts = (pb["report"] or {}).get("req_counts") or {}
         missing_scope = [r for r in scope if req_counts.get(r, 0) < 1]
@@ -1327,9 +1551,15 @@ def _execute_gate_once(run_id: str) -> tuple[dict, str, dict | None, bytes | Non
                 fids = [f"pytest_rc_{pb['rc']}"]
             metrics["failing_reqs"], metrics["failing_tests_by_req"] = _failing_req_map(
                 list(pb["failing_ids"]), (pb["report"] or {}).get("node_reqs") or {}, missing_scope)
-            msg = pb["output"][-3500:] + ("\n" + pb["organizer_output"] if pb["organizer_output"] else "")
+            formatted_sf = _format_structured_failures(pb_details, max_chars=4500)
+            parts = [pb["output"]]
+            if pb["organizer_output"]:
+                parts.append(pb["organizer_output"])
             if missing_scope:
-                msg += f"\nMissing collected tests for scope REQs: {', '.join(missing_scope)}"
+                parts.append(f"Missing collected tests for scope REQs: {', '.join(missing_scope)}")
+            if formatted_sf:
+                parts.append("[structured_failures]\n" + formatted_sf)
+            msg = "\n".join(part for part in parts if part)
             return fail_step("isolated_suite", fids, pb["first_class"], msg, tree_sha, tests_sha)
 
         node_reqs = (pb["report"] or {}).get("node_reqs") or {}
@@ -1359,7 +1589,7 @@ def _execute_gate_once(run_id: str) -> tuple[dict, str, dict | None, bytes | Non
         exit_codes["isolated_suite"] = 0
         logs.append(f"[isolated_suite PASS] total={pb['tests_total']} wo_requests_seen={wo_reqs_seen}")
 
-        t0 = time.time()
+        t0 = time.monotonic()
         killed: dict[str, bool | None] = {}
         mutant_status: dict[str, str] = {}
 
@@ -1409,7 +1639,7 @@ def _execute_gate_once(run_id: str) -> tuple[dict, str, dict | None, bytes | Non
         verdict, route_val, reason_val, mut_flag = route.mutation_decision(
             key, tests_sha, wo_reqs_seen, killed, path=mut_path
         )
-        durations["mutation_smoke"] = round(time.time() - t0, 3)
+        durations["mutation_smoke"] = max(0.0, round(time.monotonic() - t0, 3))
         metrics["mutants"] = mutant_status
         metrics["mutation"] = "weak" if mut_flag == "weak" else "ok"
         exit_codes["mutation_smoke"] = 0 if verdict == "ACCEPT" else 1
@@ -1482,10 +1712,15 @@ def main(argv: list[str]) -> int:
         status = "SKIP" if code is None else ("PASS" if code == 0 else f"FAIL({code})")
         print(f"  {step}: {status}")
     if receipt["verdict"] != "ACCEPT":
-        tail = details.strip().splitlines()[-55:]
-        if tail:
+        sf_list = (receipt.get("metrics") or {}).get("structured_failures") or []
+        if sf_list:
             print("--- DETAILS ---")
-            print("\n".join(tail))
+            print(_format_structured_failures(sf_list, max_chars=4500))
+        else:
+            tail = details.strip().splitlines()[-55:]
+            if tail:
+                print("--- DETAILS ---")
+                print("\n".join(tail))
     return 4 if receipt["verdict"] == "INFRA" else 0
 
 
