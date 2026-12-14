@@ -1,13 +1,17 @@
-"""Pytest isolation guard (V1.3.6 B1.1 FIX-4): ensure no test ever writes to /var/factory
-or reads live /opt/darkfactory defaults when DF_STATE / DF_CONFIG / DF_MANIFEST are unset."""
+"""Pytest isolation guard (V1.3.6 B1.1 FIX-4 + B2 T8 A2-8.9): ensure no test ever writes to
+/var/factory or reads live /opt/darkfactory config/manifest/handles defaults."""
 import json
 import os
 import sys
 import pytest
 
 _TESTS_DIR = os.path.dirname(os.path.abspath(__file__))
+_ROOT_DIR = os.path.dirname(_TESTS_DIR)
+_BIN_LIB = os.path.join(_ROOT_DIR, "bin", "lib")
 if _TESTS_DIR not in sys.path:
     sys.path.append(_TESTS_DIR)
+if _BIN_LIB not in sys.path:
+    sys.path.append(_BIN_LIB)
 
 
 @pytest.fixture(autouse=True)
@@ -28,6 +32,7 @@ def _isolate_factory_state_env(tmp_path, monkeypatch):
             encoding="utf-8",
         )
     manifest = tmp_path / "_df_no_manifest"
+    handles = tmp_path / "_df_no_handles.json"
     cur_state = os.environ.get("DF_STATE")
     if not cur_state or os.path.normpath(cur_state) == "/var/factory":
         monkeypatch.setenv("DF_STATE", str(state))
@@ -37,3 +42,9 @@ def _isolate_factory_state_env(tmp_path, monkeypatch):
     cur_man = os.environ.get("DF_MANIFEST")
     if not cur_man or os.path.normpath(cur_man).startswith("/opt/darkfactory"):
         monkeypatch.setenv("DF_MANIFEST", str(manifest))
+    cur_handles = os.environ.get("DF_HANDLES_FILE")
+    if not cur_handles or os.path.normpath(cur_handles).startswith("/opt/darkfactory"):
+        monkeypatch.setenv("DF_HANDLES_FILE", str(handles))
+    # V1.3.6 B2 T8 (A2-8.9 / A3-19): patch HOST_CONFIG_PATH so in-process DF_SEAT calls stay hermetic
+    from dfturn import engine as _engine
+    monkeypatch.setattr(_engine, "HOST_CONFIG_PATH", str(cfg))

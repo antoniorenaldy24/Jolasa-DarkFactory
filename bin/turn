@@ -6,14 +6,14 @@ _here = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(_here, "lib"))
 
 from dfref.gitops import GitError
-from dfturn.engine import RefusedError, cmd_begin, cmd_commit, cmd_emergency, cmd_sweep
+from dfturn.engine import RefusedError, cmd_begin, cmd_commit, cmd_ctx, cmd_emergency, cmd_sweep
 
 HOOK_TAG = "pre-commit REFUSED: "
 
 
 def main(argv: list[str]) -> int:
     if not argv:
-        print("usage: bin/turn <begin|commit|emergency|sweep> [args]", file=sys.stderr)
+        print("usage: bin/turn <begin|commit|ctx|emergency|sweep> [args]", file=sys.stderr)
         return 2
     sub = argv[0]
     try:
@@ -24,6 +24,11 @@ def main(argv: list[str]) -> int:
             text, rc = cmd_begin()
         elif sub == "commit":
             text, rc = cmd_commit(argv[1:])
+        elif sub == "ctx":
+            if len(argv) != 1:
+                print("REFUSED: bin/turn ctx takes no arguments", file=sys.stderr)
+                return 2
+            text, rc = cmd_ctx()
         elif sub == "emergency":
             text, rc = cmd_emergency()
         elif sub == "sweep":

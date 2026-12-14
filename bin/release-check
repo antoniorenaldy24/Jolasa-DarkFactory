@@ -32,13 +32,25 @@ import time
 _HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path[:0] = [os.path.join(_HERE, "lib")]
 
+import importlib.util as _ilu  # noqa: E402
 from dfref.atomic import read_json  # noqa: E402
+try:
+    from dfref import seatctx  # noqa: E402
+except ImportError:
+    if "dfref.seatctx" in sys.modules:
+        seatctx = sys.modules["dfref.seatctx"]
+    else:
+        _sc_path = os.path.join(_HERE, "lib", "dfref", "seatctx.py")
+        _sc_spec = _ilu.spec_from_file_location("dfref.seatctx", _sc_path)
+        seatctx = _ilu.module_from_spec(_sc_spec)
+        sys.modules["dfref.seatctx"] = seatctx
+        _sc_spec.loader.exec_module(seatctx)
 from dfturn import secretscan  # noqa: E402
 
-REPO = os.environ.get("DF_REPO", os.getcwd())
-STATE = os.environ.get("DF_STATE", "/var/factory")
-RUNNER_IMAGE = os.environ.get("DF_HARNESS_RUNNER_IMAGE", "df-harness-runner")
-TIMEOUT_S = int(os.environ.get("DF_RELEASE_CHECK_TIMEOUT", "2400"))
+REPO = seatctx.trusted_env("DF_REPO", os.getcwd()) or os.getcwd()
+STATE = seatctx.trusted_env("DF_STATE", "/var/factory") or "/var/factory"
+RUNNER_IMAGE = seatctx.trusted_env("DF_HARNESS_RUNNER_IMAGE", "df-harness-runner") or "df-harness-runner"
+TIMEOUT_S = int(seatctx.trusted_env("DF_RELEASE_CHECK_TIMEOUT", "2400") or "2400")
 
 
 def _read_stage_state(stage: int) -> dict:
@@ -65,8 +77,8 @@ def _read_stage_state(stage: int) -> dict:
 
 def _discover_pkg_and_track(stage: int) -> tuple[str | None, str | None, str | None]:
     """Return (pkg_root, track, unavailable_reason)."""
-    env_pkg = os.environ.get("DF_HARNESS_PKG", "").strip()
-    env_track = os.environ.get("DF_HARNESS_TRACK", "").strip()
+    env_pkg = (seatctx.trusted_env("DF_HARNESS_PKG", "") or "").strip()
+    env_track = (seatctx.trusted_env("DF_HARNESS_TRACK", "") or "").strip()
     if env_pkg and env_track:
         real_pkg = os.path.realpath(env_pkg)
         if os.path.isfile(os.path.join(real_pkg, "harness", "cli.py")):
@@ -110,7 +122,7 @@ def _discover_pkg_and_track(stage: int) -> tuple[str | None, str | None, str | N
 
 def _find_harness_python(pkg: str) -> tuple[str | None, str | None]:
     candidates = []
-    env_py = os.environ.get("DF_HARNESS_PYTHON", "").strip()
+    env_py = (seatctx.trusted_env("DF_HARNESS_PYTHON", "") or "").strip()
     if env_py:
         candidates.append(env_py)
     candidates.extend([
@@ -378,7 +390,12 @@ def _kill_proc_group(proc: subprocess.Popen | None, grace_s: float = 2.0) -> Non
 
 
 def main(argv: list[str]) -> int:
-    seat = os.environ.get("DF_SEAT", "").strip()
+    try:
+        seatctx.check_seat_identity()
+    except (seatctx.SeatIdentityMismatch, seatctx.SeatCtxTamper) as exc:
+        print(f"REFUSED: {exc}", file=sys.stderr)
+        return 3
+    seat = (seatctx.trusted_env("DF_SEAT", "") or "").strip()
     if seat and seat not in ("craft-reviewer", "operator", "factory-bot"):
         print(f"DENIED: only craft-reviewer may run bin/release-check (DF_SEAT={seat})", file=sys.stderr)
         return 126

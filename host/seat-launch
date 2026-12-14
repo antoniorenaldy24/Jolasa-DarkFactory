@@ -1,0 +1,313 @@
+#!/usr/bin/env python3
+"""JOLASA Dark Factory seat subreaper launcher (V1.3.6 B2 T8 / A2-8.1).
+
+Usage: seat-launch --seat <name> -- <cmd...>
+
+Sets PR_SET_CHILD_SUBREAPER, spawns <cmd...> in a new process group, reaps all
+direct and reparented descendants, and forwards SIGTERM/SIGINT as:
+  1. SIGINT to child pgrp + all descendants (OpenCode 1.19.6 ignores SIGTERM)
+  2. SIGTERM to child pgrp + all descendants
+  3. SIGKILL after 5s to any remaining descendants
+Refuses nested invocation if any ancestor is already seat-launch.
+Python 3.10.12 compatible, stdlib only.
+"""
+import ctypes
+import errno
+import os
+import select
+import signal
+import sys
+import time
+
+SEATS = ("lead-architect", "core-builder", "gate-verifier", "craft-reviewer")
+PR_SET_CHILD_SUBREAPER = 36
+
+
+def _parse_stat_ppid(pid: int):
+    try:
+        with open(f"/proc/{pid}/stat", "r", encoding="utf-8", errors="replace") as f:
+            data = f.read()
+    except OSError:
+        return None
+    rp = data.rfind(")")
+    if rp == -1:
+        return None
+    fields = data[rp + 2:].split()
+    if len(fields) < 2:
+        return None
+    try:
+        return int(fields[1])
+    except ValueError:
+        return None
+
+
+def _read_cmdline(pid: int):
+    try:
+        with open(f"/proc/{pid}/cmdline", "rb") as f:
+            raw = f.read()
+    except OSError:
+        return []
+    if not raw:
+        return []
+    parts = raw.split(b"\x00")
+    if parts and parts[-1] == b"":
+        parts = parts[:-1]
+    return [p.decode("utf-8", "surrogateescape") for p in parts]
+
+
+def _match_seat_launch_argv(argv):
+    if not argv:
+        return None
+    idx = None
+    b0 = os.path.basename(argv[0])
+    if b0 == "seat-launch":
+        idx = 0
+    elif b0.startswith("python"):
+        j = 1
+        while j < len(argv):
+            tok = argv[j]
+            if tok in ("-c", "-m", "--"):
+                break
+            if tok.startswith("-"):
+                if tok in ("-W", "-X", "-Q") and j + 1 < len(argv):
+                    j += 2
+                else:
+                    j += 1
+                continue
+            if os.path.basename(tok) == "seat-launch":
+                idx = j
+            break
+    if idx is None:
+        return None
+    if idx + 3 < len(argv) and argv[idx + 1] == "--seat" and argv[idx + 2] in SEATS and argv[idx + 3] == "--":
+        return argv[idx + 2]
+    return None
+
+
+def _has_seat_launch_ancestor() -> bool:
+    pid = os.getppid()
+    seen = {os.getpid()}
+    while pid and pid > 1 and pid not in seen:
+        seen.add(pid)
+        if _match_seat_launch_argv(_read_cmdline(pid)) is not None:
+            return True
+        pid = _parse_stat_ppid(pid)
+    return False
+
+
+def _all_descendants(root_pid: int):
+    children = {}
+    try:
+        entries = os.listdir("/proc")
+    except OSError:
+        return []
+    for name in entries:
+        if not name.isdigit():
+            continue
+        pid = int(name)
+        ppid = _parse_stat_ppid(pid)
+        if ppid is not None:
+            children.setdefault(ppid, []).append(pid)
+    out = []
+    stack = list(children.get(root_pid, []))
+    seen = {root_pid}
+    while stack:
+        cur = stack.pop()
+        if cur in seen:
+            continue
+        seen.add(cur)
+        out.append(cur)
+        stack.extend(children.get(cur, []))
+    return out
+
+
+def _kill_pid(pid: int, sig: int) -> None:
+    try:
+        os.kill(pid, sig)
+    except OSError:
+        pass
+
+
+def _kill_pgrp(pgid: int, sig: int) -> None:
+    try:
+        os.killpg(pgid, sig)
+    except OSError:
+        pass
+
+
+def _reap_nonblocking(child_pid: int, child_status):
+    while True:
+        try:
+            pid, status = os.waitpid(-1, os.WNOHANG)
+        except ChildProcessError:
+            return child_status, True
+        if pid == 0:
+            return child_status, False
+        if pid == child_pid:
+            child_status = status
+
+
+def _status_to_rc(status: int) -> int:
+    if os.WIFEXITED(status):
+        return os.WEXITSTATUS(status)
+    if os.WIFSIGNALED(status):
+        return 128 + os.WTERMSIG(status)
+    return 1
+
+
+def _parse_args(argv):
+    if len(argv) < 4 or argv[0] != "--seat" or argv[2] != "--":
+        print("usage: seat-launch --seat <name> -- <cmd...>", file=sys.stderr)
+        sys.exit(2)
+    seat = argv[1]
+    if seat not in SEATS:
+        print(f"seat-launch: invalid seat {seat!r} (expected one of {', '.join(SEATS)})", file=sys.stderr)
+        sys.exit(2)
+    cmd = argv[3:]
+    if not cmd:
+        print("seat-launch: missing command after --", file=sys.stderr)
+        sys.exit(2)
+    return seat, cmd
+
+
+def main(argv) -> int:
+    seat, cmd = _parse_args(argv)
+
+    if _has_seat_launch_ancestor():
+        print("REFUSED: nested seat-launch is forbidden", file=sys.stderr)
+        return 2
+
+    libc = ctypes.CDLL(None, use_errno=True)
+    if libc.prctl(PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0) != 0:
+        err = ctypes.get_errno()
+        print(f"seat-launch: prctl(PR_SET_CHILD_SUBREAPER) failed (errno={err})", file=sys.stderr)
+        return 1
+
+    r_fd, w_fd = os.pipe()
+    os.set_blocking(r_fd, False)
+    os.set_blocking(w_fd, False)
+
+    received_sig = [0]
+
+    def _on_term(signum, _frame):
+        if received_sig[0] == 0:
+            received_sig[0] = signum
+        try:
+            os.write(w_fd, b"T")
+        except OSError:
+            pass
+
+    def _on_chld(_signum, _frame):
+        try:
+            os.write(w_fd, b"C")
+        except OSError:
+            pass
+
+    signal.signal(signal.SIGTERM, _on_term)
+    signal.signal(signal.SIGINT, _on_term)
+    signal.signal(signal.SIGCHLD, _on_chld)
+
+    child_pid = os.fork()
+    if child_pid == 0:
+        try:
+            os.close(r_fd)
+            os.close(w_fd)
+        except OSError:
+            pass
+        signal.signal(signal.SIGTERM, signal.SIG_DFL)
+        signal.signal(signal.SIGINT, signal.SIG_DFL)
+        signal.signal(signal.SIGCHLD, signal.SIG_DFL)
+        try:
+            os.setpgrp()
+        except OSError:
+            pass
+        os.environ["DF_SEAT"] = seat
+        try:
+            os.execvp(cmd[0], cmd)
+        except FileNotFoundError:
+            sys.stderr.write(f"seat-launch: {cmd[0]}: command not found\n")
+            os._exit(127)
+        except PermissionError:
+            sys.stderr.write(f"seat-launch: {cmd[0]}: permission denied\n")
+            os._exit(126)
+        except OSError as exc:
+            sys.stderr.write(f"seat-launch: exec failed: {exc}\n")
+            os._exit(126)
+
+    child_status = None
+    self_pid = os.getpid()
+
+    try:
+        while True:
+            child_status, no_more = _reap_nonblocking(child_pid, child_status)
+            if received_sig[0]:
+                break
+            if no_more:
+                break
+            try:
+                select.select([r_fd], [], [], 0.2)
+            except (InterruptedError, OSError) as exc:
+                if getattr(exc, "errno", None) != errno.EINTR:
+                    break
+            try:
+                while os.read(r_fd, 256):
+                    pass
+            except BlockingIOError:
+                pass
+
+        if received_sig[0]:
+            deadline = time.monotonic() + 5.0
+            # Step 1: SIGINT first (OpenCode 1.19.6 ignores SIGTERM, handles SIGINT)
+            _kill_pgrp(child_pid, signal.SIGINT)
+            for dpid in _all_descendants(self_pid):
+                _kill_pid(dpid, signal.SIGINT)
+
+            # Give SIGINT a short window before escalating to SIGTERM
+            int_deadline = time.monotonic() + 0.5
+            while time.monotonic() < int_deadline:
+                child_status, no_more = _reap_nonblocking(child_pid, child_status)
+                if no_more and not _all_descendants(self_pid):
+                    break
+                time.sleep(0.05)
+
+            # Step 2: SIGTERM to child pgrp + all remaining descendants
+            remaining = _all_descendants(self_pid)
+            if remaining:
+                _kill_pgrp(child_pid, signal.SIGTERM)
+                for dpid in remaining:
+                    _kill_pid(dpid, signal.SIGTERM)
+
+            while time.monotonic() < deadline:
+                child_status, no_more = _reap_nonblocking(child_pid, child_status)
+                if no_more and not _all_descendants(self_pid):
+                    break
+                time.sleep(0.05)
+
+            # Step 3: SIGKILL any survivors after 5s
+            remaining = _all_descendants(self_pid)
+            if remaining:
+                _kill_pgrp(child_pid, signal.SIGKILL)
+                for dpid in remaining:
+                    _kill_pid(dpid, signal.SIGKILL)
+                kill_deadline = time.monotonic() + 1.0
+                while time.monotonic() < kill_deadline:
+                    child_status, no_more = _reap_nonblocking(child_pid, child_status)
+                    if no_more and not _all_descendants(self_pid):
+                        break
+                    time.sleep(0.05)
+    finally:
+        try:
+            os.close(r_fd)
+            os.close(w_fd)
+        except OSError:
+            pass
+
+    if child_status is not None:
+        return _status_to_rc(child_status)
+    if received_sig[0]:
+        return 128 + received_sig[0]
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

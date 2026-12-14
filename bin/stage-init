@@ -5,6 +5,7 @@ import sys
 _here = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(_here, "lib"))
 
+from dfref import seatctx
 from dfref.gitops import stage_init
 
 
@@ -12,7 +13,7 @@ def main(argv: list[str]) -> int:
     if len(argv) != 1 or not argv[0].isdigit() or int(argv[0]) < 1:
         print("usage: bin/stage-init <stage-number>", file=sys.stderr)
         return 2
-    repo = os.environ.get("DF_REPO", os.getcwd())
+    repo = seatctx.trusted_env("DF_REPO", os.getcwd()) or os.getcwd()
     sha = stage_init(repo, int(argv[0]))
     print(sha or "EMPTY")
     return 0

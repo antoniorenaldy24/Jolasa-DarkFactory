@@ -1,8 +1,21 @@
 import hashlib
 import os
 import re
+import importlib.util as _ilu
+import sys as _sys
 from dfref.atomic import read_json
 from dfref.paths import SEATS, INFRA_PREFIXES
+try:
+    from dfref import seatctx
+except ImportError:
+    if "dfref.seatctx" in _sys.modules:
+        seatctx = _sys.modules["dfref.seatctx"]
+    else:
+        _sc_path = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "dfref", "seatctx.py"))
+        _sc_spec = _ilu.spec_from_file_location("dfref.seatctx", _sc_path)
+        seatctx = _ilu.module_from_spec(_sc_spec)
+        _sys.modules["dfref.seatctx"] = seatctx
+        _sc_spec.loader.exec_module(seatctx)
 
 ROUTE = {
     "WRITE_TESTS": "@gate-verifier",
@@ -47,7 +60,7 @@ def is_seat_sender(sender: str) -> bool:
     if "/" in norm and norm.rsplit("/", 1)[-1] in SEATS:
         return True
     for s in SEATS:
-        env_h = os.environ.get(f"DF_HANDLE_{s.upper().replace('-', '_')}", "").strip().lstrip("@").lower()
+        env_h = (seatctx.trusted_env(f"DF_HANDLE_{s.upper().replace('-', '_')}", "") or "").strip().lstrip("@").lower()
         if env_h and norm == env_h:
             return True
     return False
@@ -295,12 +308,12 @@ def hash_file_map(file_map: dict[str, bytes | str]) -> str:
 
 
 def load_handle_map() -> dict[str, str]:
-    path = os.environ.get("DF_HANDLES_FILE", "/opt/darkfactory/handles.json")
+    path = seatctx.trusted_env("DF_HANDLES_FILE", "/opt/darkfactory/handles.json") or "/opt/darkfactory/handles.json"
     raw = read_json(path, {}) or {}
     mapping: dict[str, str] = {str(k).lstrip("@").lower(): str(v).lstrip("@") for k, v in raw.items()}
     for seat in SEATS:
         env_key = f"DF_HANDLE_{seat.upper().replace('-', '_')}"
-        val = os.environ.get(env_key, "").strip().lstrip("@")
+        val = (seatctx.trusted_env(env_key, "") or "").strip().lstrip("@")
         if val:
             mapping[seat] = val
     return mapping

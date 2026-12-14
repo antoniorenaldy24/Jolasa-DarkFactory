@@ -28,7 +28,9 @@
       "*.env.*": "deny",
       "ADR-009-MULTI-MODEL-PROFILES.md": "deny",
       "review/stage-*/receipts/**": "deny",
-      "review/stage-*/state.json": "deny"
+      "review/stage-*/state.json": "deny",
+      "review/stage-*/release-check.json": "deny",
+      ".git/**": "deny"
     },
     "glob": "deny",
     "grep": "deny",

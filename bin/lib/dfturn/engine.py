@@ -9,8 +9,21 @@ import shutil
 import subprocess
 import time
 
+import importlib.util as _ilu
+import sys as _sys
 from dfref import gitops, guards, inbox, outbox, procs
 from dfref.atomic import read_json, write_json
+try:
+    from dfref import seatctx
+except ImportError:
+    if "dfref.seatctx" in _sys.modules:
+        seatctx = _sys.modules["dfref.seatctx"]
+    else:
+        _sc_path = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "dfref", "seatctx.py"))
+        _sc_spec = _ilu.spec_from_file_location("dfref.seatctx", _sc_path)
+        seatctx = _ilu.module_from_spec(_sc_spec)
+        _sys.modules["dfref.seatctx"] = seatctx
+        _sc_spec.loader.exec_module(seatctx)
 from dfref.paths import SEATS, state_dir
 from dfturn import handoff, secretscan, specfile
 from dfturn.plan import (
@@ -56,11 +69,15 @@ class RefusedError(Exception):
 
 
 def _repo() -> str:
-    return os.environ.get("DF_REPO", os.getcwd())
+    return seatctx.trusted_env("DF_REPO", os.getcwd()) or os.getcwd()
 
 
 def _seat() -> str:
-    s = os.environ.get("DF_SEAT", "").strip()
+    try:
+        seatctx.check_seat_identity()
+    except (seatctx.SeatIdentityMismatch, seatctx.SeatCtxTamper) as exc:
+        raise RefusedError(str(exc)) from exc
+    s = (seatctx.trusted_env("DF_SEAT", "") or "").strip()
     if s not in SEATS:
         raise RefusedError(f"invalid DF_SEAT={s!r}")
     return s
@@ -91,24 +108,33 @@ def _use_config_path(config_path: str | None):
         _CONFIG_OVERRIDE_PATH = prev
 
 
-def _config(config_path: str | None = None) -> dict:
-    # V1.3.6 B1.1 FIX-3(e): in seat context (DF_SEAT set), never trust DF_CONFIG from env;
-    # read HOST_CONFIG_PATH unless an explicit host-side config_path parameter was supplied.
+def _config_path(config_path: str | None = None) -> str:
+    # V1.3.6 B2 T8 (A2-8.2 / A2-8.9): inside seat-launch, ALWAYS use launcher's trusted DF_CONFIG.
+    # Outside seat-launch: respect patched HOST_CONFIG_PATH (in-process pytest) or pytest tmp DF_CONFIG.
     if config_path is not None:
-        path = config_path
-    elif _CONFIG_OVERRIDE_PATH is not None:
-        path = _CONFIG_OVERRIDE_PATH
-    elif os.environ.get("DF_SEAT"):
-        path = HOST_CONFIG_PATH
-    else:
-        path = os.environ.get("DF_CONFIG", HOST_CONFIG_PATH)
-    return read_json(path, {}) or {}
+        return config_path
+    if _CONFIG_OVERRIDE_PATH is not None:
+        return _CONFIG_OVERRIDE_PATH
+    ctx = seatctx.seat_context()
+    if ctx is not None:
+        return ctx.trusted.get("DF_CONFIG") or HOST_CONFIG_PATH
+    if os.environ.get("DF_SEAT"):
+        if os.path.normpath(HOST_CONFIG_PATH) != "/opt/darkfactory/config.json":
+            return HOST_CONFIG_PATH
+        if os.environ.get("PYTEST_CURRENT_TEST") and os.environ.get("DF_CONFIG"):
+            return os.environ["DF_CONFIG"]
+        return HOST_CONFIG_PATH
+    return os.environ.get("DF_CONFIG", HOST_CONFIG_PATH)
+
+
+def _config(config_path: str | None = None) -> dict:
+    return read_json(_config_path(config_path), {}) or {}
 
 
 def _kickoff_roots() -> list[str]:
     """Directories a SPEC_FILE dispatch may name (V1.3.4 T8): DF_KICKOFF_ROOTS (os.pathsep
     separated) when set, else config.json `kickoff_roots`."""
-    env_v = os.environ.get("DF_KICKOFF_ROOTS")
+    env_v = seatctx.trusted_env("DF_KICKOFF_ROOTS")
     if env_v is not None:
         return [r for r in env_v.split(os.pathsep) if r.strip()]
     roots = _config().get("kickoff_roots") or []
@@ -116,7 +142,7 @@ def _kickoff_roots() -> list[str]:
 
 
 def _craft_review_enabled() -> bool:
-    env_v = os.environ.get("DF_CRAFT_REVIEW", "").strip().lower()
+    env_v = (seatctx.trusted_env("DF_CRAFT_REVIEW", "") or "").strip().lower()
     if env_v in ("1", "true", "yes", "on"):
         return True
     if env_v in ("0", "false", "no", "off"):
@@ -188,7 +214,7 @@ def _worktree_stage_summary(repo: str, stage: int) -> str:
 
 
 def _manifest_path() -> str:
-    return os.environ.get("DF_MANIFEST", "/opt/darkfactory/manifest.sha256")
+    return seatctx.trusted_env("DF_MANIFEST", "/opt/darkfactory/manifest.sha256") or "/opt/darkfactory/manifest.sha256"
 
 
 def _head_stages(repo: str) -> dict[int, dict]:
@@ -1590,7 +1616,7 @@ def _build_task_block(repo: str, case: str, stage: int, st: dict | None, wo: str
             f"If your inspection confirms all target REQs are already implemented in stage-{stage}/ (add/refine code or unit tests if any edge case is missing), run `bin/run pre -- bin/preflight` then `bin/run commit -- bin/turn commit --action VERIFY` immediately (committing VERIFY is valid even when stage-{stage}/ is unchanged).",
             (
                 "Build-network & static-scan note: outbound network IS enabled during `docker build` (you may run `pip install` / `npm ci` / `go mod download` in Dockerfile; prefer `python:3.12-slim` over `python:3.12-alpine` for packages with native wheels); runtime remains strictly offline (`--internal`/`--network none`). Never embed external CDN/network URLs in served HTML/CSS/JS/code unless explicitly mandated in dispatch.md."
-                if (os.environ.get("DF_ALLOW_BUILD_NET", "").strip() == "1" or (not os.environ.get("DF_ALLOW_BUILD_NET", "").strip() and _config().get("allow_build_net") is True))
+                if ((seatctx.trusted_env("DF_ALLOW_BUILD_NET", "") or "").strip() == "1" or (not (seatctx.trusted_env("DF_ALLOW_BUILD_NET", "") or "").strip() and _config().get("allow_build_net") is True))
                 else "Offline & static-scan note: vendor third-party deps via `bin/run vf -- bin/vendor-fetch stage-<n>` before offline `--network none` builds; never embed external CDN/network URLs in HTML/CSS/JS/code (RFC 2606 example domains only if needed; localhost/127.0.0.1/0.0.0.0 allowed)."
             ),
             CREDENTIAL_RULE,
@@ -3100,8 +3126,28 @@ def cmd_commit(argv: list[str]) -> tuple[str, int]:
         raise RefusedError(f"unsupported transition for {seat} in case {case}")
 
 
+def cmd_ctx() -> tuple[str, int]:
+    """Read-only seat/host context inspection (V1.3.6 B2 T8 / A2-8.2)."""
+    try:
+        seatctx.check_seat_identity()
+    except (seatctx.SeatIdentityMismatch, seatctx.SeatCtxTamper) as exc:
+        raise RefusedError(str(exc)) from exc
+    ctx = seatctx.seat_context()
+    seat = ctx.seat if ctx is not None else (os.environ.get("DF_SEAT", "") or "").strip()
+    lines = [
+        f"seat={seat}",
+        f"state_dir={state_dir()}",
+        f"repo={_repo()}",
+        f"config_path={_config_path()}",
+        f"context={'seat' if ctx is not None else 'host'}",
+    ]
+    return "\n".join(lines), 0
+
+
 def cmd_emergency() -> tuple[str, int]:
-    if os.environ.get("DF_HOOK") != "1":
+    if seatctx.seat_context() is not None:
+        raise RefusedError("bin/turn emergency is hook-only and forbidden in seat context")
+    if seatctx.trusted_env("DF_HOOK") != "1":
         raise RefusedError("bin/turn emergency requires DF_HOOK=1 (adapter hook only)")
     repo = _repo()
     seat = _seat()
@@ -3205,7 +3251,9 @@ def cmd_emergency() -> tuple[str, int]:
 
 
 def cmd_sweep() -> tuple[str, int]:
-    if os.environ.get("DF_HOOK") != "1":
+    if seatctx.seat_context() is not None:
+        raise RefusedError("bin/turn sweep is hook-only and forbidden in seat context")
+    if seatctx.trusted_env("DF_HOOK") != "1":
         raise RefusedError("bin/turn sweep requires DF_HOOK=1")
     pending = outbox.sweep(SEATS)
     return json.dumps([{"seat": s, "slot": slot} for s, slot in pending]), 0

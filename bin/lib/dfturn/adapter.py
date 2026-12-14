@@ -1,4 +1,5 @@
 import asyncio
+import base64
 import datetime
 import json
 import os
@@ -10,6 +11,7 @@ from typing import Any, Sequence
 import band
 from band.adapters.opencode.adapter import OpencodeAdapter
 from band.adapters.opencode.config import OpencodeAdapterConfig
+from band.integrations.opencode.client import HttpOpencodeClient
 from band.core.exceptions import BandToolError
 from band.runtime.formatters import SENDER_METADATA_INSTRUCTION
 from band.runtime.prompts import render_system_prompt
@@ -92,6 +94,35 @@ def resolve_agent_id(rest_url: str, api_key: str) -> str:
     if not agent_id:
         raise RuntimeError(f"Unable to resolve agent_id from {resp!r}")
     return str(agent_id)
+
+
+def opencode_auth_header(password: str | None = None) -> str | None:
+    """V1.3.6 B2 T8 (A2-8.6): Basic auth header for OpenCode server when password is set."""
+    pw = os.environ.get("OPENCODE_SERVER_PASSWORD", "") if password is None else password
+    if not pw:
+        return None
+    tok = base64.b64encode(f"opencode:{pw}".encode("utf-8")).decode("ascii")
+    return f"Basic {tok}"
+
+
+def build_opencode_client(
+    config: OpencodeAdapterConfig,
+    *,
+    password: str | None = None,
+    transport: Any = None,
+) -> HttpOpencodeClient:
+    """Create HttpOpencodeClient with optional Basic auth header applied to REST and SSE /event."""
+    client = HttpOpencodeClient(
+        base_url=config.base_url,
+        directory=config.directory,
+        workspace=getattr(config, "workspace", None),
+        timeout_s=config.turn_timeout_s,
+        transport=transport,
+    )
+    hdr = opencode_auth_header(password)
+    if hdr:
+        client._client.headers["Authorization"] = hdr
+    return client
 
 
 def _normalize_mentions(mentions: Any) -> list[str]:
@@ -306,6 +337,8 @@ class DarkFactoryAdapter(OpencodeAdapter):
         model_id: str | None = None,
         turn_timeout_s: float = 1200.0,
         skip_preflight: bool = False,
+        opencode_password: str | None = None,
+        opencode_transport: Any = None,
     ) -> None:
         mandate_path = Path(repo) / "mandates" / f"{seat}.md"
         mandate_text = mandate_path.read_text(encoding="utf-8") if mandate_path.is_file() else ""
@@ -325,6 +358,8 @@ class DarkFactoryAdapter(OpencodeAdapter):
         self._seat = seat
         self._repo = repo
         self._skip_preflight = skip_preflight
+        self._opencode_password = opencode_password
+        self._opencode_transport = opencode_transport
         self._rest = None
         self._bg_tasks: set[asyncio.Task[None]] = set()
         self._poller_task: asyncio.Task[None] | None = None
@@ -341,6 +376,13 @@ class DarkFactoryAdapter(OpencodeAdapter):
         self._max_steps_per_turn: int = int(os.environ.get("DF_MAX_STEPS_PER_TURN", "60"))
         self._max_session_steps: int = int(os.environ.get("DF_MAX_SESSION_STEPS", "90"))
         self._max_guard_rejections: int = int(os.environ.get("DF_MAX_GUARD_REJECTIONS", "4"))
+
+    def _default_client_factory(self, config: OpencodeAdapterConfig) -> HttpOpencodeClient:
+        return build_opencode_client(
+            config,
+            password=self._opencode_password,
+            transport=self._opencode_transport,
+        )
 
     async def _preflight_server(self) -> None:
         if self._skip_preflight:
@@ -502,9 +544,9 @@ class DarkFactoryAdapter(OpencodeAdapter):
         return parts
 
     def _hook_env(self) -> dict[str, str]:
-        # V1.3.4 T5: the hooks never need BAND_API_KEY; a child's /proc/<pid>/environ is readable
-        # by the same user even though the adapter itself is non-dumpable.
+        # V1.3.4 T5 / V1.3.6 B2 T8: hooks never need BAND_API_KEY or OPENCODE_SERVER_PASSWORD.
         env = secretscan.without_secret_names(dict(os.environ))
+        env.pop("OPENCODE_SERVER_PASSWORD", None)
         env["DF_SEAT"] = self._seat
         env["DF_REPO"] = self._repo
         env["DF_STATE"] = state_dir()

@@ -79,6 +79,7 @@ fi
 STAGE="$(mktemp -d)"
 trap 'rm -rf "$STAGE"' EXIT
 cp "${HERE}/factory-ctl" "${STAGE}/factory-ctl"
+cp "${HERE}/seat-launch" "${STAGE}/seat-launch"
 cp "${PDIR}/profile.json" "${STAGE}/profile.json"
 for seat in "${SEATS[@]}"; do
   cp "${PDIR}/opencode-${seat}.json" "${STAGE}/opencode-${seat}.json"
@@ -101,7 +102,7 @@ with open(out_path, "w", encoding="utf-8", newline="\n") as f:
 PY
 PYTHONDONTWRITEBYTECODE=1 "$PY" "${REPO}/tools/gen_manifest.py" --repo "$REPO" --rev HEAD --out "${STAGE}/manifest.sha256"
 
-FILES=(factory-ctl profile.json config.json manifest.sha256)
+FILES=(factory-ctl seat-launch profile.json config.json manifest.sha256)
 for seat in "${SEATS[@]}"; do FILES+=("opencode-${seat}.json"); done
 for name in "${FILES[@]}"; do
   for p in "${PROTECTED[@]}"; do
@@ -132,7 +133,7 @@ if [[ "${#changed[@]}" -gt 0 ]]; then
   done
   for name in "${changed[@]}"; do
     mode=0644
-    if [[ "$name" == "factory-ctl" ]]; then mode=0755; fi
+    if [[ "$name" == "factory-ctl" || "$name" == "seat-launch" ]]; then mode=0755; fi
     install -m "$mode" "${STAGE}/${name}" "${TARGET}/.${name}.new"
     mv -f "${TARGET}/.${name}.new" "${TARGET}/${name}"
   done

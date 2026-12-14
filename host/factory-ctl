@@ -17,11 +17,12 @@ OC_BIN="${DF_OPENCODE:-/home/wsl/.opencode/bin/opencode}"
 PROFILE_JSON="${HOST_DIR}/profile.json"
 
 SEATS=(lead-architect core-builder gate-verifier craft-reviewer)
+SEAT_LAUNCH="${HOST_DIR}/seat-launch"
 declare -A PORTS=(
-  [lead-architect]=4096
-  [core-builder]=4097
-  [gate-verifier]=4098
-  [craft-reviewer]=4099
+  [lead-architect]="${DF_PORT_LEAD_ARCHITECT:-4096}"
+  [core-builder]="${DF_PORT_CORE_BUILDER:-4097}"
+  [gate-verifier]="${DF_PORT_GATE_VERIFIER:-4098}"
+  [craft-reviewer]="${DF_PORT_CRAFT_REVIEWER:-4099}"
 )
 declare -A HANDLES=(
   [lead-architect]="antoniorenaldy24/lead-architect"
@@ -85,7 +86,7 @@ cmd_stop() {
         local pid
         pid="$(cat "$pf")"
         kill "$pid" 2>/dev/null || true
-        for _ in $(seq 1 20); do
+        for _ in $(seq 1 35); do
           kill -0 "$pid" 2>/dev/null || break
           sleep 0.2
         done
@@ -130,6 +131,15 @@ cmd_start() {
     export DF_CRAFT_REVIEW=0
   fi
 
+  [[ -x "$SEAT_LAUNCH" ]] || { echo "ERROR: ${SEAT_LAUNCH} missing or not executable (run host/install.sh)" >&2; exit 1; }
+
+  # V1.3.6 B2 T8 (A2-8.6): generate a fresh random password per seat on every start;
+  # exported ONLY to that seat's opencode and adapter subshells, never logged or written to disk.
+  declare -A OC_PASSWORDS=()
+  for seat in "${active_seats[@]}"; do
+    OC_PASSWORDS[$seat]="$("$PY_BIN" -c 'import secrets; print(secrets.token_urlsafe(32))')"
+  done
+
   for seat in "${active_seats[@]}"; do
     local port="${PORTS[$seat]}"
     local handle="${HANDLES[$seat]}"
@@ -146,6 +156,10 @@ cmd_start() {
       export DF_HANDLE="$handle"
       export DF_REPO="$repo"
       export DF_STATE="$STATE_DIR"
+      export DF_CONFIG="$CONFIG_JSON"
+      export DF_MANIFEST="$MANIFEST"
+      export DF_BASE_IMAGES_FILE="$BASE_IMAGES"
+      export DF_EXECD_PATH="$EXECD_BIN"
       export GIT_AUTHOR_NAME="$seat"
       export GIT_AUTHOR_EMAIL="${seat}@darkfactory.local"
       export GIT_COMMITTER_NAME="$seat"
@@ -155,8 +169,9 @@ cmd_start() {
       export DF_HANDLE_GATE_VERIFIER="${HANDLES[gate-verifier]}"
       export DF_HANDLE_CRAFT_REVIEWER="${HANDLES[craft-reviewer]}"
       export OPENCODE_CONFIG="${HOST_DIR}/opencode-${seat}.json"
+      export OPENCODE_SERVER_PASSWORD="${OC_PASSWORDS[$seat]}"
       trap '' HUP
-      exec setsid "$OC_BIN" serve --hostname 127.0.0.1 --port "$port" --print-logs
+      exec setsid "$SEAT_LAUNCH" --seat "$seat" -- "$OC_BIN" serve --hostname 127.0.0.1 --port "$port" --print-logs
     ) </dev/null >"$oc_log" 2>&1 &
     echo $! > "$oc_pid"
     if wait_port "$port"; then
@@ -206,6 +221,9 @@ cmd_start() {
       export BAND_AGENT_ID="${!aid_var:-}"
       export BAND_REST_URL="$BAND_REST_URL"
       export BAND_WS_URL="$BAND_WS_URL"
+      export DF_CONFIG="$CONFIG_JSON"
+      export DF_MANIFEST="$MANIFEST"
+      export OPENCODE_SERVER_PASSWORD="${OC_PASSWORDS[$seat]}"
       trap '' HUP
       exec setsid "$PY_BIN" -u "${repo}/bin/band-adapter" \
         --seat "$seat" \
@@ -430,6 +448,9 @@ cmd_doctor() {
     if [[ ! -f "${HOST_DIR}/factory-ctl" ]] || ! cmp -s "${repo}/host/factory-ctl" "${HOST_DIR}/factory-ctl"; then
       drift+=("factory-ctl")
     fi
+    if [[ ! -f "${HOST_DIR}/seat-launch" ]] || ! cmp -s "${repo}/host/seat-launch" "${HOST_DIR}/seat-launch"; then
+      drift+=("seat-launch")
+    fi
     if [[ -z "$pdir" || ! -f "${pdir}/profile.json" ]]; then
       fail "repo host/opencode/ACTIVE or profile '${repo_prof:-<missing>}' is missing"
     else
@@ -450,11 +471,54 @@ cmd_doctor() {
     fi
   fi
 
-  if [[ -x "$EXECD_BIN" && -x "$OC_BIN" && -x "$PY_BIN" ]]; then
-    ok "binaries ready (df-execd, opencode, venv python)"
+  if [[ -x "$EXECD_BIN" && -x "$OC_BIN" && -x "$PY_BIN" && -x "$SEAT_LAUNCH" ]]; then
+    ok "binaries ready (df-execd, opencode, venv python, seat-launch)"
   else
-    fail "missing executable among df-execd / opencode / python"
+    fail "missing executable among df-execd / opencode / python / seat-launch"
   fi
+
+  # V1.3.6 B2 T8 (A2-5.9 / T8-17): warn if host config/manifest/profile files are writable by current (seat) UID
+  local writable_host=()
+  for hf in config.json manifest.sha256 opencode-lead-architect.json opencode-core-builder.json opencode-gate-verifier.json opencode-craft-reviewer.json; do
+    if [[ -f "${HOST_DIR}/${hf}" && -w "${HOST_DIR}/${hf}" ]]; then
+      writable_host+=("$hf")
+    fi
+  done
+  if [[ "${#writable_host[@]}" -gt 0 ]]; then
+    warn "host files writable by seat UID: ${writable_host[*]} (harden via root-own in B3)"
+  else
+    ok "host config/manifest/profile files are not writable by seat UID"
+  fi
+
+  # V1.3.6 B2 T8 (A2-8.6 / T8-15): probe live OpenCode servers without auth (200 -> FAIL, 401 -> OK)
+  for seat in "${SEATS[@]}"; do
+    local pf="${RUN_DIR}/opencode-${seat}.pid"
+    if is_alive "$pf"; then
+      local port="${PORTS[$seat]}"
+      local probe_res
+      probe_res="$("$PY_BIN" - "$port" <<'INNER_PY'
+import http.client, sys
+port = int(sys.argv[1])
+try:
+    c = http.client.HTTPConnection("127.0.0.1", port, timeout=3.0)
+    c.request("GET", "/global/health")
+    r = c.getresponse()
+    r.read()
+    c.close()
+    print(r.status)
+except Exception as exc:
+    print(f"ERR:{exc}")
+INNER_PY
+)"
+      if [[ "$probe_res" == "401" || "$probe_res" == "403" ]]; then
+        ok "opencode:${seat} port=${port} auth enforced (HTTP ${probe_res})"
+      elif [[ "$probe_res" =~ ^2[0-9][0-9]$ ]]; then
+        fail "unauthenticated OpenCode server: opencode:${seat} port=${port} returned HTTP ${probe_res}"
+      else
+        warn "opencode:${seat} port=${port} unauth probe returned ${probe_res}"
+      fi
+    fi
+  done
 
   if docker info >/dev/null 2>&1; then
     local missing_imgs=()

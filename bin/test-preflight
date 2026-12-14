@@ -33,20 +33,36 @@ _ROOT = os.path.dirname(_HERE)
 sys.path[:0] = [os.path.join(_HERE, "lib")]
 
 from dfref import gitops  # noqa: E402
+try:
+    from dfref import seatctx  # noqa: E402
+except ImportError:
+    if "dfref.seatctx" in sys.modules:
+        seatctx = sys.modules["dfref.seatctx"]
+    else:
+        _sc_path = os.path.join(_HERE, "lib", "dfref", "seatctx.py")
+        _sc_spec = importlib.util.spec_from_file_location("dfref.seatctx", _sc_path)
+        seatctx = importlib.util.module_from_spec(_sc_spec)
+        sys.modules["dfref.seatctx"] = seatctx
+        _sc_spec.loader.exec_module(seatctx)
 from dfref.atomic import read_json  # noqa: E402
 from dfref.paths import state_dir  # noqa: E402
 from dfturn import engine, protocol, secretscan  # noqa: E402
 from dfturn.plan import parse_ledger  # noqa: E402
 
-RUNNER_IMAGE = os.environ.get("DF_RUNNER_IMAGE", "df-runner:v1")
 DEFAULT_PREFLIGHT_BUDGET_S = 55.0
 MIN_PREFLIGHT_BUDGET_S = 45.0
 
 
+def _runner_image() -> str:
+    return seatctx.trusted_env("DF_RUNNER_IMAGE", "df-runner:v1") or "df-runner:v1"
+
+
+RUNNER_IMAGE = _runner_image()
+
+
 def _host_config(config_path: str | None = None) -> dict:
-    # V1.3.6 B1.1 FIX-3(e): never read DF_CONFIG from seat env; only host constant or explicit kwarg.
-    path = config_path if config_path is not None else engine.HOST_CONFIG_PATH
-    return read_json(path, {}) or {}
+    # V1.3.6 B2 T8 (A2-8.2 / A2-8.9): route through engine._config (SEATCTX-aware & hermetic).
+    return engine._config(config_path=config_path)
 
 
 def _resolve_budget_s(budget_s: float | None = None, config_path: str | None = None) -> float:
@@ -62,7 +78,7 @@ def _resolve_budget_s(budget_s: float | None = None, config_path: str | None = N
 
 
 def _repo() -> str:
-    return os.environ.get("DF_REPO", os.getcwd())
+    return seatctx.trusted_env("DF_REPO", os.getcwd()) or os.getcwd()
 
 
 def _load_gate_core(repo: str):
@@ -372,6 +388,49 @@ def _export_stage_tests(repo: str, stage: int, dst_dir: str) -> tuple[str, dict[
     return protocol.hash_file_map(cur_files), wt_py
 
 
+def _build_preflight_docker_cmd(
+    *,
+    run_id: str,
+    tests_dir: str,
+    plugin_path: str,
+    drv_dir: str,
+    out_dir: str,
+    stage: int,
+    iface: str,
+    scope_reqs: list[str],
+    changed_reqs: list[str],
+    budget: float,
+    runner_image: str | None = None,
+) -> list[str]:
+    """V1.3.6 B2 T8 (A2-8.7 / A3-12): hardened offline docker run for test-preflight."""
+    return [
+        "docker", "run", "--rm",
+        "--label", f"darkfactory.run={run_id}",
+        "--network", "none",
+        "--cpus", "2",
+        "--memory", "2g",
+        "--pids-limit", "512",
+        "--cap-drop", "ALL",
+        "--security-opt", "no-new-privileges",
+        "--read-only",
+        "--tmpfs", "/tmp:rw,size=256m",
+        "-e", "PYTHONDONTWRITEBYTECODE=1",
+        "-v", f"{tests_dir}:/work/verification:ro",
+        "-v", f"{plugin_path}:/df-plugins/df_req.py:ro",
+        "-v", f"{drv_dir}:/df-pf-driver:ro",
+        "-v", f"{out_dir}:/df-out",
+        "-e", f"DF_PF_STAGE={stage}",
+        "-e", f"DF_PF_IFACE={iface}",
+        "-e", f"DF_PF_SCOPE={','.join(scope_reqs)}",
+        "-e", f"DF_PF_CHANGED={','.join(changed_reqs)}",
+        "-e", f"DF_PF_BUDGET_S={budget}",
+        "-e", "COLUMNS=240",
+        "--entrypoint", "python3",
+        runner_image or _runner_image(),
+        "/df-pf-driver/driver.py",
+    ]
+
+
 def run_preflight(
     stage: int,
     *,
@@ -435,7 +494,7 @@ def run_preflight(
         changed_reqs=cur_changed or None,
         baseline_reqs=cur_baseline or None,
     )
-    skip_docker = os.environ.get("DF_SKIP_DOCKER_PREFLIGHT", "").strip() == "1"
+    skip_docker = (seatctx.trusted_env("DF_SKIP_DOCKER_PREFLIGHT", "") or "").strip() == "1"
     if ast_errs:
         doc = {
             "stage": stage,
@@ -497,24 +556,19 @@ def run_preflight(
         changed_reqs = [f"{rid}:{stage}" for rid in sorted(cur_changed)]
 
         run_id = f"testpf-s{stage}-{os.getpid()}"
-        cmd = [
-            "docker", "run", "--rm",
-            "--label", f"darkfactory.run={run_id}",
-            "--network", "none",
-            "-v", f"{tests_dir}:/work/verification:ro",
-            "-v", f"{_df_req_plugin_path(repo)}:/df-plugins/df_req.py:ro",
-            "-v", f"{drv_dir}:/df-pf-driver:ro",
-            "-v", f"{out_dir}:/df-out",
-            "-e", f"DF_PF_STAGE={stage}",
-            "-e", f"DF_PF_IFACE={iface}",
-            "-e", f"DF_PF_SCOPE={','.join(scope_reqs)}",
-            "-e", f"DF_PF_CHANGED={','.join(changed_reqs)}",
-            "-e", f"DF_PF_BUDGET_S={budget}",
-            "-e", "COLUMNS=240",
-            "--entrypoint", "python3",
-            RUNNER_IMAGE,
-            "/df-pf-driver/driver.py",
-        ]
+        cmd = _build_preflight_docker_cmd(
+            run_id=run_id,
+            tests_dir=tests_dir,
+            plugin_path=_df_req_plugin_path(repo),
+            drv_dir=drv_dir,
+            out_dir=out_dir,
+            stage=stage,
+            iface=iface,
+            scope_reqs=scope_reqs,
+            changed_reqs=changed_reqs,
+            budget=budget,
+            runner_image=_runner_image(),
+        )
         t0 = time.monotonic()
         timed_out_outer = False
         try:

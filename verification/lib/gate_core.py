@@ -20,7 +20,19 @@ import xml.etree.ElementTree as ET
 _ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.join(_ROOT, "bin", "lib"))
 
+import importlib.util as _ilu
 from dfref import gitops, guards, route
+try:
+    from dfref import seatctx
+except ImportError:
+    if "dfref.seatctx" in sys.modules:
+        seatctx = sys.modules["dfref.seatctx"]
+    else:
+        _sc_path = os.path.join(_ROOT, "bin", "lib", "dfref", "seatctx.py")
+        _sc_spec = _ilu.spec_from_file_location("dfref.seatctx", _sc_path)
+        seatctx = _ilu.module_from_spec(_sc_spec)
+        sys.modules["dfref.seatctx"] = seatctx
+        _sc_spec.loader.exec_module(seatctx)
 from dfref.atomic import read_json, write_json
 from dfturn import secretscan
 from dfref.paths import INFRA_PREFIXES, SEATS, state_dir
@@ -48,7 +60,7 @@ class InfraError(Exception):
 
 
 def _repo() -> str:
-    return os.environ.get("DF_REPO", os.getcwd())
+    return seatctx.trusted_env("DF_REPO", os.getcwd()) or os.getcwd()
 
 
 def _airgap_bin(repo: str) -> str:
@@ -62,23 +74,27 @@ def _df_req_plugin_path(repo: str) -> str:
 
 
 def _manifest_path() -> str:
-    return os.environ.get("DF_MANIFEST", "/opt/darkfactory/manifest.sha256")
+    return seatctx.trusted_env("DF_MANIFEST", "/opt/darkfactory/manifest.sha256") or "/opt/darkfactory/manifest.sha256"
 
 
 def _allowlist_path() -> str:
-    return os.environ.get("DF_BASE_IMAGES_FILE", "/opt/darkfactory/base-images.txt")
+    return seatctx.trusted_env("DF_BASE_IMAGES_FILE", "/opt/darkfactory/base-images.txt") or "/opt/darkfactory/base-images.txt"
 
 
 def _execd_path() -> str:
-    return os.environ.get("DF_EXECD_PATH", "/opt/darkfactory/df-execd")
+    return seatctx.trusted_env("DF_EXECD_PATH", "/opt/darkfactory/df-execd") or "/opt/darkfactory/df-execd"
+
+
+def _probe_image() -> str:
+    return seatctx.trusted_env("DF_PROBE_IMAGE", "python:3.12-alpine") or "python:3.12-alpine"
 
 
 def _runner_image() -> str:
-    return os.environ.get("DF_RUNNER_IMAGE", "df-runner:v1")
+    return seatctx.trusted_env("DF_RUNNER_IMAGE", "df-runner:v1") or "df-runner:v1"
 
 
 def _proxy_image() -> str:
-    return os.environ.get("DF_FAULTPROXY_IMAGE", "df-faultproxy:v1")
+    return seatctx.trusted_env("DF_FAULTPROXY_IMAGE", "df-faultproxy:v1") or "df-faultproxy:v1"
 
 
 def _read_head_file(repo: str, rel: str) -> str | None:
@@ -1145,10 +1161,19 @@ def _watch_restart_requests(
 
 def _allow_build_net_env() -> dict[str, str]:
     env = dict(os.environ)
-    if not env.get("DF_ALLOW_BUILD_NET", "").strip():
-        cfg = read_json(os.environ.get("DF_CONFIG", "/opt/darkfactory/config.json"), {}) or {}
+    env["DF_BASE_IMAGES_FILE"] = _allowlist_path()
+    env["DF_EXECD_PATH"] = _execd_path()
+    env["DF_PROBE_IMAGE"] = _probe_image()
+    allow_net = (seatctx.trusted_env("DF_ALLOW_BUILD_NET", "") or "").strip()
+    if not allow_net:
+        cfg_p = seatctx.trusted_env("DF_CONFIG", "/opt/darkfactory/config.json") or "/opt/darkfactory/config.json"
+        cfg = read_json(cfg_p, {}) or {}
         if cfg.get("allow_build_net") is True:
-            env["DF_ALLOW_BUILD_NET"] = "1"
+            allow_net = "1"
+    if allow_net:
+        env["DF_ALLOW_BUILD_NET"] = allow_net
+    else:
+        env.pop("DF_ALLOW_BUILD_NET", None)
     return env
 
 
@@ -1174,6 +1199,9 @@ def _build_runner_cmd(
         "docker", "run", "--rm",
         "--label", f"darkfactory.run={run_id}",
         "--network", net_name,
+        "--pids-limit", "512",
+        "--cap-drop", "ALL",
+        "--security-opt", "no-new-privileges",
         "-v", f"{tests_dir}:/work/verification:ro",
         "-v", f"{plugin_path}:/df-plugins/df_req.py:ro",
         "-v", f"{out_dir}:/df-out",
@@ -1719,6 +1747,7 @@ def _execute_gate_once(run_id: str) -> tuple[dict, str, dict | None, bytes | Non
             capture_output=True,
             text=True,
             timeout=45,
+            env=_allow_build_net_env(),
         )
         durations["airgap_boot"] = max(0.0, round(time.monotonic() - t0, 3))
         if r_pa.returncode != 0:
@@ -1970,7 +1999,7 @@ def main(argv: list[str]) -> int:
         return 2
 
     repo = _repo()
-    run_id = os.environ.get("DF_RUN_ID") or f"gate-{uuid.uuid4().hex[:10]}"
+    run_id = seatctx.trusted_env("DF_RUN_ID") or f"gate-{uuid.uuid4().hex[:10]}"
     _sweep_run(run_id)
 
     last_err = None

@@ -7,20 +7,23 @@ import sys
 _here = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(_here, "lib"))
 
-from dfref import inbox, outbox
+from dfref import inbox, outbox, seatctx
 from dfref.atomic import read_json
 from dfref.paths import state_dir
 from dfturn.engine import RefusedError, cmd_begin
 
 
 def main(argv: list[str]) -> int:
+    if seatctx.seat_context() is not None:
+        print(json.dumps({"error": "hook-only: bin/preturn-hook is forbidden in seat context"}), file=sys.stderr)
+        return 3
     ap = argparse.ArgumentParser(prog="bin/preturn-hook")
     ap.add_argument("--sender", required=True)
     ap.add_argument("--message-id", required=True)
     ap.add_argument("--body-file")
     args = ap.parse_args(argv)
 
-    seat = os.environ.get("DF_SEAT", "").strip()
+    seat = (seatctx.trusted_env("DF_SEAT", "") or "").strip()
     if not seat:
         print(json.dumps({"error": "DF_SEAT is required"}), file=sys.stderr)
         return 2
@@ -29,7 +32,7 @@ def main(argv: list[str]) -> int:
     inbox.write_inbox(seat, args.sender, args.message_id, body)
 
     try:
-        raw_out, rc = cmd_begin(config_path=os.environ.get("DF_CONFIG"))
+        raw_out, rc = cmd_begin(config_path=seatctx.trusted_env("DF_CONFIG"))
     except RefusedError as exc:
         print(json.dumps({"outcome": "ERROR", "error": str(exc)}))
         return 3

@@ -2,6 +2,7 @@
 Runs inside the hook process, so GIT_INDEX_FILE (bin/turn's private index) is inherited."""
 import json, os, re, subprocess
 from dfturn import secretscan        # bin/lib/dfturn: ref/lib has no dfturn to shadow it
+from . import seatctx
 from .paths import SEATS, INFRA_PREFIXES, CRED_RX, BUILD_RX, MAX_BYTES, SUBJECT_RX, state_dir
 
 EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
@@ -128,7 +129,15 @@ def _check_verdict_doc(label, text, errs):
 
 
 def check_pre_commit():
-    author, turn = _author(), os.environ.get("DF_TURN") == "1"
+    author = _author()
+    in_seat = seatctx.seat_context() is not None
+    if in_seat:
+        turn = (
+            seatctx.trusted_env("DF_TURN") == "1"
+            or (os.environ.get("DF_TURN") == "1" and seatctx.has_trusted_tool_ancestor(("bin/turn", "bin/stage-init")))
+        )
+    else:
+        turn = os.environ.get("DF_TURN") == "1"
     errs = []
     changes = staged()
     if author == "operator":
@@ -144,7 +153,7 @@ def check_pre_commit():
             st = json.loads(_git("show", f":{p}"))
             if st.get("status") == "OPEN":
                 n, opening = last + 1, True
-            elif st.get("status") == "BLOCKED" and st.get("current") == "BLOCKED" and os.environ.get("DF_HOOK") == "1":
+            elif st.get("status") == "BLOCKED" and st.get("current") == "BLOCKED" and (not in_seat) and seatctx.trusted_env("DF_HOOK") == "1":
                 n, emergency_close = last + 1, True       # bin/turn emergency on a failed DISPATCH (§5.5)
     if author == "factory-bot":
         if last_status not in ("DONE", "BLOCKED"):

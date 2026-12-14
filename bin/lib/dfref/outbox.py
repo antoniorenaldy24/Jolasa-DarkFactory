@@ -4,6 +4,8 @@ outbox/<seat>.json        the CURRENT turn's slot only (mode SEND | NO_REPLY | W
 confirmed/<seat>.jsonl    append-only set of commit SHAs this seat has posted to their own route
 counters/<seat>.json      per-KEY re-inject and defer counters (V1.2.2)
 A replay is allowed only for a commit that is NOT in the confirmed set (re-audit Neon V1.2-CRIT-01)."""
+from contextlib import contextmanager
+import fcntl
 import os
 from .atomic import write_json, read_json, append_line
 from .paths import state_dir
@@ -21,25 +23,45 @@ def _counters(seat):
     return os.path.join(state_dir(), "counters", f"{seat}.json")
 
 
+def _counters_lock(seat):
+    return _counters(seat) + ".lock"
+
+
+@contextmanager
+def _locked_counters(seat, exclusive=True):
+    """V1.3.6 B2 T8 (A2-8.8 / A3-20): flock around counter read-modify-write and reads."""
+    lp = _counters_lock(seat)
+    os.makedirs(os.path.dirname(lp), exist_ok=True)
+    with open(lp, "a+", encoding="utf-8") as lf:
+        fcntl.flock(lf.fileno(), fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH)
+        try:
+            yield
+        finally:
+            fcntl.flock(lf.fileno(), fcntl.LOCK_UN)
+
+
 def bump(seat, kind, key):
     """Per-KEY persistent counters ({kind: {key: n}}), independent of the slot. A slot is rewritten
     by every outcome of the seat, including stale/forward/nudge NO_REPLY turns that interleave with
     the re-injects of a stuck KEY; counters kept in the slot would be lost there (V1.2.2)."""
-    d = read_json(_counters(seat), {}) or {}
-    d.setdefault(kind, {})[key] = d.get(kind, {}).get(key, 0) + 1
-    write_json(_counters(seat), d)
-    return d[kind][key]
+    with _locked_counters(seat, exclusive=True):
+        d = read_json(_counters(seat), {}) or {}
+        d.setdefault(kind, {})[key] = d.get(kind, {}).get(key, 0) + 1
+        write_json(_counters(seat), d)
+        return d[kind][key]
 
 
 def count(seat, kind, key):
-    return ((read_json(_counters(seat), {}) or {}).get(kind, {}) or {}).get(key, 0)
+    with _locked_counters(seat, exclusive=False):
+        return ((read_json(_counters(seat), {}) or {}).get(kind, {}) or {}).get(key, 0)
 
 
 def reset(seat, kind, key):
     """V1.3.6 B1.1 FIX-5(a): reset a per-KEY counter to 0 (e.g., on re-VERIFY after TEST_DEFECT)."""
-    d = read_json(_counters(seat), {}) or {}
-    d.setdefault(kind, {})[key] = 0
-    write_json(_counters(seat), d)
+    with _locked_counters(seat, exclusive=True):
+        d = read_json(_counters(seat), {}) or {}
+        d.setdefault(kind, {})[key] = 0
+        write_json(_counters(seat), d)
 
 
 def set_slot(seat, key, mode, to=None, message=None, commit=None):

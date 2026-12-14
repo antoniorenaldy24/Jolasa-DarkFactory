@@ -11,7 +11,7 @@ import uuid
 _here = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(_here, "lib"))
 
-from dfref import gitops, guards
+from dfref import gitops, guards, seatctx
 from dfref.atomic import read_json
 from dfturn import secretscan
 from dfturn.plan import resolve_interface, spec_allow_hosts
@@ -19,7 +19,7 @@ from dfref.paths import state_dir
 
 
 def _resolve_stage(repo: str) -> int:
-    env_s = os.environ.get("DF_STAGE", "").strip()
+    env_s = (seatctx.trusted_env("DF_STAGE", "") or "").strip()
     if env_s.isdigit():
         return int(env_s)
     turn = read_json(os.path.join(state_dir(), "turn", "core-builder.json"), {}) or {}
@@ -75,7 +75,7 @@ def _collect_text_files(root: str) -> dict[str, str]:
 
 
 def main() -> int:
-    repo = os.environ.get("DF_REPO", os.getcwd())
+    repo = seatctx.trusted_env("DF_REPO", os.getcwd()) or os.getcwd()
     airgap = os.path.join(os.path.dirname(os.path.abspath(__file__)), "lib", "airgap.sh")
     run_id = f"pre-{uuid.uuid4().hex[:10]}"
 
@@ -121,16 +121,30 @@ def main() -> int:
                 print(f"  {secretscan.refusal(rel, name)}", file=sys.stderr)
             return 1
 
-        r = subprocess.run([airgap, "allowlist", dockerfile])
+        base_img_file = seatctx.trusted_env("DF_BASE_IMAGES_FILE", "/opt/darkfactory/base-images.txt") or "/opt/darkfactory/base-images.txt"
+        execd_path = seatctx.trusted_env("DF_EXECD_PATH", "/opt/darkfactory/df-execd") or "/opt/darkfactory/df-execd"
+        probe_img = seatctx.trusted_env("DF_PROBE_IMAGE", "python:3.12-alpine") or "python:3.12-alpine"
+        airgap_env = dict(os.environ)
+        airgap_env["DF_BASE_IMAGES_FILE"] = base_img_file
+        airgap_env["DF_EXECD_PATH"] = execd_path
+        airgap_env["DF_PROBE_IMAGE"] = probe_img
+
+        r = subprocess.run([airgap, "allowlist", dockerfile, base_img_file], env=airgap_env)
         if r.returncode != 0:
             print("PREFLIGHT_FAIL: Dockerfile base image allowlist check failed", file=sys.stderr)
             return 1
 
-        build_env = dict(os.environ)
-        if not build_env.get("DF_ALLOW_BUILD_NET", "").strip():
-            _cfg = read_json(os.environ.get("DF_CONFIG", "/opt/darkfactory/config.json"), {}) or {}
+        build_env = dict(airgap_env)
+        allow_net = (seatctx.trusted_env("DF_ALLOW_BUILD_NET", "") or "").strip()
+        if not allow_net:
+            _cfg_p = seatctx.trusted_env("DF_CONFIG", "/opt/darkfactory/config.json") or "/opt/darkfactory/config.json"
+            _cfg = read_json(_cfg_p, {}) or {}
             if _cfg.get("allow_build_net") is True:
-                build_env["DF_ALLOW_BUILD_NET"] = "1"
+                allow_net = "1"
+        if allow_net:
+            build_env["DF_ALLOW_BUILD_NET"] = allow_net
+        else:
+            build_env.pop("DF_ALLOW_BUILD_NET", None)
 
         has_test = subprocess.run([airgap, "has-target", dockerfile, "test"]).returncode == 0
         if has_test:
@@ -149,7 +163,7 @@ def main() -> int:
             print(f"PREFLIGHT_FAIL: invalid INTERFACE={iface!r} or HEALTH={health!r} (set in the ledger or in RUN.md)", file=sys.stderr)
             return 1
 
-        r_pa = subprocess.run([airgap, "phase-a", tag, iface, health, run_id, "25"])
+        r_pa = subprocess.run([airgap, "phase-a", tag, iface, health, run_id, "25"], env=build_env)
         if r_pa.returncode != 0:
             print("PREFLIGHT_FAIL: Phase A airgap boot probe failed", file=sys.stderr)
             return 1

@@ -156,13 +156,13 @@ def test_install_backs_up_merges_and_never_touches_protected_files(tmp_path):
     protected = {n: _sha(host / n) for n in ("handles.json", "base-images.txt", "df-execd")}
     seats_stat = os.stat(host / "seats.env")
     p = _install(repo, host, "--dry-run")
-    assert p.returncode == 0 and "DRY_RUN: 8 file(s) would change" in p.stdout, p.stdout + p.stderr
+    assert p.returncode == 0 and "DRY_RUN: 9 file(s) would change" in p.stdout, p.stdout + p.stderr
     assert not (host / "factory-ctl").exists()
 
     mirror = tmp_path / "mirror"
     p = _install(repo, host, "--mirror", str(mirror))
     assert p.returncode == 0, p.stdout + p.stderr
-    assert "INSTALL_OK" in p.stdout and "changed=8" in p.stdout
+    assert "INSTALL_OK" in p.stdout and "changed=9" in p.stdout
     pdir = pl.profile_dir(os.path.join(repo, "host"), ACTIVE)
     assert (host / "profile.json").read_bytes() == open(os.path.join(pdir, "profile.json"), "rb").read()
     for seat in SEATS:
@@ -180,7 +180,7 @@ def test_install_backs_up_merges_and_never_touches_protected_files(tmp_path):
     assert {n: _sha(host / n) for n in protected} == protected
     st = os.stat(host / "seats.env")
     assert (st.st_mode, st.st_mtime_ns, st.st_size) == (seats_stat.st_mode, seats_stat.st_mtime_ns, seats_stat.st_size)
-    assert sorted(os.listdir(mirror)) == sorted(["factory-ctl", "profile.json", "config.json", "manifest.sha256"]
+    assert sorted(os.listdir(mirror)) == sorted(["factory-ctl", "seat-launch", "profile.json", "config.json", "manifest.sha256"]
                                                 + [f"opencode-{s}.json" for s in SEATS])
 
     p = _install(repo, host)

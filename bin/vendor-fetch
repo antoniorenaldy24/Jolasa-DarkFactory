@@ -14,13 +14,13 @@ except ModuleNotFoundError:
 _here = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(_here, "lib"))
 
-from dfref import gitops
+from dfref import gitops, seatctx
 from dfref.atomic import read_json
 from dfref.paths import state_dir
 
 
 def _resolve_stage(repo: str) -> int:
-    env_s = os.environ.get("DF_STAGE", "").strip()
+    env_s = (seatctx.trusted_env("DF_STAGE", "") or "").strip()
     if env_s.isdigit():
         return int(env_s)
     turn = read_json(os.path.join(state_dir(), "turn", "core-builder.json"), {}) or {}
@@ -139,8 +139,8 @@ def _run_in_image(image: str, stage_dir: str, shell_cmd: str) -> int:
 
 
 def main() -> int:
-    repo = os.environ.get("DF_REPO", os.getcwd())
-    allow_path = os.environ.get("DF_BASE_IMAGES_FILE", "/opt/darkfactory/base-images.txt")
+    repo = seatctx.trusted_env("DF_REPO", os.getcwd()) or os.getcwd()
+    allow_path = seatctx.trusted_env("DF_BASE_IMAGES_FILE", "/opt/darkfactory/base-images.txt") or "/opt/darkfactory/base-images.txt"
 
     try:
         stage = _resolve_stage(repo)

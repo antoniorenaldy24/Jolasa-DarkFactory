@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Reference bin/run (contract §6, V1.2.1).
 usage: bin/run <id> [--timeout N] -- <cmd> [args...] | bin/run <id> [--timeout N] -c '<pipeline>'"""
-import fnmatch, glob as _glob, hashlib, json, os, re, shlex, signal, subprocess, sys, time
+import fnmatch, glob as _glob, hashlib, importlib.util as _ilu, json, os, re, shlex, signal, subprocess, sys, time
 
 if os.name != "posix":
     print("bin/run needs Linux/WSL2 (setsid, process groups)")
@@ -11,23 +11,41 @@ sys.path[:0] = [os.path.join(_here, "lib"), os.path.join(os.path.dirname(_here),
 from dfref.atomic import write_json, read_json          # noqa: E402
 from dfref import procs, outbox                         # noqa: E402
 from dfturn import secretscan                           # noqa: E402
+try:
+    from dfref import seatctx                           # noqa: E402
+except ImportError:
+    if "dfref.seatctx" in sys.modules:
+        seatctx = sys.modules["dfref.seatctx"]
+    else:
+        _sc_path = os.path.join(_here, "lib", "dfref", "seatctx.py")
+        _sc_spec = _ilu.spec_from_file_location("dfref.seatctx", _sc_path)
+        seatctx = _ilu.module_from_spec(_sc_spec)
+        sys.modules["dfref.seatctx"] = seatctx
+        _sc_spec.loader.exec_module(seatctx)
 
-STATE = os.environ.get("DF_STATE", "/var/factory")
-SEAT = os.environ.get("DF_SEAT", "unknown")
-REPO = os.environ.get("DF_REPO", os.getcwd())
-DEFAULT = int(os.environ.get("DF_RUN_DEFAULT_TIMEOUT", "120"))
-GRACE = float(os.environ.get("DF_RUN_GRACE", "5"))
-POLL = float(os.environ.get("DF_JOB_POLL_S", "100"))
+HOST_CONFIG_PATH = "/opt/darkfactory/config.json"
+STATE = seatctx.trusted_env("DF_STATE", "/var/factory") or "/var/factory"
+SEAT = seatctx.trusted_env("DF_SEAT", "unknown") or "unknown"
+REPO = seatctx.trusted_env("DF_REPO", os.getcwd()) or os.getcwd()
+DEFAULT = int(seatctx.trusted_env("DF_RUN_DEFAULT_TIMEOUT", "120") or "120")
+GRACE = float(seatctx.trusted_env("DF_RUN_GRACE", "5") or "5")
+POLL = float(seatctx.trusted_env("DF_JOB_POLL_S", "100") or "100")
+
+
+def _config_path():
+    return seatctx.trusted_env("DF_CONFIG", HOST_CONFIG_PATH) or HOST_CONFIG_PATH
 
 
 def _budget():
-    if os.environ.get("DF_TURN_BUDGET_S"):
-        return float(os.environ["DF_TURN_BUDGET_S"])
-    return float((read_json("/opt/darkfactory/config.json", {}) or {}).get("turn_budget_s", 1200))
+    v = seatctx.trusted_env("DF_TURN_BUDGET_S")
+    if v:
+        return float(v)
+    return float((read_json(_config_path(), {}) or {}).get("turn_budget_s", 1200))
 
 
 # allowlisted commands: exact argv prefix -> (seats, timeout, job mode). Never content-scanned.
 ALLOW = [(["bin/turn", "begin"], None, 120, False), (["bin/turn", "commit"], None, 120, False),
+         (["bin/turn", "ctx"], None, 30, False),
          (["bin/preflight"], {"core-builder"}, 300, True), (["bin/vendor-fetch"], {"core-builder"}, 300, True),
          (["bin/test-preflight"], {"gate-verifier"}, 240, True),
          (["verification/gate.sh", "run"], {"gate-verifier"}, 1200, True),
@@ -77,20 +95,31 @@ BUILDER_REVIEW_ALLOW_RX = re.compile(
     r"^review/(?:VERDICT\.md|stage-\d+/(?:WO-[A-Za-z0-9._-]+\.md|TESTS[A-Za-z0-9._-]*\.md|"
     r"craft-review\.md|ui-audit\.json|ui-preview(?:-mobile)?\.(?:jpg|jpeg|png)))$"
 )
+ESCAPE_CMDS = {"systemd-run", "at", "batch", "crontab", "ssh"}
+INTERPRETER_CMDS = {"python", "python3", "bash", "sh", "dash", "zsh"}
+FORBIDDEN_REPO_DIRS = ("bin", ".githooks", "host", "tools", "tests", "ref", "history", "repro", "sim")
+PATTERN_CMDS = {"grep", "egrep", "fgrep", "rg", "awk", "sed"}
+FIND_PATTERN_FLAGS = {"-name", "-iname", "-path", "-ipath", "-wholename", "-iwholename", "-regex", "-iregex"}
+SHELL_CMDS = {"bash", "sh", "dash", "zsh"}
+PATTERN_PATH_FLAGS = {"-f", "--file", "--exclude-from", "--include-from"}
+PATTERN_EXPR_FLAGS = {"-e", "--regexp", "--expression"}
+PATTERN_VAL_FLAGS = {
+    "-A", "-B", "-C", "-m", "--max-count", "-g", "--glob", "-t", "--type", "-T", "--type-not",
+    "-F", "-v", "--color", "--exclude", "--include", "--exclude-dir", "--include-dir",
+    "--context", "--after-context", "--before-context", "-M", "--max-columns",
+}
 DENY_SEAT = {
     "core-builder": [(r"\bverification\b", "outside the builder's view"),
                      (r"\brelease-check\b", "only craft-reviewer may run bin/release-check"),
-                     (r"\bdocker\s+(run|create)\b(?![^|;&\n]*--network[ =]none)", "docker run needs --network none")],
+                     (r"\bdocker\b", "use bin/preflight (build + smoke) — direct docker is not available")],
     "lead-architect": [(r"\bdocker\b", "use bin/preflight or gate.sh"),
                        (r"\bverification\b", "outside the architect's view"),
                        (r"\brelease-check\b", "only craft-reviewer may run bin/release-check")],
     "gate-verifier": [(r"\bdocker\b", "gate.sh runs containers"),
                       (r"\brelease-check\b", "only craft-reviewer may run bin/release-check"),
-                      # V1.3.4 T13: V1.3.3 rooms show the verifier reading df_req.py, gate_core.py and
-                      # proxy.py; it runs gate.sh only through the allowlisted `verification/gate.sh run`.
-                      (r"verification/+(\./)*(lib\b|gate\.sh)|\b(gate_core|df_req|faultproxy|execd)\b"
-                       r"|verification/+(?!stage-\d+/)[^\s'\";|&]*[*?\[]"            # globs outside stage-N/
-                       r"|^(?!\s*ls\b).*(?<![\w/.-])verification/?(?=$|[\s'\";|&)])",  # the bare dir (grep -r, cd)
+                      # V1.3.6 B2 T8 (A2-8.4): segment/operand verification check handles verification/
+                      # cleanly without false-positiving grep/rg pattern operands targeting review/.
+                      (r"\b(gate_core|df_req|faultproxy|execd)\b",
                        "black-box isolation: the gate's own code is unreadable by gate-verifier"),
                       (r"(>|\btee\b)\s*\S*stage-\d", "never write service code"),
                       (r"(?<![A-Za-z0-9_-])(?<!plan/)(?<!verification/)(?<!review/)stage-\d+\b", "black-box isolation: stage-*/ is unreadable by gate-verifier")],
@@ -173,11 +202,11 @@ def git_sub(words):
 
 def _kickoff_roots():
     """Directories holding kickoff specs (V1.3.4 P0 A6-sec): seats must never read them directly."""
-    env_v = os.environ.get("DF_KICKOFF_ROOTS")
+    env_v = seatctx.trusted_env("DF_KICKOFF_ROOTS")
     if env_v is not None:
         raw = [r.strip() for r in env_v.split(os.pathsep) if r.strip()]
     else:
-        cfg_path = os.environ.get("DF_CONFIG", "/opt/darkfactory/config.json")
+        cfg_path = _config_path()
         cfg = read_json(cfg_path, {}) or {}
         roots = cfg.get("kickoff_roots")
         if isinstance(roots, list) and roots:
@@ -427,6 +456,365 @@ def _check_paths_and_tmp(segs, kickoff_roots):
     return None
 
 
+_HEREDOC_RX = re.compile(r"<<(-?)\s*(?:['\"]([^'\"\s]+)['\"]|([A-Za-z_][A-Za-z0-9_]*))")
+
+
+def _strip_heredocs(text):
+    """Remove heredoc body lines so data payloads (e.g. Dockerfile heredocs) are not parsed as shell commands."""
+    out = []
+    delim = None
+    strip_tabs = False
+    for line in text.splitlines():
+        if delim is not None:
+            cand = line.lstrip("\t") if strip_tabs else line
+            if cand == delim:
+                delim = None
+                strip_tabs = False
+            continue
+        m = _HEREDOC_RX.search(line)
+        if m:
+            strip_tabs = bool(m.group(1))
+            delim = m.group(2) or m.group(3)
+            out.append(line[:m.start()])
+        else:
+            out.append(line)
+    return "\n".join(out)
+
+
+def _classify_operands(seg, cidx, cmd):
+    """Return (exempt_indices, explicit_path_values) for pattern commands (grep/rg/awk/sed).
+    exempt_indices: token indices that are pattern/expression operands, not file paths.
+    explicit_path_values: list of (idx, path_str) for -f/--file/--exclude-from/--include-from."""
+    if cmd not in PATTERN_CMDS:
+        return set(), []
+    exempt = set()
+    explicit_paths = []
+    positionals = []
+    has_explicit_pattern = False
+    after_dd = False
+    i = cidx + 1
+    while i < len(seg):
+        tok = seg[i]
+        if after_dd:
+            positionals.append(i)
+            i += 1
+            continue
+        if tok == "--":
+            after_dd = True
+            i += 1
+            continue
+        if tok in PATTERN_PATH_FLAGS:
+            if tok in ("-f", "--file"):
+                has_explicit_pattern = True
+            if i + 1 < len(seg):
+                explicit_paths.append((i + 1, seg[i + 1]))
+                i += 2
+                continue
+            i += 1
+            continue
+        matched_pf = False
+        for pf in ("--file=", "--exclude-from=", "--include-from="):
+            if tok.startswith(pf):
+                if pf == "--file=":
+                    has_explicit_pattern = True
+                explicit_paths.append((i, tok.split("=", 1)[1]))
+                matched_pf = True
+                break
+        if matched_pf:
+            i += 1
+            continue
+        if tok.startswith("-f") and len(tok) > 2:
+            has_explicit_pattern = True
+            explicit_paths.append((i, tok[2:]))
+            i += 1
+            continue
+        if tok in PATTERN_EXPR_FLAGS:
+            has_explicit_pattern = True
+            if i + 1 < len(seg):
+                exempt.add(i + 1)
+                i += 2
+                continue
+            i += 1
+            continue
+        if tok.startswith(("--regexp=", "--expression=")) or (tok.startswith("-e") and len(tok) > 2):
+            has_explicit_pattern = True
+            exempt.add(i)
+            i += 1
+            continue
+        if tok in PATTERN_VAL_FLAGS:
+            i += 2
+            continue
+        if tok.startswith("-"):
+            i += 1
+            continue
+        positionals.append(i)
+        i += 1
+    if not has_explicit_pattern and len(positionals) >= 2:
+        exempt.add(positionals[0])
+    return exempt, explicit_paths
+
+
+def _is_interpreter(cmd):
+    return cmd in INTERPRETER_CMDS or cmd.startswith("python3.")
+
+
+def _expand_nested_shell_segs(segs, depth=0):
+    """Expand `sh/bash -c '<payload>'` segments so path/hook checks inspect nested shell commands too."""
+    out = []
+    for seg in segs:
+        out.append(seg)
+        if depth >= 2:
+            continue
+        cmd, cidx = _unwrap_cmd(seg)
+        if cmd in SHELL_CMDS:
+            i = cidx + 1
+            while i < len(seg):
+                tok = seg[i]
+                if tok == "-c" or (tok.startswith("-") and not tok.startswith("--") and "c" in tok[1:]):
+                    if i + 1 < len(seg):
+                        sub = segments(_strip_heredocs(seg[i + 1]))
+                        out.extend(_expand_nested_shell_segs(sub, depth + 1))
+                    break
+                if not tok.startswith("-"):
+                    break
+                i += 1
+    return out
+
+
+def _find_exempt_indices(seg, cidx, cmd):
+    if cmd != "find":
+        return set()
+    ex = set()
+    i = cidx + 1
+    while i < len(seg):
+        if seg[i] in FIND_PATTERN_FLAGS and i + 1 < len(seg):
+            ex.add(i + 1)
+            i += 2
+            continue
+        i += 1
+    return ex
+
+
+def _check_hook_and_escape(segs):
+    """V1.3.6 B2 T8 (A2-8.4): token-based hook-only check (bin/turn emergency|sweep|dynamic,
+    bin/outbox-hook, bin/preturn-hook) and seat-tree escape command block."""
+    repo_real = os.path.realpath(REPO)
+    turn_real = os.path.realpath(os.path.join(repo_real, "bin", "turn"))
+    hook_reals = {
+        os.path.realpath(os.path.join(repo_real, "bin", "outbox-hook")),
+        os.path.realpath(os.path.join(repo_real, "bin", "preturn-hook")),
+    }
+    cwd = repo_real
+    for seg in segs:
+        cmd, cidx = _unwrap_cmd(seg)
+        if not cmd or cidx >= len(seg):
+            continue
+        if cmd in ("cd", "pushd"):
+            _, cwd = _resolve_cd_target(seg, cidx, cwd)
+            continue
+        if cmd in ESCAPE_CMDS:
+            return f"{cmd} is forbidden (spawns outside the seat process tree)"
+        raw_cmd = _expand_shell_vars(seg[cidx]).strip()
+        cmd_base = os.path.basename(raw_cmd)
+        if cmd_base in ("outbox-hook", "preturn-hook"):
+            return "hook-only subcommand"
+        cmd_abs = os.path.normpath(raw_cmd if os.path.isabs(raw_cmd) else os.path.join(cwd, raw_cmd))
+        cmd_real = os.path.realpath(cmd_abs)
+        if cmd_real in hook_reals:
+            return "hook-only subcommand"
+        if cmd_real == turn_real:
+            sub_args = [a for a in seg[cidx + 1:] if not a.startswith("-")]
+            if sub_args:
+                sub = sub_args[0]
+                if sub in ("emergency", "sweep") or any(ch in sub for ch in "$`*?[]"):
+                    return "hook-only subcommand"
+        if _is_interpreter(cmd):
+            i = cidx + 1
+            while i < len(seg):
+                tok = seg[i]
+                if tok in ("-c", "-m"):
+                    break
+                if tok.startswith("-"):
+                    i += 1
+                    continue
+                s = _expand_shell_vars(tok).strip()
+                s_abs = os.path.normpath(s if os.path.isabs(s) else os.path.join(cwd, s))
+                s_real = os.path.realpath(s_abs)
+                if s_real in hook_reals or os.path.basename(s) in ("outbox-hook", "preturn-hook"):
+                    return "hook-only subcommand"
+                if s_real == turn_real:
+                    rest = [a for a in seg[i + 1:] if not a.startswith("-")]
+                    if rest and (rest[0] in ("emergency", "sweep") or any(ch in rest[0] for ch in "$`*?[]")):
+                        return "hook-only subcommand"
+                break
+        for idx in range(cidx + 1, len(seg)):
+            s = _expand_shell_vars(seg[idx]).strip()
+            if not s or s.startswith(("http://", "https://")):
+                continue
+            if os.path.basename(s) in ("outbox-hook", "preturn-hook"):
+                return "hook-only subcommand"
+            s_abs = os.path.normpath(s if os.path.isabs(s) else os.path.join(cwd, s))
+            if os.path.realpath(s_abs) in hook_reals:
+                return "hook-only subcommand"
+    return None
+
+
+def _check_repo_forbidden_operands(segs):
+    """V1.3.6 B2 T8 (A2-8.4): deny operands resolving into factory-owned repo subdirs for all seats,
+    plus .git/** and parent-traversal escapes for core-builder."""
+    repo_real = os.path.realpath(REPO)
+    own_tmp_real = os.path.realpath(_own_tmpdir())
+    forbidden = list(FORBIDDEN_REPO_DIRS)
+    if SEAT == "core-builder":
+        forbidden.extend([".git", "verification"])
+    f_abs = {d: os.path.normpath(os.path.join(repo_real, d)) for d in forbidden}
+    cwd = repo_real
+
+    def _matches_forbidden(cp):
+        for d, d_abs in f_abs.items():
+            if _inside_dir(cp, d_abs):
+                return d
+        return None
+
+    for seg in segs:
+        cmd, cidx = _unwrap_cmd(seg)
+        if not cmd or cidx >= len(seg):
+            continue
+        if cmd in ("cd", "pushd"):
+            dest_abs, dest_real = _resolve_cd_target(seg, cidx, cwd)
+            for cp in (dest_abs, dest_real):
+                hit = _matches_forbidden(cp)
+                if hit:
+                    return f"factory internal path ({hit}/) is off limits"
+            cwd = dest_real
+            continue
+
+        exempt, explicit_paths = _classify_operands(seg, cidx, cmd)
+        exempt = exempt | _find_exempt_indices(seg, cidx, cmd)
+        candidates = []
+        for idx, raw in explicit_paths:
+            candidates.append((idx, raw, True))
+        for idx, raw in _candidate_strings(seg):
+            if idx == cidx or idx in exempt:
+                continue
+            # Do not double-parse flags themselves when explicit_paths already extracted their value
+            if raw.startswith("-") and "=" not in raw:
+                continue
+            candidates.append((idx, raw, False))
+
+        for _idx, raw, _is_explicit in candidates:
+            s = _expand_shell_vars(raw).strip().lstrip("<>")
+            if not s or s.startswith(("http://", "https://")):
+                continue
+            if not _is_explicit and s.startswith("-"):
+                continue
+            # Skip non-path tokens without slashes/globs unless they literally equal a forbidden dir
+            if "/" not in s and not any(ch in s for ch in "*?[") and s not in f_abs and s != "..":
+                # Could still be inside cwd if cwd is inside a forbidden dir (already blocked on cd)
+                continue
+            cand_abs = os.path.normpath(s if os.path.isabs(s) else os.path.join(cwd, s))
+            cand_real = os.path.realpath(cand_abs)
+            for cp in (cand_abs, cand_real):
+                hit = _matches_forbidden(cp)
+                if hit:
+                    return f"factory internal path ({hit}/) is off limits"
+            if any(ch in s for ch in "*?["):
+                pat_abs = os.path.normpath(s if os.path.isabs(s) else os.path.join(cwd, s))
+                if _inside_dir(pat_abs, repo_real):
+                    rel_pat = os.path.relpath(pat_abs, repo_real).replace("\\", "/")
+                    first_part = rel_pat.split("/", 1)[0]
+                    if first_part not in ("*", "**"):
+                        for d in forbidden:
+                            if fnmatch.fnmatch(d, first_part):
+                                return f"factory internal path ({d}/) is off limits"
+                for hit_p in _glob.glob(pat_abs, recursive=True):
+                    hit_real = os.path.realpath(hit_p)
+                    hit = _matches_forbidden(hit_real)
+                    if hit:
+                        return f"factory internal path ({hit}/) is off limits"
+            if SEAT == "core-builder" and not os.path.isabs(s):
+                rel_c = os.path.relpath(cand_abs, repo_real).replace("\\", "/")
+                if (rel_c == ".." or rel_c.startswith("../")) and not _inside_dir(cand_real, own_tmp_real):
+                    return "outside the builder's view"
+    return None
+
+
+def _check_verifier_verification(segs):
+    """V1.3.6 B2 T8 (A2-8.4): segment/operand verification isolation for gate-verifier.
+    Allows grep/rg whose pattern mentions verification/ when targets resolve inside review/,
+    non-recursive `ls verification`, and `verification/stage-N/...`; denies verification/lib,
+    verification/gate.sh, bare verification/ targets, and globs outside stage-N/."""
+    repo_real = os.path.realpath(REPO)
+    ver_abs = os.path.normpath(os.path.join(repo_real, "verification"))
+    stage_rx = re.compile(r"^verification/stage-\d+(?:/.*)?$")
+    why = "black-box isolation: the gate's own code is unreadable by gate-verifier"
+    cwd = repo_real
+
+    for seg in segs:
+        cmd, cidx = _unwrap_cmd(seg)
+        if not cmd or cidx >= len(seg):
+            continue
+        args = seg[cidx + 1:]
+        has_recursive = any(
+            a in ("-R", "-r", "--recursive") or (a.startswith("-") and not a.startswith("--") and ("R" in a or "r" in a))
+            for a in args
+        )
+        if cmd in ("cd", "pushd"):
+            dest_abs, dest_real = _resolve_cd_target(seg, cidx, cwd)
+            for cp in (dest_abs, dest_real):
+                if _inside_dir(cp, ver_abs):
+                    rel = os.path.relpath(cp, repo_real).replace("\\", "/")
+                    if not stage_rx.fullmatch(rel):
+                        return why
+            cwd = dest_real
+            continue
+
+        exempt, explicit_paths = _classify_operands(seg, cidx, cmd)
+        exempt = exempt | _find_exempt_indices(seg, cidx, cmd)
+        candidates = [(idx, raw, True) for idx, raw in explicit_paths]
+        for idx, raw in _candidate_strings(seg):
+            if idx in exempt:
+                continue
+            if raw.startswith("-") and "=" not in raw:
+                continue
+            candidates.append((idx, raw, False))
+
+        for _idx, raw, _is_explicit in candidates:
+            s = _expand_shell_vars(raw).strip().lstrip("<>")
+            if not s or s.startswith(("http://", "https://")):
+                continue
+            if not _is_explicit and s.startswith("-"):
+                continue
+            cand_abs = os.path.normpath(s if os.path.isabs(s) else os.path.join(cwd, s))
+            cand_real = os.path.realpath(cand_abs)
+            if any(ch in s for ch in "*?["):
+                pat_abs = cand_abs
+                if _inside_dir(pat_abs, ver_abs):
+                    rel_pat = os.path.relpath(pat_abs, repo_real).replace("\\", "/")
+                    if not stage_rx.fullmatch(rel_pat):
+                        return why
+                elif _inside_dir(pat_abs, repo_real):
+                    rel_pat = os.path.relpath(pat_abs, repo_real).replace("\\", "/")
+                    first_part = rel_pat.split("/", 1)[0]
+                    if first_part not in ("verification", "*", "**") and fnmatch.fnmatch("verification", first_part):
+                        return why
+                for hit_p in _glob.glob(pat_abs, recursive=True):
+                    hit_real = os.path.realpath(hit_p)
+                    if _inside_dir(hit_real, ver_abs):
+                        rel_h = os.path.relpath(hit_real, repo_real).replace("\\", "/")
+                        if not stage_rx.fullmatch(rel_h):
+                            return why
+                continue
+            for cp in (cand_abs, cand_real):
+                if _inside_dir(cp, ver_abs):
+                    rel = os.path.relpath(cp, repo_real).replace("\\", "/")
+                    if cmd == "ls" and not has_recursive and rel == "verification":
+                        continue
+                    if not stage_rx.fullmatch(rel):
+                        return why
+    return None
+
+
 def _git_object_type(ref):
     p = subprocess.run(["git", "cat-file", "-t", ref], cwd=REPO, capture_output=True, text=True)
     return p.stdout.strip() if p.returncode == 0 else ""
@@ -437,7 +825,11 @@ def check_deny(words, pipeline):
     for rx, why in DENY_ALL + DENY_SEAT.get(SEAT, []):
         if re.search(rx, text):
             return why
-    segs = segments(pipeline) if pipeline is not None else [words]
+    base_segs = segments(_strip_heredocs(pipeline)) if pipeline is not None else [words]
+    segs = _expand_nested_shell_segs(base_segs)
+    why = _check_hook_and_escape(segs)
+    if why:
+        return why
     for seg in segs:
         for tok in seg:
             if re.match(r"^DF_[A-Z0-9_]+=", tok):
@@ -477,6 +869,13 @@ def check_deny(words, pipeline):
                     for hit in _glob.glob(cand, recursive=True):
                         if os.path.realpath(hit) == rel_check_real:
                             return "only craft-reviewer may run bin/release-check"
+    why = _check_repo_forbidden_operands(segs)
+    if why:
+        return why
+    if SEAT == "gate-verifier":
+        why = _check_verifier_verification(segs)
+        if why:
+            return why
     why = _check_paths_and_tmp(segs, _kickoff_roots())
     if why:
         return why
@@ -575,6 +974,7 @@ def _child_env():
     work only as `<cmd> >"$TMPDIR/bg.log" 2>&1 &`."""
     env = {k: v for k, v in os.environ.items() if k in ENV_KEEP or k.startswith(ENV_KEEP_PREFIXES)}
     env = secretscan.without_secret_names(env)
+    env.pop("OPENCODE_SERVER_PASSWORD", None)
     env["PYTHONDONTWRITEBYTECODE"] = "1"
     td = os.environ.get("TMPDIR") or ""
     if not td or os.path.normpath(td) == "/tmp":
@@ -696,6 +1096,10 @@ def job(words, timeout, banner=""):
 
 
 def main(argv):
+    try:
+        seatctx.check_seat_identity()
+    except (seatctx.SeatIdentityMismatch, seatctx.SeatCtxTamper) as exc:
+        out(f"REFUSED: {exc}", 3)
     if argv and argv[0] == "__job":
         jd, timeout, words = argv[1], int(argv[2]), argv[4:]
         def started(pid):                          # separate file: never races the parent's meta write

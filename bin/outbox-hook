@@ -8,7 +8,7 @@ import sys
 _here = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(_here, "lib"))
 
-from dfref import outbox
+from dfref import outbox, seatctx
 from dfref.atomic import read_json
 from dfref.paths import SEATS, state_dir
 from dfturn.engine import RefusedError, cmd_emergency
@@ -16,7 +16,7 @@ from dfturn.protocol import matches_slot
 
 
 def _default_cap(seat: str) -> int:
-    cfg = read_json(os.environ.get("DF_CONFIG", "/opt/darkfactory/config.json"), {}) or {}
+    cfg = read_json(seatctx.trusted_env("DF_CONFIG", "/opt/darkfactory/config.json") or "/opt/darkfactory/config.json", {}) or {}
     caps = cfg.get("reinject_cap") or {}
     if seat in caps:
         return int(caps[seat])
@@ -24,6 +24,9 @@ def _default_cap(seat: str) -> int:
 
 
 def main(argv: list[str]) -> int:
+    if seatctx.seat_context() is not None:
+        print(json.dumps({"error": "hook-only: bin/outbox-hook is forbidden in seat context"}), file=sys.stderr)
+        return 3
     ap = argparse.ArgumentParser(prog="bin/outbox-hook")
     ap.add_argument("--sweep", action="store_true")
     ap.add_argument("--confirm")
@@ -39,7 +42,7 @@ def main(argv: list[str]) -> int:
         print(json.dumps({"pending": [{"seat": s, "slot": sl} for s, sl in pending]}))
         return 0
 
-    seat = os.environ.get("DF_SEAT", "").strip()
+    seat = (seatctx.trusted_env("DF_SEAT", "") or "").strip()
     if not seat:
         print(json.dumps({"error": "DF_SEAT is required"}), file=sys.stderr)
         return 2

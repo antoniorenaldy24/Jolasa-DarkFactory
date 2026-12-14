@@ -19,6 +19,8 @@ BUILDER_EXTRA_DENIES = (
     "verification/**",
     "review/stage-*/receipts/**",
     "review/stage-*/state.json",
+    "review/stage-*/release-check.json",
+    ".git/**",
 )
 MODEL_ID_RX = re.compile(r"^[a-z0-9][a-z0-9._-]*/[a-z0-9][a-z0-9._-]*$")
 
