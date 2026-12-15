@@ -34,6 +34,17 @@ except ImportError:
         seatctx = _ilu.module_from_spec(_sc_spec)
         sys.modules["dfref.seatctx"] = seatctx
         _sc_spec.loader.exec_module(seatctx)
+try:
+    from dfref import childenv
+except ImportError:
+    if "dfref.childenv" in sys.modules:
+        childenv = sys.modules["dfref.childenv"]
+    else:
+        _ce_path = os.path.join(_ROOT, "bin", "lib", "dfref", "childenv.py")
+        _ce_spec = _ilu.spec_from_file_location("dfref.childenv", _ce_path)
+        childenv = _ilu.module_from_spec(_ce_spec)
+        sys.modules["dfref.childenv"] = childenv
+        _ce_spec.loader.exec_module(childenv)
 from dfref.atomic import read_json, write_json
 from dfturn import secretscan
 from dfref.paths import INFRA_PREFIXES, SEATS, state_dir
@@ -1300,14 +1311,14 @@ def _watch_restart_requests(
 
 
 def _allow_build_net_env() -> dict[str, str]:
-    env = dict(os.environ)
+    cfg_p = seatctx.trusted_env("DF_CONFIG", "/opt/darkfactory/config.json") or "/opt/darkfactory/config.json"
+    cfg = read_json(cfg_p, {}) or {}
+    env = childenv.airgap_env(os.environ, cfg)
     env["DF_BASE_IMAGES_FILE"] = _allowlist_path()
     env["DF_EXECD_PATH"] = _execd_path()
     env["DF_PROBE_IMAGE"] = _probe_image()
     allow_net = (seatctx.trusted_env("DF_ALLOW_BUILD_NET", "") or "").strip()
     if not allow_net:
-        cfg_p = seatctx.trusted_env("DF_CONFIG", "/opt/darkfactory/config.json") or "/opt/darkfactory/config.json"
-        cfg = read_json(cfg_p, {}) or {}
         if cfg.get("allow_build_net") is True:
             allow_net = "1"
     if allow_net:

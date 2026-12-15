@@ -1870,15 +1870,21 @@ def _build_task_block(repo: str, case: str, stage: int, st: dict | None, wo: str
         previews = _stage_previews(repo, stage)
         preview_line = (f"UI previews (open them with the read tool to see the page): {', '.join(previews)}"
                         if previews else "UI previews: none (CLI or non-HTML)")
+        rel_summary_note = (
+            f"If bin/release-check prints FAILURE_SUMMARIES, turn each into a POLISH item anchored to a REQ id or a specification section and a file:line in stage-{stage}/; "
+            "never copy test names, test file paths or node ids into craft-review.md (the pre-commit hook refuses them)."
+        )
         if (st or {}).get("craft_review") == "RECHECK":
             rel_line = (
                 f"RECHECK (polish cap used): run `bin/run rel -- bin/release-check {stage}`; "
-                f"approve only on fresh PASS, otherwise commit `--action CRAFT_APPROVED --reason NO_PROGRESS`.\n"
+                f"approve only on fresh PASS, otherwise commit `--action CRAFT_APPROVED --reason NO_PROGRESS`. "
+                f"{rel_summary_note}\n"
             )
         else:
             rel_line = (
                 f"Release check: run `bin/run rel -- bin/release-check {stage}` (while it prints RUNNING, wait/re-run the same command; "
-                f"if OVERSHOOT: true or FAIL, request CRAFT_POLISH; if UNAVAILABLE without kickoff package, continue code/UX audit).\n"
+                f"if OVERSHOOT: true or FAIL, request CRAFT_POLISH; if UNAVAILABLE without kickoff package, continue code/UX audit). "
+                f"{rel_summary_note}\n"
             )
         task = (
             f"Audit stage-{stage}/ (functional gate PASSED; last accepted {st.get('last_accepted_sha', '')[:12]})\n"

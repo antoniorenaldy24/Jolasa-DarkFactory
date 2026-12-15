@@ -1,7 +1,7 @@
 """Reference .githooks/pre-commit and commit-msg logic (contract §8, V1.2).
 Runs inside the hook process, so GIT_INDEX_FILE (bin/turn's private index) is inherited."""
 import json, os, re, subprocess
-from dfturn import secretscan        # bin/lib/dfturn: ref/lib has no dfturn to shadow it
+from dfturn import releasesummary, safeio, secretscan        # bin/lib/dfturn: ref/lib has no dfturn to shadow it
 from . import seatctx
 from .paths import SEATS, INFRA_PREFIXES, CRED_RX, BUILD_RX, MAX_BYTES, SUBJECT_RX, state_dir
 
@@ -241,6 +241,24 @@ def check_pre_commit():
                     same = False
                 if not same:
                     errs.append(f"{p}: not byte-identical to master release-check receipt {master}")
+            elif st != "D" and p == f"review/stage-{n}/craft-review.md":
+                sidecar = os.path.join(state_dir(), "receipts", f"{n}-release-failures.json")
+                raw_sc = safeio.read_regular(sidecar, limit=256 * 1024)
+                if raw_sc is not None:
+                    try:
+                        sc_doc = json.loads(raw_sc.decode("utf-8", errors="replace"))
+                    except ValueError:
+                        sc_doc = None
+                    sc_lines = sc_doc.get("lines") if isinstance(sc_doc, dict) else None
+                    forbidden = releasesummary.forbidden_substrings(sc_lines if isinstance(sc_lines, list) else [])
+                    if forbidden:
+                        craft_text = _git("show", f":{p}")
+                        hits = [tok for tok in forbidden if tok in craft_text]
+                        if hits:
+                            errs.append(
+                                f"{p}: contains {len(hits)} forbidden test reference(s) from release-check summary "
+                                "(anchor POLISH items to REQ ids or specification sections instead)"
+                            )
     if author == "gate-verifier":
         for st, p in changes:
             if st == "D" and p.startswith("review/"):

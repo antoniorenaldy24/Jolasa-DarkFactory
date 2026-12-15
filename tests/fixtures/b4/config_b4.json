@@ -1,0 +1,18 @@
+{
+ "schema": "df.b4.config/1",
+ "note": "host/config.json keys and values required at each B4 commit (doc 27 K16.2, K17.2, K18a.11, K18b.1); every other key unchanged",
+ "T16": {
+  "health_require_status_ok": true
+ },
+ "T17": {
+  "max_reqs_per_wo": 6,
+  "run_max_output_chars": 8000
+ },
+ "T18a": {
+  "bench_timeout_s": 1800,
+  "bench_seeds": 3
+ },
+ "T18b": {
+  "score_opt_cap": 3
+ }
+}

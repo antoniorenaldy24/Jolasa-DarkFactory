@@ -20,6 +20,7 @@ Hard invariants:
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import shutil
@@ -45,7 +46,7 @@ except ImportError:
         seatctx = _ilu.module_from_spec(_sc_spec)
         sys.modules["dfref.seatctx"] = seatctx
         _sc_spec.loader.exec_module(seatctx)
-from dfturn import releasegate, secretscan  # noqa: E402
+from dfturn import releasegate, releasesummary, safeio, secretscan  # noqa: E402
 
 REPO = seatctx.trusted_env("DF_REPO", os.getcwd()) or os.getcwd()
 STATE = seatctx.trusted_env("DF_STATE", "/var/factory") or "/var/factory"
@@ -87,6 +88,7 @@ def _find_harness_python(pkg: str) -> tuple[str | None, str | None]:
         try:
             p = subprocess.run(
                 [py, "-c", "import sys, httpx; assert sys.version_info >= (3, 12)"],
+                env=_scrubbed_env(),
                 capture_output=True,
                 text=True,
                 timeout=10,
@@ -141,19 +143,20 @@ def _snapshot_docker() -> tuple[set[str], set[str], set[str]]:
 def _cleanup_docker_delta(before: tuple[set[str], set[str], set[str]]) -> None:
     b_ctrs, b_nets, b_imgs = before
     a_ctrs, a_nets, a_imgs = _snapshot_docker()
+    env = _scrubbed_env()
     for cid in sorted(a_ctrs - b_ctrs):
         try:
-            subprocess.run(["docker", "rm", "-f", cid], capture_output=True, timeout=30)
+            subprocess.run(["docker", "rm", "-f", cid], env=env, capture_output=True, timeout=30)
         except (OSError, subprocess.SubprocessError):
             pass
     for net in sorted(a_nets - b_nets):
         try:
-            subprocess.run(["docker", "network", "rm", net], capture_output=True, timeout=30)
+            subprocess.run(["docker", "network", "rm", net], env=env, capture_output=True, timeout=30)
         except (OSError, subprocess.SubprocessError):
             pass
     for iid in sorted(a_imgs - b_imgs):
         try:
-            subprocess.run(["docker", "rmi", "-f", iid], capture_output=True, timeout=60)
+            subprocess.run(["docker", "rmi", "-f", iid], env=env, capture_output=True, timeout=60)
         except (OSError, subprocess.SubprocessError):
             pass
 
@@ -196,7 +199,34 @@ def _write_receipt_pair(stage: int, receipt: dict) -> None:
     os.replace(tmp_c, copy_path)
 
 
-def _print_summary(receipt: dict) -> None:
+def _sync_failure_sidecar(stage: int, status: str, lines: list[str]) -> tuple[int, str] | None:
+    master_dir = os.path.join(STATE, "receipts")
+    sidecar_path = os.path.join(master_dir, f"{stage}-release-failures.json")
+    if not lines:
+        try:
+            os.unlink(sidecar_path)
+        except FileNotFoundError:
+            pass
+        return None
+    os.makedirs(master_dir, exist_ok=True)
+    doc = {
+        "schema": "df.release_failures/1",
+        "stage": stage,
+        "status": status,
+        "lines": list(lines),
+    }
+    raw = json.dumps(doc, indent=2, sort_keys=True) + "\n"
+    safe = secretscan.safe_json_text(raw)
+    tmp_s = f"{sidecar_path}.{os.getpid()}.tmp"
+    with open(tmp_s, "wb") as f:
+        f.write(safe.encode("utf-8"))
+    os.chmod(tmp_s, 0o600)
+    os.replace(tmp_s, sidecar_path)
+    digest = hashlib.sha256("\n".join(lines).encode("utf-8")).hexdigest()
+    return len(lines), digest
+
+
+def _print_summary(receipt: dict, failure_lines: list[str] | None = None) -> None:
     ov = receipt.get("overshoot")
     ov_str = "n/a" if ov is None else ("true" if ov else "false")
     cs = receipt.get("claimed_stage")
@@ -217,6 +247,11 @@ def _print_summary(receipt: dict) -> None:
         lines.append(f"METRICS: {json.dumps(receipt['metrics'], sort_keys=True)}")
     if receipt.get("reason"):
         lines.append(f"REASON: {receipt['reason']}")
+    if receipt.get("startup_code"):
+        lines.append(f"STARTUP: {receipt['startup_code']}")
+    blk = releasesummary.stdout_block(failure_lines or [])
+    if blk:
+        lines.append(blk)
     print("\n".join(lines))
 
 
@@ -451,6 +486,7 @@ def main(argv: list[str]) -> int:
             "stages": {},
             "reason": reason,
         }
+        _sync_failure_sidecar(stage, "UNAVAILABLE", [])
         _write_receipt_pair(stage, rec)
         _print_summary(rec)
         return 0
@@ -470,6 +506,7 @@ def main(argv: list[str]) -> int:
             "stages": {},
             "reason": py_err,
         }
+        _sync_failure_sidecar(stage, "UNAVAILABLE", [])
         _write_receipt_pair(stage, rec)
         _print_summary(rec)
         return 0
@@ -488,6 +525,7 @@ def main(argv: list[str]) -> int:
             "stages": {},
             "reason": f"Docker image {RUNNER_IMAGE!r} not present locally",
         }
+        _sync_failure_sidecar(stage, "UNAVAILABLE", [])
         _write_receipt_pair(stage, rec)
         _print_summary(rec)
         return 0
@@ -509,6 +547,8 @@ def main(argv: list[str]) -> int:
     timed_out = False
     harness_rc = None
     report = None
+    startup_text = ""
+    stage_logs: dict[str, str] = {}
     try:
         cmd = [
             harness_py, "-m", "harness", "run",
@@ -545,13 +585,27 @@ def main(argv: list[str]) -> int:
         # Immediately remove Stage N+1 probe artifacts before reading summary
         _purge_next_stage_artifacts(run_out, stage)
         rep_path = os.path.join(run_out, "report.json")
-        if os.path.isfile(rep_path):
+        rep_bytes = safeio.read_regular(rep_path, limit=4 * 1024 * 1024)
+        if rep_bytes is not None:
             try:
-                loaded = json.loads(open(rep_path, encoding="utf-8").read())
+                loaded = json.loads(rep_bytes.decode("utf-8"))
                 if isinstance(loaded, dict):
                     report = loaded
-            except ValueError:
+            except (UnicodeDecodeError, ValueError):
                 report = None
+        startup_bytes = safeio.read_regular(os.path.join(run_out, "startup.log"), limit=65536)
+        if startup_bytes is not None:
+            startup_text = startup_bytes.decode("utf-8", errors="replace")
+        if os.path.isdir(run_out):
+            for name in sorted(os.listdir(run_out)):
+                m_log = releasesummary.LOG_RX.match(name)
+                if not m_log:
+                    continue
+                k_log = int(m_log.group(1))
+                if 1 <= k_log <= stage:
+                    log_bytes = safeio.read_regular(os.path.join(run_out, name), limit=4 * 1024 * 1024)
+                    if log_bytes is not None:
+                        stage_logs[name] = log_bytes.decode("utf-8", errors="replace")
     except _Interrupted as exc:
         interrupted["sig"] = exc.signum
         _kill_proc_group(proc, grace_s=2.0)
@@ -612,6 +666,16 @@ def main(argv: list[str]) -> int:
         status = "FAIL"
         err_reason = f"stage {stage} not claimed (highest_contiguous={highest_contiguous})"
 
+    report_state = report.get("state") if isinstance(report, dict) else None
+    startup_code = releasesummary.classify_startup(report_state, startup_text)
+    failure_lines = releasesummary.extract(
+        stage_logs,
+        stage,
+        status,
+        redact=lambda s: secretscan.redact(s, config=True),
+    )
+    sidecar_meta = _sync_failure_sidecar(stage, status, failure_lines)
+
     rec = {
         "schema": "df.release-check/1",
         "stage": stage,
@@ -628,10 +692,14 @@ def main(argv: list[str]) -> int:
         "duration_s": duration_s,
         "reason": err_reason,
     }
+    if startup_code is not None:
+        rec["startup_code"] = startup_code
+    if sidecar_meta is not None:
+        rec["failure_summary_count"], rec["failure_summary_sha256"] = sidecar_meta
     if metrics:
         rec["metrics"] = metrics
     _write_receipt_pair(stage, rec)
-    _print_summary(rec)
+    _print_summary(rec, failure_lines=failure_lines)
     return 0
 
 

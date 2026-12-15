@@ -4,6 +4,7 @@ set -euo pipefail
 DF_BASE_IMAGES_FILE="${DF_BASE_IMAGES_FILE:-/opt/darkfactory/base-images.txt}"
 DF_EXECD_PATH="${DF_EXECD_PATH:-/opt/darkfactory/df-execd}"
 DF_PROBE_IMAGE="${DF_PROBE_IMAGE:-python:3.12-alpine}"
+DF_AIRGAP_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 df_sweep_run() {
   local run_id="$1"
@@ -165,43 +166,20 @@ df_phase_a_probe() {
     -e PORT=8080 \
     "$image" >/dev/null
 
+  local probe_py="${DF_AIRGAP_DIR}/health_probe.py"
+  local probe_extra=()
+  if [[ "${DF_HEALTH_REQUIRE_STATUS_OK:-}" == "1" ]]; then
+    probe_extra+=(-e "PROBE_STRICT=1")
+  fi
+
   local rc=0
-  docker run --rm \
+  docker run --rm -i \
     --label "darkfactory.run=${run_id}" \
     --network "container:${cname}" \
     -e "PROBE_HEALTH=${health}" \
     -e "PROBE_TIMEOUT=${timeout_s}" \
-    "$DF_PROBE_IMAGE" python3 - <<'PY' || rc=$?
-import http.client, os, socket, sys, time
-
-health = os.environ["PROBE_HEALTH"].strip()
-deadline = time.time() + float(os.environ.get("PROBE_TIMEOUT", "25"))
-last_err = "timeout"
-
-while time.time() < deadline:
-    try:
-        if health == "tcp":
-            s = socket.create_connection(("127.0.0.1", 8080), timeout=1.0)
-            s.close()
-            print("PHASE_A_OK: tcp 127.0.0.1:8080")
-            sys.exit(0)
-        path = health if health.startswith("/") else "/" + health
-        conn = http.client.HTTPConnection("127.0.0.1", 8080, timeout=2.0)
-        conn.request("GET", path)
-        resp = conn.getresponse()
-        resp.read()
-        conn.close()
-        if 200 <= resp.status < 400:
-            print(f"PHASE_A_OK: http {path} -> {resp.status}")
-            sys.exit(0)
-        last_err = f"http status {resp.status}"
-    except Exception as exc:
-        last_err = str(exc)
-    time.sleep(0.25)
-
-print(f"PHASE_A_FAIL: {last_err}", file=sys.stderr)
-sys.exit(1)
-PY
+    "${probe_extra[@]}" \
+    "$DF_PROBE_IMAGE" python3 - < "$probe_py" || rc=$?
 
   if [ "$rc" -ne 0 ]; then
     echo "--- candidate logs ---" >&2
