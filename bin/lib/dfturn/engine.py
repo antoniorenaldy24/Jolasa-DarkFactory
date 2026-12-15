@@ -36,7 +36,7 @@ except ImportError:
         _sys.modules["dfref.cfg"] = dfcfg
         _cg_spec.loader.exec_module(dfcfg)
 from dfref.paths import SEATS, state_dir
-from dfturn import handoff, releasegate, secretscan, specfile
+from dfturn import handoff, materials, releasegate, secretscan, specfile
 from dfturn.plan import (
     CARRY_FORWARD_HEADER,
     base_wo_id,
@@ -1831,6 +1831,14 @@ def _build_task_block(repo: str, case: str, stage: int, st: dict | None, wo: str
             "(2) Spec fidelity: status codes, error shapes, validation order, limits and storage/durability behaviour come only from the spec files and ledger REQs; where they are silent choose the simplest behaviour that satisfies the REQ and invent no extra rule. Escape HTML output, set socket timeouts and shut down cleanly on SIGTERM. "
             + ('Readiness: the health endpoint must answer HTTP 200 with a JSON object whose "status" is "ok". ' if _config().get("health_require_status_ok") is True else "")
             + "(3) Modularity & anti-overshoot: keep modules <300 LOC cleanly split, preserve prior-stage schema compatibility, and implement ONLY current-stage ledger requirements.",
+            *([
+                f"Reference materials: read-only files in plan/stage-{stage}/materials/ (use the read tool; never modify them)."
+            ] if isinstance((st or {}).get("materials"), dict) else []),
+            *([
+                f"Score bench: write stage-{stage}/bench/run.py using env TARGET_BASE_URL, BASELINE_BASE_URL (when set), MATERIALS_DIR, SEEDS, OUT; "
+                f"write OUT/score.json with value, broken, late, seeds, per_seed (and baseline_value when baseline is set); "
+                f"run `bin/run bench -- bin/bench {stage}`."
+            ] if (parsed_ledger or {}).get("score_objective") else []),
             f"Keep green REQs: {', '.join(keep_ids) or 'none'}",
             *([f"Removed by this stage's dispatch (no longer required or tested): {compress_req_ids(st.get('removed_reqs'))}"]
               if st.get("removed_reqs") else []),
@@ -2213,17 +2221,32 @@ def _cmd_begin_impl() -> tuple[str, int]:
             roots = _kickoff_roots()
             eval_text = None
             eval_info = None
+            mat_blobs = None
+            mat_summary = None
             try:
                 st_now = specfile.stat_spec(head_q["path"], roots)
                 if st_now["bytes"] != head_q.get("bytes") or st_now["mtime_ns"] != head_q.get("mtime_ns"):
                     raise specfile.SpecFileError("spec changed since queue")
                 dispatch_raw, spec_info = specfile.load(head_q["path"], roots)
                 eval_text, eval_info = _check_queued_evaluator(next_n - 1, prev_st, head_q, roots)
+                if head_q.get("has_materials"):
+                    mat_meta = materials.read_meta(state_dir())
+                    if mat_meta is None:
+                        raise materials.MaterialsError("materials_changed")
+                    mat_blobs = materials.load_verified_stage(mat_meta, next_n, roots)
+                    if mat_blobs is not None:
+                        st_m = materials.stage_meta(mat_meta, next_n)
+                        mat_summary = {"files": len(mat_blobs), "sha256": st_m["sha256"]}
             except specfile.SpecFileError as exc:
                 outbox.set_slot(seat, dkey, "NO_REPLY")
                 _record_turn(seat, {"seat": seat, "key": dkey, "mode": "NO_REPLY", "message_id": msg_id, "began": time.time()})
                 _log_spec_file(f"REFUSED stage={next_n} message={msg_id} reason={exc}")
                 return _format_no_reply(f"SPEC_FILE refused: {exc}"), 0
+            except materials.MaterialsError:
+                outbox.set_slot(seat, dkey, "NO_REPLY")
+                _record_turn(seat, {"seat": seat, "key": dkey, "mode": "NO_REPLY", "message_id": msg_id, "began": time.time()})
+                _log_spec_file(f"REFUSED stage={next_n} message={msg_id} reason=materials changed since queue")
+                return _format_no_reply("materials changed since queue"), 0
             if eval_text is not None and eval_info is not None:
                 _materialize_evaluator(next_n, eval_text)
             dtag = inbox.dispatch_tag(dispatch_raw)
@@ -2233,6 +2256,8 @@ def _cmd_begin_impl() -> tuple[str, int]:
                 _reset_seat_work(repo, seat, next_n)
             disp_text = _dispatch_text(dispatch_raw, exact=True)
             _write_repo_file(repo, f"plan/stage-{next_n}/dispatch.md", disp_text)
+            if mat_blobs is not None:
+                materials.materialize_stage(repo, next_n, mat_blobs)
             spec_info["redacted"] = disp_text != dispatch_raw
             _log_spec_file(
                 f"MATERIALIZED stage={next_n} path={spec_info['path']} bytes={spec_info['bytes']} "
@@ -2258,6 +2283,7 @@ def _cmd_begin_impl() -> tuple[str, int]:
                 "dispatch_message_id": msg_id,
                 "dispatch_source": spec_info,
                 "evaluator": eval_info,
+                "materials": mat_summary,
                 "spec_queue": q_list[1:],
                 "queue_run": True,
                 "queue_opened": True,
@@ -2326,11 +2352,16 @@ def _cmd_begin_impl() -> tuple[str, int]:
                 spec_info = None
                 eval_text = None
                 eval_info = None
+                mat_meta = None
+                mat_blobs = None
+                mat_summary = None
                 spec_queue: list[dict] = []
                 try:
-                    directives = specfile.parse_dispatch_directives(body)
+                    directives = specfile.parse_dispatch(body)
                     spec_paths = directives["spec_paths"]
                     eval_path = directives["evaluator_path"]
+                    mat_dir = directives["materials_dir"]
+                    mat_manifest = directives["materials_manifest"]
                     if spec_paths:
                         roots = _kickoff_roots()
                         seen_real: set[str] = set()
@@ -2343,6 +2374,12 @@ def _cmd_begin_impl() -> tuple[str, int]:
                         dispatch_raw, spec_info = specfile.load(spec_paths[0], roots)
                         if eval_path:
                             eval_text, eval_info = specfile.load(eval_path, roots)
+                        if mat_dir:
+                            mat_meta = materials.validate_dispatch_materials(mat_dir, mat_manifest, roots)
+                            mat_blobs = materials.load_verified_stage(mat_meta, n, roots)
+                            if mat_blobs is not None:
+                                st_m = materials.stage_meta(mat_meta, n)
+                                mat_summary = {"files": len(mat_blobs), "sha256": st_m["sha256"]}
                         pub_ev = (
                             {
                                 "file": os.path.basename(eval_info["path"]),
@@ -2359,6 +2396,7 @@ def _cmd_begin_impl() -> tuple[str, int]:
                                 "bytes": st_q["bytes"],
                                 "mtime_ns": st_q["mtime_ns"],
                                 **({"evaluator": dict(pub_ev)} if pub_ev is not None else {}),
+                                **({"has_materials": True} if mat_meta is not None else {}),
                             }
                             for idx, st_q in enumerate(queued_stats, start=1)
                         ]
@@ -2368,16 +2406,33 @@ def _cmd_begin_impl() -> tuple[str, int]:
                     _record_turn(seat, {"seat": seat, "key": rkey, "mode": "NO_REPLY", "message_id": msg_id, "began": time.time()})
                     _log_spec_file(f"REFUSED stage={n} message={msg_id} reason={exc}")
                     return _format_no_reply(f"SPEC_FILE refused: {exc}"), 0
+                except materials.MaterialsError as exc:
+                    rkey = f"S{n}/SPECFILE-{dtag[1:]}/A1/PROTOCOL"
+                    outbox.set_slot(seat, rkey, "NO_REPLY")
+                    _record_turn(seat, {"seat": seat, "key": rkey, "mode": "NO_REPLY", "message_id": msg_id, "began": time.time()})
+                    _log_spec_file(f"REFUSED stage={n} message={msg_id} reason=MATERIALS invalid: {exc.code}")
+                    return _format_no_reply(f"MATERIALS invalid: {exc.code}"), 0
                 if spec_info is None:
                     dispatch_raw = body
                 if eval_text is not None and eval_info is not None:
                     _materialize_evaluator(n, eval_text)
+                if mat_meta is not None:
+                    materials.write_meta(state_dir(), mat_meta)
+                elif n == 1:
+                    materials.remove_meta(state_dir())
+                else:
+                    old_meta = materials.read_meta(state_dir())
+                    if isinstance(old_meta, dict) and isinstance(old_meta.get("stages"), dict) and str(n) in old_meta["stages"]:
+                        old_meta["stages"].pop(str(n), None)
+                        materials.write_meta(state_dir(), old_meta)
                 disp_path = inbox.save_dispatch(n, dispatch_raw)
                 stage_init_sha = gitops.stage_init(repo, n) if n > 1 else None
                 if prev_turn.get("key") != dkey:
                     _reset_seat_work(repo, seat, n)
                 disp_text = _dispatch_text(dispatch_raw, exact=spec_info is not None)
                 _write_repo_file(repo, f"plan/stage-{n}/dispatch.md", disp_text)
+                if mat_blobs is not None:
+                    materials.materialize_stage(repo, n, mat_blobs)
                 if spec_info is not None:
                     spec_info["redacted"] = disp_text != dispatch_raw
                     _log_spec_file(f"MATERIALIZED stage={n} path={spec_info['path']} bytes={spec_info['bytes']} "
@@ -2404,6 +2459,7 @@ def _cmd_begin_impl() -> tuple[str, int]:
                     "dispatch_message_id": msg_id,
                     "dispatch_source": spec_info,
                     "evaluator": eval_info,
+                    "materials": mat_summary,
                     "spec_queue": spec_queue,
                     "queue_run": bool(spec_queue),
                     "stage_opened_at": round(time.time(), 3),
@@ -2940,11 +2996,25 @@ def cmd_commit(argv: list[str]) -> tuple[str, int]:
                     "bytes": ev_raw.get("bytes"),
                     "sha256": ev_raw.get("sha256"),
                 }
+            mat_paths: list[str] = []
+            if isinstance(turn.get("materials"), dict):
+                mat_meta = materials.read_meta(state_dir())
+                try:
+                    if mat_meta is None:
+                        raise materials.MaterialsError("materials_changed")
+                    mat_blobs = materials.load_verified_stage(mat_meta, n, _kickoff_roots())
+                    if mat_blobs is None:
+                        raise materials.MaterialsError("materials_changed")
+                except materials.MaterialsError:
+                    raise RefusedError("materials changed since queue")
+                mat_paths = materials.materialize_stage(repo, n, mat_blobs)
+                st_m = materials.stage_meta(mat_meta, n)
+                new_state["materials"] = {"files": len(mat_blobs), "sha256": st_m["sha256"]}
             if meta_doc:
                 write_json(os.path.join(state_dir(), "inbox", f"dispatch-stage-{n}.meta.json"), meta_doc)
             state_rel = f"plan/stage-{n}/state.json"
             _write_repo_file(repo, state_rel, json.dumps(new_state, indent=2) + "\n")
-            paths = [ledger_rel, wo_rel, disp_rel, state_rel]
+            paths = [ledger_rel, wo_rel, disp_rel, state_rel, *mat_paths]
             wo_plan_lines = [f"  - {w['id']}: {', '.join(w['reqs'])} ({w['goal'][:80]})" for w in wos[:4]]
             if len(wos) > 4:
                 wo_plan_lines.append(f"  - (+{len(wos) - 4} more WOs)")
@@ -3800,6 +3870,20 @@ def inspect_queue_state(repo: str) -> dict:
             "stop_reason": "evaluator changed since queue",
             "dispatch_author": st.get("dispatch_author"),
         }
+    if head_q.get("has_materials"):
+        mat_meta = materials.read_meta(state_dir())
+        try:
+            if mat_meta is None:
+                raise materials.MaterialsError("materials_changed")
+            materials.load_verified_stage(mat_meta, next_n, roots)
+        except materials.MaterialsError:
+            return {
+                "action": "SPEC_CHANGED",
+                "stage": last_n,
+                "next_stage": next_n,
+                "stop_reason": "materials changed since queue",
+                "dispatch_author": st.get("dispatch_author"),
+            }
     return {
         "action": "ADVANCE",
         "stage": last_n,

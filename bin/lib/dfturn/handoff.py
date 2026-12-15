@@ -19,7 +19,7 @@ import subprocess
 from typing import Any
 
 from dfref.paths import state_dir
-from dfturn import plan, protocol, scorelab, secretscan
+from dfturn import bench, plan, protocol, scorelab, secretscan
 
 MAX_PART_CHARS = 20000
 MAX_PARTS = 12
@@ -582,6 +582,9 @@ def build_handoff(
         sl_line = scorelab.handoff_line(repo, state_dir(), stage)
         if sl_line:
             lines.append(sl_line)
+        b_line = bench.handoff_line(repo, state_dir(), stage)
+        if b_line:
+            lines.append(b_line)
 
     elif act in ("CRAFT_POLISH", "CRAFT_APPROVED"):
         craft_md = _git_show_file(repo, sha, f"review/stage-{stage}/craft-review.md")
@@ -604,6 +607,9 @@ def build_handoff(
         sl_line = scorelab.handoff_line(repo, state_dir(), stage)
         if sl_line:
             lines.append(sl_line)
+        b_line = bench.handoff_line(repo, state_dir(), stage)
+        if b_line:
+            lines.append(b_line)
         report_md = _git_show_file(repo, sha, f"plan/stage-{stage}/report.md")
         if report_md and report_md.strip():
             lines.append("Stage report:")

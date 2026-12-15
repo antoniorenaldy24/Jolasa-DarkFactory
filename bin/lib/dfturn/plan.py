@@ -2,6 +2,7 @@ import hashlib
 import json
 import os
 import re
+from dfturn import secretscan
 from dfturn.protocol import WO_FORBIDDEN_PREFIXES
 
 # V1.3.4 T10: REMOVED marks a prior-stage REQ that this stage's dispatch drops.
@@ -18,6 +19,22 @@ REQ_ID_RX = re.compile(r"^REQ-[A-Za-z0-9.\-]+$")
 
 _REQ_LIMIT_NUM_RX = re.compile(r"^\d+(?:\.\d+)?$")
 _CONC_LIMIT_NUM_RX = re.compile(r"^\d+$")
+_SCORE_OBJ_CTRL_RX = re.compile(r"[\x00-\x1f\x7f]")
+_BASELINE_ENV_NAME_RX = re.compile(r"^[A-Z][A-Z0-9_]{0,63}$")
+_BASELINE_ENV_VALUE_RX = re.compile(r"^[A-Za-z0-9._:/-]{1,64}$")
+_BASELINE_ENV_RESERVED_NAMES = {"PORT", "PATH", "HOME", "HOSTNAME", "PWD", "USER", "LANG", "TZ", "SHELL", "TERM"}
+_BASELINE_ENV_RESERVED_PREFIXES = ("DF_", "PYTHON", "LD_", "DOCKER", "OPENCODE", "BAND", "OPENROUTER")
+
+
+def _baseline_env_name_ok(name: str) -> bool:
+    return (
+        bool(_BASELINE_ENV_NAME_RX.match(name))
+        and not secretscan.SECRET_ENV_NAME.search(name)
+        and name not in _BASELINE_ENV_RESERVED_NAMES
+        and not name.startswith(_BASELINE_ENV_RESERVED_PREFIXES)
+    )
+
+
 _SLA_HEADER_SYNTAX = {
     "REQUEST_LIMIT": "REQUEST_LIMIT: <float in (0, 600] or none>",
     "CONCURRENCY_LIMIT": "CONCURRENCY_LIMIT: <int in [1, 256] or none>",
@@ -60,6 +77,10 @@ def parse_ledger(text: str) -> tuple[dict | None, list[str]]:
     sla_probe_paths: list[str] = []
     ui_paths_seen = False
     ui_paths: list[str] = []
+    score_obj_seen = False
+    score_objective: str | None = None
+    baseline_env_seen = False
+    baseline_env: list[list[str]] = []
     constraints: list[str] = []
     organizer_checks: list[str] = []
     assumptions: dict[str, str] = {}
@@ -144,6 +165,38 @@ def parse_ledger(text: str) -> tuple[dict | None, list[str]]:
                 else:
                     ui_paths = _parse_path_list(val, "UI_PATHS", max_items=4, lineno=lineno, errs=errs)
             continue
+        if line.startswith("SCORE_OBJECTIVE:"):
+            val = line.split(":", 1)[1].strip()
+            if score_obj_seen:
+                errs.append(f"ledger:{lineno}: duplicate SCORE_OBJECTIVE header")
+            elif not (1 <= len(val) <= 200) or _SCORE_OBJ_CTRL_RX.search(val):
+                errs.append(f"ledger:{lineno}: invalid SCORE_OBJECTIVE (must be 1..200 chars, no control chars)")
+            else:
+                score_objective = val
+            score_obj_seen = True
+            continue
+        if line.startswith("BASELINE_ENV:"):
+            val = line.split(":", 1)[1].strip()
+            pairs = val.split()
+            names: set[str] = set()
+            ok = (not baseline_env_seen) and (1 <= len(pairs) <= 4)
+            parsed_env: list[list[str]] = []
+            for pair in (pairs if ok else []):
+                if pair.count("=") < 1:
+                    ok = False
+                    break
+                ek, ev = pair.split("=", 1)
+                if not _baseline_env_name_ok(ek) or not _BASELINE_ENV_VALUE_RX.match(ev) or ek in names:
+                    ok = False
+                    break
+                names.add(ek)
+                parsed_env.append([ek, ev])
+            if ok:
+                baseline_env = parsed_env
+            else:
+                errs.append(f"ledger:{lineno}: invalid BASELINE_ENV header")
+            baseline_env_seen = True
+            continue
         if line.startswith("CONSTRAINT:"):
             constraints.append(line.split(":", 1)[1].strip())
             continue
@@ -205,6 +258,8 @@ def parse_ledger(text: str) -> tuple[dict | None, list[str]]:
         "concurrency_limit": concurrency_limit,
         "sla_probe_paths": sla_probe_paths,
         "ui_paths": ui_paths,
+        "score_objective": score_objective,
+        "baseline_env": baseline_env,
         "constraints": constraints,
         "organizer_checks": organizer_checks,
         "assumptions": assumptions,

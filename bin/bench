@@ -1,0 +1,693 @@
+#!/usr/bin/env python3
+"""V1.3.7 B4 T18a (K18a.8-K18a.11): Isolated hardened Docker benchmark runner.
+
+Usage: bin/run bench -- bin/bench <stage_n>
+"""
+from __future__ import annotations
+
+import hashlib
+import importlib.util as _ilu
+import json
+import os
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+
+_HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path[:0] = [os.path.join(_HERE, "lib")]
+
+from dfref import gitops  # noqa: E402
+from dfref.atomic import read_json  # noqa: E402
+
+
+def _load_dfref(modname: str):
+    full = f"dfref.{modname}"
+    try:
+        return getattr(__import__("dfref", fromlist=[modname]), modname)
+    except ImportError:
+        if full in sys.modules:
+            return sys.modules[full]
+        p = os.path.join(_HERE, "lib", "dfref", f"{modname}.py")
+        spec = _ilu.spec_from_file_location(full, p)
+        mod = _ilu.module_from_spec(spec)
+        sys.modules[full] = mod
+        spec.loader.exec_module(mod)
+        return mod
+
+
+seatctx = _load_dfref("seatctx")
+childenv = _load_dfref("childenv")
+dfcfg = _load_dfref("cfg")
+
+from dfturn import bench, materials, plan, releasegate, safeio, secretscan  # noqa: E402
+
+EXIT_BY_STATUS = {
+    "PASS": 0,
+    "FAIL": 1,
+    "INVALID_OUTPUT": 1,
+    "BENCH_FAILED": 1,
+    "UNHEALTHY": 1,
+    "BUILD_FAILED": 1,
+    "TIMEOUT": 1,
+    "UNAVAILABLE": 3,
+    "ERROR": 4,
+}
+
+
+class _Interrupted(BaseException):
+    def __init__(self, signum: int) -> None:
+        self.signum = signum
+
+
+def _scrubbed_env(extra: dict[str, str] | None = None) -> dict[str, str]:
+    env = secretscan.without_secret_names(dict(os.environ))
+    env.pop("OPENCODE_SERVER_PASSWORD", None)
+    if extra:
+        env.update(extra)
+    return env
+
+
+def _config_dict() -> dict:
+    cfg_path = seatctx.trusted_env("DF_CONFIG", "/opt/darkfactory/config.json") or "/opt/darkfactory/config.json"
+    doc = read_json(cfg_path, {}) or {}
+    return doc if isinstance(doc, dict) else {}
+
+
+def _allow_build_net(cfg: dict) -> bool:
+    v = (seatctx.trusted_env("DF_ALLOW_BUILD_NET", "") or "").strip()
+    if v in ("1", "true", "yes"):
+        return True
+    if v in ("0", "false", "no"):
+        return False
+    return cfg.get("allow_build_net") is True
+
+
+def _kill_proc_group(proc: subprocess.Popen | None, grace_s: float = 2.0) -> None:
+    if proc is None or proc.poll() is not None:
+        return
+    try:
+        os.killpg(proc.pid, signal.SIGTERM)
+    except ProcessLookupError:
+        return
+    try:
+        proc.wait(timeout=grace_s)
+        return
+    except subprocess.TimeoutExpired:
+        pass
+    try:
+        os.killpg(proc.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+    try:
+        proc.wait(timeout=2.0)
+    except subprocess.TimeoutExpired:
+        pass
+
+
+def _resolve_non_root_user(image: str) -> str:
+    try:
+        p = subprocess.run(
+            ["docker", "image", "inspect", "--format", "{{.Config.User}}", image],
+            env=_scrubbed_env(),
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+        u = (p.stdout or "").strip() if p.returncode == 0 else ""
+    except (OSError, subprocess.SubprocessError):
+        u = ""
+    if not u or u in ("root", "0", "0:0"):
+        return "65532:65532"
+    return u
+
+
+def _sweep_bench(bid: str, net_name: str) -> None:
+    env = _scrubbed_env()
+    lbl = f"label=darkfactory.run=bench-{bid}"
+    try:
+        p = subprocess.run(["docker", "ps", "-aq", "--filter", lbl], env=env, capture_output=True, text=True, timeout=20)
+        cids = [ln.strip() for ln in (p.stdout or "").splitlines() if ln.strip()] if p.returncode == 0 else []
+    except (OSError, subprocess.SubprocessError):
+        cids = []
+    for cid in cids:
+        try:
+            subprocess.run(["docker", "rm", "-f", cid], env=env, capture_output=True, timeout=30)
+        except (OSError, subprocess.SubprocessError):
+            pass
+    try:
+        subprocess.run(["docker", "network", "rm", net_name], env=env, capture_output=True, timeout=30)
+    except (OSError, subprocess.SubprocessError):
+        pass
+
+
+def _collect_text_files(root: str) -> dict[str, str]:
+    texts: dict[str, str] = {}
+    for cur, dirs, fns in os.walk(root):
+        dirs[:] = sorted(d for d in dirs if d not in (".git", "__pycache__"))
+        for fn in sorted(fns):
+            full = os.path.join(cur, fn)
+            if os.path.islink(full) or not os.path.isfile(full):
+                continue
+            rel = os.path.relpath(full, root).replace(os.sep, "/")
+            try:
+                raw = open(full, "rb").read()
+            except OSError:
+                continue
+            if b"\x00" in raw[:4096]:
+                continue
+            texts[rel] = raw.decode("utf-8", errors="replace")
+    return texts
+
+
+def _chmod_world_readable(root: str) -> None:
+    for cur, dirs, fns in os.walk(root):
+        try:
+            os.chmod(cur, 0o755)
+        except OSError:
+            pass
+        for fn in fns:
+            full = os.path.join(cur, fn)
+            if not os.path.islink(full):
+                try:
+                    st = os.stat(full)
+                    mode = st.st_mode & 0o777
+                    os.chmod(full, mode | 0o444)
+                except OSError:
+                    pass
+
+
+def _export_verified_materials(repo: str, stage: int, st_mat: dict | None, mat_dir: str) -> bool:
+    """Export HEAD:plan/stage-<N>/materials and verify exact filenames & sha256 against meta."""
+    os.makedirs(mat_dir, exist_ok=True)
+    os.chmod(mat_dir, 0o755)
+    if st_mat is None:
+        return True
+    exp_files = st_mat.get("files") if isinstance(st_mat.get("files"), dict) else {}
+    exp_digest = st_mat.get("sha256")
+    prefix = f"plan/stage-{stage}/materials"
+    ls = subprocess.run(
+        ["git", "-C", repo, "ls-tree", "--name-only", "HEAD", f"{prefix}/"],
+        capture_output=True,
+        text=True,
+    )
+    if ls.returncode != 0:
+        return not exp_files and materials.digest({}) == exp_digest
+    rels = sorted(ln.strip() for ln in ls.stdout.splitlines() if ln.strip())
+    names = [r.split(f"{prefix}/", 1)[1] for r in rels if r.startswith(f"{prefix}/")]
+    if any("/" in nm for nm in names):
+        return False
+    if sorted(names) != sorted(exp_files.keys()):
+        return False
+    actual_shas: dict[str, str] = {}
+    for nm in sorted(names):
+        sh = subprocess.run(
+            ["git", "-C", repo, "show", f"HEAD:{prefix}/{nm}"],
+            capture_output=True,
+        )
+        if sh.returncode != 0:
+            return False
+        data = sh.stdout
+        sha = hashlib.sha256(data).hexdigest()
+        if sha != exp_files[nm]:
+            return False
+        actual_shas[nm] = sha
+        dst = os.path.join(mat_dir, nm)
+        with open(dst, "wb") as f:
+            f.write(data)
+        os.chmod(dst, 0o644)
+    return materials.digest(actual_shas) == exp_digest
+
+
+def _write_receipt(state: str, stage: int, rec: dict) -> None:
+    raw = json.dumps(rec, indent=2, sort_keys=True) + "\n"
+    safe = secretscan.safe_json_text(raw)
+    master_dir = os.path.join(state, "receipts")
+    os.makedirs(master_dir, exist_ok=True)
+    master_path = os.path.join(master_dir, f"{stage}-bench.json")
+    tmp = f"{master_path}.{os.getpid()}.tmp"
+    with open(tmp, "wb") as f:
+        f.write(safe.encode("utf-8"))
+    os.chmod(tmp, 0o600)
+    os.replace(tmp, master_path)
+
+
+def _emit_and_finish(
+    state: str,
+    stage: int,
+    *,
+    status: str,
+    reason: str | None,
+    stage_tree: str | None,
+    bench_tree: str | None,
+    materials_sha: str | None,
+    seeds_sha: str | None,
+    norm: dict | None,
+    started: float,
+    t0: float,
+    diag_text: str = "",
+) -> int:
+    rec = {
+        "schema": "df.bench/1",
+        "stage": stage,
+        "status": status,
+        "reason": reason,
+        "stage_tree": stage_tree,
+        "bench_tree": bench_tree,
+        "materials_sha256": materials_sha,
+        "seeds_sha256": seeds_sha,
+        "value": norm["value"] if isinstance(norm, dict) and "value" in norm else None,
+        "baseline_value": norm.get("baseline_value") if isinstance(norm, dict) else None,
+        "broken": norm["broken"] if isinstance(norm, dict) and "broken" in norm else None,
+        "late": norm["late"] if isinstance(norm, dict) and "late" in norm else None,
+        "seeds": norm["seeds"] if isinstance(norm, dict) and "seeds" in norm else None,
+        "started": round(started, 3),
+        "duration_s": round(time.monotonic() - t0, 3),
+    }
+    _write_receipt(state, stage, rec)
+    out_lines = [bench.summary_line(status, norm)]
+    if reason:
+        out_lines.append(f"BENCH_REASON: {reason}")
+    if diag_text:
+        out_lines.append("BENCH_DIAGNOSTICS:")
+        for ln in diag_text.splitlines():
+            out_lines.append(f"  {ln}")
+    print("\n".join(out_lines))
+    return EXIT_BY_STATUS.get(status, 4)
+
+
+def main(argv: list[str]) -> int:
+    try:
+        seatctx.check_seat_identity()
+    except (seatctx.SeatIdentityMismatch, seatctx.SeatCtxTamper) as exc:
+        print(f"REFUSED: {exc}", file=sys.stderr)
+        return 3
+
+    seat = (seatctx.trusted_env("DF_SEAT", "") or "").strip()
+    if seat and seat not in ("core-builder", "craft-reviewer", "operator", "factory-bot"):
+        print(f"DENIED: only core-builder and craft-reviewer may run bin/bench (DF_SEAT={seat})", file=sys.stderr)
+        return 126
+
+    if len(argv) != 1 or not argv[0].isdigit() or int(argv[0]) < 1:
+        print("usage: bin/bench <stage_n>", file=sys.stderr)
+        return 2
+
+    stage = int(argv[0])
+    repo = seatctx.trusted_env("DF_REPO", os.getcwd()) or os.getcwd()
+    state = seatctx.trusted_env("DF_STATE", "/var/factory") or "/var/factory"
+    cfg = _config_dict()
+
+    st_doc = releasegate.read_stage_state(repo, stage)
+    if not isinstance(st_doc, dict) or st_doc.get("status") != "OPEN":
+        print(f"bin/bench: stage {stage} is not the active OPEN stage", file=sys.stderr)
+        return 2
+
+    started = time.time()
+    t0 = time.monotonic()
+
+    timeout_s = dfcfg.cfg_int(cfg, "bench_timeout_s")
+    env_tmo = (seatctx.trusted_env("DF_BENCH_TIMEOUT", "") or "").strip()
+    if env_tmo:
+        try:
+            iv = int(env_tmo)
+            if iv >= 1:
+                timeout_s = iv
+        except ValueError:
+            pass
+    seed_count = dfcfg.cfg_int(cfg, "bench_seeds")
+    _ri = seatctx.trusted_env("DF_BENCH_RUNNER_IMAGE")
+    runner_image = ("df-harness-runner" if _ri is None else _ri).strip()
+    probe_image = seatctx.trusted_env("DF_PROBE_IMAGE", "python:3.12-alpine") or "python:3.12-alpine"
+    base_img_file = seatctx.trusted_env("DF_BASE_IMAGES_FILE", "/opt/darkfactory/base-images.txt") or "/opt/darkfactory/base-images.txt"
+    execd_path = seatctx.trusted_env("DF_EXECD_PATH", "/opt/darkfactory/df-execd") or "/opt/darkfactory/df-execd"
+
+    stage_rel = f"stage-{stage}"
+    stage_dir = os.path.join(repo, stage_rel)
+    stage_tree = gitops.tree_of_worktree(repo, stage_rel) if os.path.isdir(stage_dir) else None
+    bench_dir_wt = os.path.join(stage_dir, "bench")
+    bench_tree = gitops.tree_of_worktree(repo, f"{stage_rel}/bench") if os.path.isdir(bench_dir_wt) else None
+
+    mat_meta = materials.read_meta(state)
+    st_mat = materials.stage_meta(mat_meta, stage)
+    materials_sha = st_mat["sha256"] if st_mat and isinstance(st_mat.get("sha256"), str) else None
+    existing_seeds = bench.read_seeds(state, stage)
+    seeds_sha = existing_seeds[1] if existing_seeds else None
+
+    # Prerequisite 1: stage-N/bench/run.py exists (0 docker calls)
+    if not os.path.isfile(os.path.join(bench_dir_wt, "run.py")):
+        return _emit_and_finish(
+            state, stage, status="UNAVAILABLE", reason="no bench script",
+            stage_tree=stage_tree, bench_tree=bench_tree,
+            materials_sha=materials_sha, seeds_sha=seeds_sha,
+            norm=None, started=started, t0=t0,
+        )
+
+    # Prerequisite 2: ledger INTERFACE == http (0 docker calls)
+    ledger_path = os.path.join(repo, f"plan/stage-{stage}/ledger.md")
+    ledger_text = open(ledger_path, encoding="utf-8").read() if os.path.isfile(ledger_path) else ""
+    parsed_ledger, _ = plan.parse_ledger(ledger_text)
+    if parsed_ledger:
+        iface = parsed_ledger["interface"]
+        health = parsed_ledger["health"]
+        baseline_env = list(parsed_ledger.get("baseline_env") or [])
+    else:
+        iface, health, _ = plan.resolve_interface(ledger_text or None)
+        if iface == "unspecified":
+            iface = str(st_doc.get("interface") or "unspecified")
+        if health == "unspecified":
+            health = str(st_doc.get("health") or "/health")
+        baseline_env = []
+    if iface != "http":
+        return _emit_and_finish(
+            state, stage, status="UNAVAILABLE", reason="cli interface",
+            stage_tree=stage_tree, bench_tree=bench_tree,
+            materials_sha=materials_sha, seeds_sha=seeds_sha,
+            norm=None, started=started, t0=t0,
+        )
+    if not health or health == "unspecified":
+        health = str(st_doc.get("health") or "/health")
+
+    # Prerequisite 3: runner image present (if env explicitly empty or docker inspect fails -> UNAVAILABLE)
+    if not runner_image:
+        return _emit_and_finish(
+            state, stage, status="UNAVAILABLE", reason="no runner image",
+            stage_tree=stage_tree, bench_tree=bench_tree,
+            materials_sha=materials_sha, seeds_sha=seeds_sha,
+            norm=None, started=started, t0=t0,
+        )
+    try:
+        r_img = subprocess.run(
+            ["docker", "image", "inspect", runner_image],
+            env=_scrubbed_env(),
+            capture_output=True,
+            timeout=15,
+        )
+        has_runner = r_img.returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        has_runner = False
+    if not has_runner:
+        return _emit_and_finish(
+            state, stage, status="UNAVAILABLE", reason="no runner image",
+            stage_tree=stage_tree, bench_tree=bench_tree,
+            materials_sha=materials_sha, seeds_sha=seeds_sha,
+            norm=None, started=started, t0=t0,
+        )
+
+    # Ensure host seeds once per stage (mode 0600)
+    seeds, seeds_sha = bench.ensure_seeds(state, stage, seed_count)
+
+    if not stage_tree:
+        return _emit_and_finish(
+            state, stage, status="BUILD_FAILED", reason="empty stage tree",
+            stage_tree=stage_tree, bench_tree=bench_tree,
+            materials_sha=materials_sha, seeds_sha=seeds_sha,
+            norm=None, started=started, t0=t0,
+        )
+
+    bid = f"{stage}-{os.getpid()}-{int(time.time() * 1000) % 100000}"
+    net_name = f"df-bench-{bid}"
+    tmp_run = tempfile.mkdtemp(prefix=f"df-bench-s{stage}-")
+    os.chmod(tmp_run, 0o755)
+    stage_export = os.path.join(tmp_run, "stage")
+    mat_dir = os.path.join(tmp_run, "materials")
+    out_dir = os.path.join(tmp_run, "out")
+    os.makedirs(stage_export, exist_ok=True)
+    os.makedirs(out_dir, exist_ok=True)
+    os.chmod(stage_export, 0o755)
+    os.chmod(out_dir, 0o777)
+
+    active_proc: dict[str, subprocess.Popen | None] = {"proc": None}
+
+    def _on_signal(signum, _frame):
+        _kill_proc_group(active_proc["proc"], grace_s=1.0)
+        raise _Interrupted(signum)
+
+    prev_int = signal.signal(signal.SIGINT, _on_signal)
+    prev_term = signal.signal(signal.SIGTERM, _on_signal)
+
+    status = "ERROR"
+    reason: str | None = None
+    norm: dict | None = None
+    diag_text = ""
+    docker_started = False
+
+    try:
+        # Export stage-N tree to isolated build/bench dir
+        tar_data = subprocess.run(
+            ["git", "-C", repo, "archive", "--format=tar", stage_tree],
+            capture_output=True,
+            check=True,
+        ).stdout
+        subprocess.run(["tar", "-x", "-C", stage_export], input=tar_data, check=True)
+        _chmod_world_readable(stage_export)
+
+        # Prerequisite 4 (K18a.9): scan stage-N/ source for literal seeds BEFORE any docker build/run
+        texts = _collect_text_files(stage_export)
+        if bench.seed_literal_paths(texts, seeds):
+            status = "INVALID_OUTPUT"
+            reason = "seed literal in source"
+            raise StopIteration()
+
+        # Check Dockerfile allowlist & build cached image df-cand-c:<tree16>
+        dockerfile = os.path.join(stage_export, "Dockerfile")
+        if not os.path.isfile(dockerfile):
+            status = "BUILD_FAILED"
+            reason = "missing Dockerfile"
+            raise StopIteration()
+
+        airgap = os.path.join(_HERE, "lib", "airgap.sh")
+        ag_env = childenv.airgap_env(os.environ, cfg)
+        ag_env["DF_BASE_IMAGES_FILE"] = base_img_file
+        ag_env["DF_EXECD_PATH"] = execd_path
+        ag_env["DF_PROBE_IMAGE"] = probe_image
+        if _allow_build_net(cfg):
+            ag_env["DF_ALLOW_BUILD_NET"] = "1"
+        else:
+            ag_env.pop("DF_ALLOW_BUILD_NET", None)
+
+        r_al = subprocess.run([airgap, "allowlist", dockerfile, base_img_file], env=ag_env, capture_output=True, timeout=30)
+        if r_al.returncode != 0:
+            status = "BUILD_FAILED"
+            reason = "dockerfile allowlist failed"
+            raise StopIteration()
+
+        cand_tag = f"df-cand-c:{stage_tree[:16]}"
+        r_b = subprocess.run(
+            [airgap, "build-cached", stage_export, cand_tag],
+            env=ag_env,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=600,
+        )
+        if r_b.returncode != 0:
+            status = "BUILD_FAILED"
+            reason = "docker build failed"
+            raise StopIteration()
+
+        # Export & verify materials against meta before launching containers
+        if not _export_verified_materials(repo, stage, st_mat, mat_dir):
+            status = "ERROR"
+            reason = "materials changed"
+            raise StopIteration()
+
+        # Create isolated internal network
+        docker_started = True
+        r_net = subprocess.run(
+            ["docker", "network", "create", "--internal", "--label", f"darkfactory.run=bench-{bid}", net_name],
+            env=_scrubbed_env(),
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        if r_net.returncode != 0:
+            status = "ERROR"
+            reason = "docker network create failed"
+            raise StopIteration()
+
+        # Start candidate (and optional baseline)
+        cand_user = _resolve_non_root_user(cand_tag)
+        cand_cmd = [
+            "docker", "run", "-d",
+            "--name", f"df-bench-{bid}-cand",
+            "--network", net_name,
+            "--network-alias", "cand",
+            "--label", f"darkfactory.run=bench-{bid}",
+            "--cpus", "2",
+            "--memory", "3g",
+            "--pids-limit", "512",
+            "--cap-drop", "ALL",
+            "--security-opt", "no-new-privileges",
+            "--user", cand_user,
+            "-e", "PORT=8080",
+            cand_tag,
+        ]
+        r_c = subprocess.run(cand_cmd, env=_scrubbed_env(), capture_output=True, text=True, timeout=30)
+        if r_c.returncode != 0:
+            status = "UNHEALTHY"
+            reason = "candidate container failed to start"
+            raise StopIteration()
+
+        if baseline_env:
+            base_cmd = [
+                "docker", "run", "-d",
+                "--name", f"df-bench-{bid}-base",
+                "--network", net_name,
+                "--network-alias", "baseline",
+                "--label", f"darkfactory.run=bench-{bid}",
+                "--cpus", "2",
+                "--memory", "3g",
+                "--pids-limit", "512",
+                "--cap-drop", "ALL",
+                "--security-opt", "no-new-privileges",
+                "--user", cand_user,
+                "-e", "PORT=8080",
+            ]
+            for ek, ev in baseline_env:
+                base_cmd += ["-e", f"{ek}={ev}"]
+            base_cmd.append(cand_tag)
+            r_ba = subprocess.run(base_cmd, env=_scrubbed_env(), capture_output=True, text=True, timeout=30)
+            if r_ba.returncode != 0:
+                status = "UNHEALTHY"
+                reason = "baseline container failed to start"
+                raise StopIteration()
+
+        # Readiness probe via health_probe.py on stdin (K18a.8 step 6)
+        probe_py = open(os.path.join(_HERE, "lib", "health_probe.py"), "rb").read()
+        aliases = ["cand", "baseline"] if baseline_env else ["cand"]
+        strict = cfg.get("health_require_status_ok") is True
+        for alias in aliases:
+            p_cmd = [
+                "docker", "run", "--rm", "-i",
+                "--network", net_name,
+                "--label", f"darkfactory.run=bench-{bid}",
+                "--cap-drop", "ALL",
+                "--security-opt", "no-new-privileges",
+                "--user", "65532:65532",
+                "--read-only",
+                "-e", f"PROBE_HOST={alias}",
+                "-e", "PROBE_PORT=8080",
+                "-e", f"PROBE_HEALTH={health}",
+                "-e", "PROBE_TIMEOUT=60",
+            ]
+            if strict:
+                p_cmd += ["-e", "PROBE_STRICT=1"]
+            p_cmd += [probe_image, "python3", "-"]
+            r_pr = subprocess.run(
+                p_cmd,
+                input=probe_py,
+                env=_scrubbed_env(),
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=75,
+            )
+            if r_pr.returncode != 0:
+                status = "UNHEALTHY"
+                reason = f"{alias} failed readiness probe"
+                raise StopIteration()
+
+        # Runner container (K18a.8 step 7)
+        runner_cmd = [
+            "docker", "run", "--rm",
+            "--name", f"df-bench-{bid}-run",
+            "--network", net_name,
+            "--label", f"darkfactory.run=bench-{bid}",
+            "--cpus", "2",
+            "--memory", "2g",
+            "--pids-limit", "512",
+            "--cap-drop", "ALL",
+            "--security-opt", "no-new-privileges",
+            "--read-only",
+            "--tmpfs", "/tmp:rw,size=256m",
+            "--user", "65532:65532",
+            "-v", f"{os.path.join(stage_export, 'bench')}:/bench:ro",
+            "-v", f"{mat_dir}:/materials:ro",
+            "-v", f"{out_dir}:/out:rw",
+            "-e", "TARGET_BASE_URL=http://cand:8080",
+        ]
+        if baseline_env:
+            runner_cmd += ["-e", "BASELINE_BASE_URL=http://baseline:8080"]
+        runner_cmd += [
+            "-e", "MATERIALS_DIR=/materials",
+            "-e", f"STAGE={stage}",
+            "-e", "OUT=/out",
+            "-e", f"SEEDS={','.join(str(s) for s in seeds)}",
+            "-e", "PYTHONDONTWRITEBYTECODE=1",
+            "-e", "HOME=/tmp",
+            runner_image,
+            "python", "/bench/run.py",
+        ]
+        proc = subprocess.Popen(
+            runner_cmd,
+            env=_scrubbed_env(),
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+        active_proc["proc"] = proc
+        try:
+            rc = proc.wait(timeout=timeout_s)
+        except subprocess.TimeoutExpired:
+            _kill_proc_group(proc, grace_s=1.0)
+            status = "TIMEOUT"
+            reason = f"bench exceeded timeout ({timeout_s}s)"
+            raise StopIteration()
+        finally:
+            active_proc["proc"] = None
+
+        # Read optional diagnostics safely (O_NOFOLLOW) even on BENCH_FAILED/FAIL
+        raw_diag = safeio.read_regular(os.path.join(out_dir, "diagnostics.txt"), limit=bench.DIAG_BYTES)
+        if raw_diag:
+            diag_text = bench.sanitize_diagnostics(
+                raw_diag,
+                redact=lambda s: bench.mask_seeds(secretscan.redact(s, config=True), seeds),
+            )
+
+        if rc != 0:
+            status = "BENCH_FAILED"
+            reason = f"bench script exited {rc}"
+            raise StopIteration()
+
+        raw_score = safeio.read_regular(os.path.join(out_dir, "score.json"), limit=bench.MAX_BYTES)
+        if raw_score is None:
+            status = "INVALID_OUTPUT"
+            reason = "missing or non-regular score.json"
+            raise StopIteration()
+
+        ok, res = bench.validate(raw_score, seeds, baseline=bool(baseline_env))
+        if not ok or not isinstance(res, dict):
+            status = "INVALID_OUTPUT"
+            reason = str(res)
+            raise StopIteration()
+        norm = res
+        status = bench.status_for(ok, norm)
+        reason = None
+    except StopIteration:
+        pass
+    except _Interrupted as exc:
+        status = "ERROR"
+        reason = f"interrupted by signal {exc.signum}"
+    except Exception as exc:
+        status = "ERROR"
+        reason = type(exc).__name__
+    finally:
+        signal.signal(signal.SIGINT, prev_int)
+        signal.signal(signal.SIGTERM, prev_term)
+        _kill_proc_group(active_proc["proc"], grace_s=1.0)
+        if docker_started:
+            _sweep_bench(bid, net_name)
+        shutil.rmtree(tmp_run, ignore_errors=True)
+
+    return _emit_and_finish(
+        state, stage, status=status, reason=reason,
+        stage_tree=stage_tree, bench_tree=bench_tree,
+        materials_sha=materials_sha, seeds_sha=seeds_sha,
+        norm=norm, started=started, t0=t0, diag_text=diag_text,
+    )
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

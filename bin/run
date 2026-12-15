@@ -70,7 +70,8 @@ ALLOW = [(["bin/turn", "begin"], None, 120, False), (["bin/turn", "commit"], Non
          (["bin/test-preflight"], {"gate-verifier"}, 240, True),
          (["verification/gate.sh", "run"], {"gate-verifier"}, 1200, True),
          (["bin/release-check"], {"craft-reviewer"}, 2500, True),
-         (["bin/score-lab"], {"core-builder", "craft-reviewer"}, 300, True)]
+         (["bin/score-lab"], {"core-builder", "craft-reviewer"}, 300, True),
+         (["bin/bench"], {"core-builder", "craft-reviewer"}, 2400, True)]
 GIT_WRITE = {"add", "commit", "reset", "checkout", "restore", "switch", "rebase", "merge", "cherry-pick", "revert",
              "push", "pull", "fetch", "stash", "clean", "rm", "mv", "tag", "update-ref", "update-index", "config",
              "gc", "apply", "am", "worktree", "branch", "notes", "replace", "filter-branch", "read-tree", "write-tree",
@@ -135,9 +136,11 @@ DENY_SEAT = {
                      (r"\bdocker\b", "use bin/preflight (build + smoke) — direct docker is not available")],
     "lead-architect": [(r"\bdocker\b", "use bin/preflight or gate.sh"),
                        (r"\bverification\b", "outside the architect's view"),
-                       (r"\brelease-check\b", "only craft-reviewer may run bin/release-check")],
+                       (r"\brelease-check\b", "only craft-reviewer may run bin/release-check"),
+                       (r"\bbin/bench\b", "only core-builder and craft-reviewer may run bin/bench")],
     "gate-verifier": [(r"\bdocker\b", "gate.sh runs containers"),
                       (r"\brelease-check\b", "only craft-reviewer may run bin/release-check"),
+                      (r"\bbin/bench\b", "only core-builder and craft-reviewer may run bin/bench"),
                       # V1.3.6 B2 T8 (A2-8.4): segment/operand verification check handles verification/
                       # cleanly without false-positiving grep/rg pattern operands targeting review/.
                       (r"\b(gate_core|df_req|faultproxy|execd)\b",

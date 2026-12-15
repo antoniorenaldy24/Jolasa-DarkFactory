@@ -19,5 +19,7 @@
   "pause_max_s": 14400,
   "health_require_status_ok": true,
   "max_reqs_per_wo": 6,
-  "run_max_output_chars": 8000
+  "run_max_output_chars": 8000,
+  "bench_timeout_s": 1800,
+  "bench_seeds": 3
 }

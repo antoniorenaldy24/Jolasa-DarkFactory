@@ -15,6 +15,8 @@ MENTION_RX = re.compile(r"@\[\[[^\]\s]*\]\]")        # BAND mention markup: @[[<
 LEADING_HANDLES_RX = re.compile(r"^(?:@\S+(?:\s+|$))+")
 SPEC_FILE_PREFIX = "SPEC_FILE:"
 EVALUATOR_PREFIX = "EVALUATOR:"
+MATERIALS_PREFIX = "MATERIALS:"
+MATERIALS_MANIFEST_PREFIX = "MATERIALS_MANIFEST:"
 MAX_SPEC_BYTES = 1024 * 1024
 MAX_QUEUE_SPECS = 8
 
@@ -107,6 +109,66 @@ def parse_dispatch_directives(body, max_specs=MAX_QUEUE_SPECS):
             raise SpecFileError(f"EVALUATOR path must be absolute: {ep}")
         evaluator_path = ep
     return {"spec_paths": spec_paths, "evaluator_path": evaluator_path}
+
+
+def _directive_abs_path(line, prefix, what):
+    p = line[len(prefix):].strip()
+    if not p:
+        raise SpecFileError(f"{what} names no path")
+    if not os.path.isabs(p):
+        raise SpecFileError(f"{what} path must be absolute: {p}")
+    return p
+
+
+def parse_dispatch(body, max_specs=MAX_QUEUE_SPECS):
+    """V1.3.7 B4 T18a (K18a.1): parse SPEC_FILE (1-8), optional EVALUATOR, MATERIALS, MATERIALS_MANIFEST.
+    Returns {spec_paths, evaluator_path, materials_dir, materials_manifest}; inline dispatch returns empty."""
+    empty = {
+        "spec_paths": [],
+        "evaluator_path": None,
+        "materials_dir": None,
+        "materials_manifest": None,
+    }
+    lines = _clean_lines(body)
+    if not lines:
+        return empty
+    spec_hits = [l for l in lines if l.startswith(SPEC_FILE_PREFIX)]
+    eval_hits = [l for l in lines if l.upper().startswith(EVALUATOR_PREFIX)]
+    man_hits = [l for l in lines if l.startswith(MATERIALS_MANIFEST_PREFIX)]
+    mat_hits = [l for l in lines if l.startswith(MATERIALS_PREFIX)]
+    if not (spec_hits or eval_hits or man_hits or mat_hits):
+        return empty
+    if len(spec_hits) + len(eval_hits) + len(man_hits) + len(mat_hits) != len(lines):
+        raise SpecFileError(
+            "a SPEC_FILE dispatch may contain only directive lines "
+            "(single line or 1-8 SPEC_FILE, 0-1 EVALUATOR, 0-1 MATERIALS, 0-1 MATERIALS_MANIFEST); "
+            "put everything else in the file"
+        )
+    if not spec_hits:
+        raise SpecFileError("directives require at least one SPEC_FILE: line")
+    if len(spec_hits) > max_specs:
+        raise SpecFileError(f"at most {max_specs} SPEC_FILE lines are allowed per dispatch (got {len(spec_hits)})")
+    if len(eval_hits) > 1 or len(mat_hits) > 1 or len(man_hits) > 1:
+        raise SpecFileError("at most 1 EVALUATOR, MATERIALS, and MATERIALS_MANIFEST line is allowed per dispatch")
+    if man_hits and not mat_hits:
+        raise SpecFileError("MATERIALS_MANIFEST: requires a MATERIALS: line")
+    out = dict(empty)
+    out["spec_paths"] = []
+    seen = set()
+    for line in spec_hits:
+        p = _directive_abs_path(line, SPEC_FILE_PREFIX, "SPEC_FILE")
+        norm = os.path.normpath(p)
+        if norm in seen:
+            raise SpecFileError(f"duplicate SPEC_FILE path: {p}")
+        seen.add(norm)
+        out["spec_paths"].append(p)
+    if eval_hits:
+        out["evaluator_path"] = _directive_abs_path(eval_hits[0], EVALUATOR_PREFIX, "EVALUATOR")
+    if mat_hits:
+        out["materials_dir"] = _directive_abs_path(mat_hits[0], MATERIALS_PREFIX, "MATERIALS")
+    if man_hits:
+        out["materials_manifest"] = _directive_abs_path(man_hits[0], MATERIALS_MANIFEST_PREFIX, "MATERIALS_MANIFEST")
+    return out
 
 
 def requested_path(body):

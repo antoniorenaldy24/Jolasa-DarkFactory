@@ -42,7 +42,7 @@ except ImportError:
         seatctx = _ilu.module_from_spec(_sc_spec)
         sys.modules["dfref.seatctx"] = seatctx
         _sc_spec.loader.exec_module(seatctx)
-from dfturn import releasegate, scorelab, secretscan  # noqa: E402
+from dfturn import releasegate, safeio, scorelab, secretscan  # noqa: E402
 
 
 class _Interrupted(BaseException):
@@ -420,12 +420,10 @@ def main(argv: list[str]) -> int:
             raise StopIteration()
 
         out_file = os.path.join(tmp_out, "score.json")
-        if not os.path.isfile(out_file):
+        raw = safeio.read_regular(out_file, limit=scorelab.MAX_BYTES)
+        if raw is None:
             status = "INVALID_OUTPUT"
             raise StopIteration()
-
-        with open(out_file, "rb") as f:
-            raw = f.read(scorelab.MAX_BYTES + 1)
         ok, res = scorelab.validate(raw)
         if not ok or not isinstance(res, dict):
             status = "INVALID_OUTPUT"

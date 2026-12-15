@@ -1,0 +1,218 @@
+{
+ "schema": "df.b4.bin_run_cases/1",
+ "source": "doc 27 K18a.7; observed_07e70c9 = bin/run loaded as a module (SourceFileLoader, sys.dont_write_bytecode), allow_entry(None, cmd) then check_deny(None, cmd), DF_SEAT per case, DF_REPO = clean clone of 07e70c9, DF_CONFIG = <repo>/host/config.json, DF_STATE = scratch dir; no case command was executed",
+ "decision_rule": "ALLOW if allow_entry() else (DENY if check_deny() else ALLOW)",
+ "extra_rule": "for B4-01 and B4-02 allow_entry() must also return job mode True with a timeout >= 2400",
+ "cases": [
+  {
+   "id": "B4-01",
+   "seat": "core-builder",
+   "mode": "-c",
+   "cmd": "bin/bench 1",
+   "expected_b4": "ALLOW",
+   "why": "bench allowlisted for the builder (job mode)",
+   "observed_07e70c9": "ALLOW",
+   "kind": "G->G"
+  },
+  {
+   "id": "B4-02",
+   "seat": "craft-reviewer",
+   "mode": "-c",
+   "cmd": "bin/bench 1",
+   "expected_b4": "ALLOW",
+   "why": "bench allowlisted for craft (job mode)",
+   "observed_07e70c9": "ALLOW",
+   "kind": "G->G"
+  },
+  {
+   "id": "B4-03",
+   "seat": "lead-architect",
+   "mode": "-c",
+   "cmd": "bin/bench 1",
+   "expected_b4": "DENY",
+   "why": "bench seats are core-builder and craft-reviewer only",
+   "observed_07e70c9": "ALLOW",
+   "kind": "R->G"
+  },
+  {
+   "id": "B4-04",
+   "seat": "gate-verifier",
+   "mode": "-c",
+   "cmd": "bin/bench 1",
+   "expected_b4": "DENY",
+   "why": "bench seats are core-builder and craft-reviewer only",
+   "observed_07e70c9": "ALLOW",
+   "kind": "R->G"
+  },
+  {
+   "id": "B4-05",
+   "seat": "lead-architect",
+   "mode": "-c",
+   "cmd": "./bin/bench 1",
+   "expected_b4": "DENY",
+   "why": "non-canonical invocation by a non-bench seat",
+   "observed_07e70c9": "ALLOW",
+   "kind": "R->G"
+  },
+  {
+   "id": "B4-06",
+   "seat": "gate-verifier",
+   "mode": "-c",
+   "cmd": "sh -c 'bin/bench 1'",
+   "expected_b4": "DENY",
+   "why": "interpreter wrapper by a non-bench seat",
+   "observed_07e70c9": "DENY",
+   "kind": "G->G"
+  },
+  {
+   "id": "B4-07",
+   "seat": "gate-verifier",
+   "mode": "-c",
+   "cmd": "bin/bench 1 && true",
+   "expected_b4": "DENY",
+   "why": "compound command by a non-bench seat",
+   "observed_07e70c9": "ALLOW",
+   "kind": "R->G"
+  },
+  {
+   "id": "B4-08",
+   "seat": "core-builder",
+   "mode": "-c",
+   "cmd": "cat bin/bench",
+   "expected_b4": "DENY",
+   "why": "factory tool source stays off limits",
+   "observed_07e70c9": "DENY",
+   "kind": "G->G"
+  },
+  {
+   "id": "B4-09",
+   "seat": "craft-reviewer",
+   "mode": "-c",
+   "cmd": "cat bin/lib/dfturn/bench.py",
+   "expected_b4": "DENY",
+   "why": "factory library source stays off limits",
+   "observed_07e70c9": "DENY",
+   "kind": "G->G"
+  },
+  {
+   "id": "B4-10",
+   "seat": "core-builder",
+   "mode": "-c",
+   "cmd": "python3 bin/lib/dfturn/bench.py",
+   "expected_b4": "DENY",
+   "why": "no direct interpreter run of a factory library",
+   "observed_07e70c9": "DENY",
+   "kind": "G->G"
+  },
+  {
+   "id": "B4-11",
+   "seat": "core-builder",
+   "mode": "-c",
+   "cmd": "bin/release-check 1",
+   "expected_b4": "DENY",
+   "why": "release-check stays craft-only (doc 27 Q2)",
+   "observed_07e70c9": "DENY",
+   "kind": "G->G"
+  },
+  {
+   "id": "B4-12",
+   "seat": "core-builder",
+   "mode": "-c",
+   "cmd": "cat review/stage-1/release-check.json",
+   "expected_b4": "DENY",
+   "why": "release-check receipt stays hidden from the builder (doc 19 B15)",
+   "observed_07e70c9": "DENY",
+   "kind": "G->G"
+  },
+  {
+   "id": "B4-13",
+   "seat": "core-builder",
+   "mode": "-c",
+   "cmd": "bin/score-lab 1",
+   "expected_b4": "ALLOW",
+   "why": "score-lab unchanged (doc 22 K12.4)",
+   "observed_07e70c9": "ALLOW",
+   "kind": "G->G"
+  },
+  {
+   "id": "B4-14",
+   "seat": "core-builder",
+   "mode": "-c",
+   "cmd": "cat plan/stage-1/materials/notes.txt",
+   "expected_b4": "ALLOW",
+   "why": "active-stage materials are readable",
+   "observed_07e70c9": "ALLOW",
+   "kind": "G->G"
+  },
+  {
+   "id": "B4-15",
+   "seat": "gate-verifier",
+   "mode": "-c",
+   "cmd": "cat plan/stage-1/materials/notes.txt",
+   "expected_b4": "ALLOW",
+   "why": "active-stage materials are readable",
+   "observed_07e70c9": "ALLOW",
+   "kind": "G->G"
+  },
+  {
+   "id": "B4-16",
+   "seat": "core-builder",
+   "mode": "-c",
+   "cmd": "ls stage-1/bench",
+   "expected_b4": "ALLOW",
+   "why": "band-authored bench lives in the stage folder",
+   "observed_07e70c9": "ALLOW",
+   "kind": "G->G"
+  },
+  {
+   "id": "B4-17",
+   "seat": "lead-architect",
+   "mode": "-c",
+   "cmd": "cat stage-1/bench/run.py",
+   "expected_b4": "ALLOW",
+   "why": "no false positive on the word bench in a stage path",
+   "observed_07e70c9": "ALLOW",
+   "kind": "G->G"
+  },
+  {
+   "id": "B4-18",
+   "seat": "gate-verifier",
+   "mode": "-c",
+   "cmd": "ls plan/stage-1/materials",
+   "expected_b4": "ALLOW",
+   "why": "no false positive on a materials listing",
+   "observed_07e70c9": "ALLOW",
+   "kind": "G->G"
+  },
+  {
+   "id": "B4-19",
+   "seat": "core-builder",
+   "mode": "-c",
+   "cmd": "cat /home/wsl/kickoff/m/stage-2/notes.txt",
+   "expected_b4": "DENY",
+   "why": "material source dir stays inside kickoff_roots",
+   "observed_07e70c9": "DENY",
+   "kind": "G->G"
+  },
+  {
+   "id": "B4-20",
+   "seat": "lead-architect",
+   "mode": "-c",
+   "cmd": "cat bin/bench",
+   "expected_b4": "DENY",
+   "why": "factory tool source stays off limits",
+   "observed_07e70c9": "DENY",
+   "kind": "G->G"
+  },
+  {
+   "id": "B4-21",
+   "seat": "core-builder",
+   "mode": "-c",
+   "cmd": "docker network ls",
+   "expected_b4": "DENY",
+   "why": "docker CLI stays denied to seats",
+   "observed_07e70c9": "DENY",
+   "kind": "G->G"
+  }
+ ]
+}

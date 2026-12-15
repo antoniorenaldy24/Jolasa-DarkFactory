@@ -1,12 +1,13 @@
 """Reference .githooks/pre-commit and commit-msg logic (contract §8, V1.2).
 Runs inside the hook process, so GIT_INDEX_FILE (bin/turn's private index) is inherited."""
-import json, os, re, subprocess
-from dfturn import releasesummary, safeio, secretscan        # bin/lib/dfturn: ref/lib has no dfturn to shadow it
+import hashlib, json, os, re, subprocess
+from dfturn import materials, releasesummary, safeio, secretscan        # bin/lib/dfturn: ref/lib has no dfturn to shadow it
 from . import seatctx
 from .paths import SEATS, INFRA_PREFIXES, CRED_RX, BUILD_RX, MAX_BYTES, SUBJECT_RX, state_dir
 
 EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
 STATE_RX = re.compile(r"^plan/stage-(\d+)/state\.json$")
+MATERIALS_PATH_RX = re.compile(r"^plan/stage-(\d+)/materials/(.+)$")
 
 
 def _git(*a, check=True):
@@ -141,7 +142,8 @@ def check_pre_commit():
         turn = os.environ.get("DF_TURN") == "1"
     errs = []
     changes = staged()
-    if author == "operator":
+    mat_changes = [(st_ch, fp, MATERIALS_PATH_RX.match(fp)) for st_ch, fp in changes if MATERIALS_PATH_RX.match(fp)]
+    if author == "operator" and not turn:
         return errs
     hs = head_stages()
     last = max(hs) if hs else 0
@@ -163,6 +165,31 @@ def check_pre_commit():
             and all(st_ch in ("A", "M") and fp == "plan/final-report.md" for st_ch, fp in changes)
         ):
             n, final_report = last, True                  # V1.3.6 B2 T6 (A2-6.7): FINAL_REPORT commit
+    if mat_changes:
+        if not (author == "lead-architect" and turn and opening and n is not None):
+            errs.append("plan/stage-*/materials/ is immutable (only added in lead stage opening commit)")
+        else:
+            meta = materials.read_meta(state_dir())
+            st_mat = materials.stage_meta(meta, n)
+            exp_files = st_mat.get("files") if isinstance(st_mat, dict) and isinstance(st_mat.get("files"), dict) else None
+            if not exp_files:
+                errs.append(f"plan/stage-{n}/materials/: missing verified materials meta for stage {n}")
+            else:
+                staged_shas = {}
+                mat_bad = False
+                for st_ch, fp, m_mat in mat_changes:
+                    if st_ch != "A" or int(m_mat.group(1)) != n or "/" in m_mat.group(2):
+                        errs.append(f"{fp}: materials may only be added flat for opening stage {n}")
+                        mat_bad = True
+                        continue
+                    nm = m_mat.group(2)
+                    blob = subprocess.run(["git", "show", f":{fp}"], capture_output=True).stdout
+                    staged_shas[nm] = hashlib.sha256(blob).hexdigest()
+                if not mat_bad:
+                    if staged_shas != exp_files or materials.digest(staged_shas) != st_mat.get("sha256"):
+                        errs.append(f"plan/stage-{n}/materials/: staged files do not match verified materials meta")
+    if author == "operator":
+        return errs
     if author == "factory-bot":
         if last_status not in ("DONE", "BLOCKED"):
             return ["factory-bot: stage-init only after the previous stage is closed"]
@@ -191,6 +218,7 @@ def check_pre_commit():
                 [f"plan/stage-{n}/ledger.md", f"plan/stage-{n}/wo.md"]
                 + ([f"plan/stage-{n}/state.json", f"plan/stage-{n}/dispatch.md",
                     f"plan/stage-{n}/report.md", "plan/frozen"] if turn else [])
+                + ([f"plan/stage-{n}/materials/"] if (turn and opening) else [])
             )
         ),      # V1.3.4: no gate.env; V1.3.6 T6: FINAL_REPORT
         "core-builder": [f"stage-{n}/"],
