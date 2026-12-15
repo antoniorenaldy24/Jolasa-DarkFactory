@@ -544,28 +544,33 @@ def _find_last_verify_builder_commit(events: list[dict], st: dict, stage: int, w
 # V1.3.4 T12 + V1.3.6 B2 T7 (A2-7.7): viewport JPEGs for up to 4 UI_PATHS (indices 0, 1..3).
 UI_PREVIEW_FILES = ("ui-preview.jpg", "ui-preview-mobile.jpg", "ui-preview.png")
 UI_PREVIEW_NAME_RX = re.compile(r"^ui-preview(?:-[1-3])?(?:-mobile)?\.(?:jpg|jpeg|png)$")
+UI_STATE_NAME_RX = re.compile(r"^ui-state-[1-6](?:-mobile)?\.jpg$")
 
 
-def _preview_sort_key(rel: str) -> tuple[int, int, str]:
+def _preview_sort_key(rel: str) -> tuple[int, int, int, str]:
     name = rel.rsplit("/", 1)[-1]
+    m_st = re.match(r"^ui-state-([1-6])(-mobile)?\.jpg$", name)
+    if m_st:
+        return (1, int(m_st.group(1)), 1 if m_st.group(2) else 0, name)
     m = re.match(r"^ui-preview(?:-([1-3]))?(-mobile)?\.", name)
     idx = int(m.group(1)) if (m and m.group(1)) else 0
     mob = 1 if (m and m.group(2)) else 0
-    return (idx, mob, name)
+    return (0, idx, mob, name)
 
 
 def _stage_previews(repo: str, n: int) -> list[str]:
-    """Screenshot files of stage n (matching UI_PREVIEW_NAME_RX) committed or in working tree."""
+    """Screenshot files of stage n (UI_PREVIEW_NAME_RX or UI_STATE_NAME_RX) committed or in working tree."""
     prefix = f"review/stage-{n}/"
     found: set[str] = set()
     for rel in _read_head_tree_files(repo, prefix):
         name = rel[len(prefix):]
-        if "/" not in name and UI_PREVIEW_NAME_RX.fullmatch(name):
+        if "/" not in name and (UI_PREVIEW_NAME_RX.fullmatch(name) or UI_STATE_NAME_RX.fullmatch(name)):
             found.add(rel)
     wt_dir = os.path.join(repo, "review", f"stage-{n}")
-    if os.path.isdir(wt_dir):
+    if os.path.isdir(wt_dir) and not os.path.islink(wt_dir):
         for name in os.listdir(wt_dir):
-            if UI_PREVIEW_NAME_RX.fullmatch(name) and os.path.isfile(os.path.join(wt_dir, name)):
+            full_p = os.path.join(wt_dir, name)
+            if (UI_PREVIEW_NAME_RX.fullmatch(name) or UI_STATE_NAME_RX.fullmatch(name)) and not os.path.islink(full_p) and os.path.isfile(full_p):
                 found.add(f"{prefix}{name}")
     return sorted(found, key=_preview_sort_key)
 
@@ -1817,6 +1822,7 @@ FIXTURE_CONTRACT = (
     "  request_limit -> float | None (declared REQUEST_LIMIT seconds from DF_SLA_LIMIT, or None)\n"
     "  previous_base_url -> str (stage N-1 service URL from DF_PREVIOUS_BASE_URL; stage >= 2, auto-marked @pytest.mark.upgrade)\n"
     "  concurrent(n, fn, total=None) -> dict with nearest-rank stats (n, p50, p99, max, over_limit, errors) and .assert_sla()\n"
+    "  capture_ui_state(page, name) -> int | None (captures desktop+mobile JPEG into a fixed slot 1..6 for review when UI states exist)\n"
     "Runner image: pytest 9.0.2, requests 2.32.3, playwright 1.50.0 (no httpx); import every module you use."
 )
 # V1.3.4 T3: the organizers scan the repo and the room log for credential shapes.
@@ -2765,6 +2771,53 @@ def _cumulative_last_changed_stage(repo: str, stage: int, cur_ledger: dict | Non
     return last_changed
 
 
+def _sla_dec_dotted(node) -> str:
+    if isinstance(node, ast.Call):
+        node = node.func
+    parts: list[str] = []
+    while isinstance(node, ast.Attribute):
+        parts.append(node.attr)
+        node = node.value
+    if isinstance(node, ast.Name):
+        parts.append(node.id)
+    return ".".join(reversed(parts))
+
+
+def _sla_fn_qualifies(fn: ast.FunctionDef) -> bool:
+    if not fn.name.startswith("test_"):
+        return False
+    decs = [_sla_dec_dotted(d) for d in fn.decorator_list]
+    if "pytest.mark.sla" not in decs:
+        return False
+    if any(d in ("pytest.mark.skip", "pytest.mark.skipif", "pytest.mark.xfail") for d in decs):
+        return False
+    for node in ast.walk(fn):
+        if isinstance(node, ast.Assert):
+            return True
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "assert_sla":
+            return True
+    return False
+
+
+def has_active_sla_test(files: dict[str, str]) -> bool:
+    for _rel, src in sorted(files.items()):
+        try:
+            tree = ast.parse(src)
+        except SyntaxError:
+            continue
+        for node in tree.body:
+            if isinstance(node, ast.FunctionDef) and _sla_fn_qualifies(node):
+                return True
+            if isinstance(node, ast.ClassDef) and node.name.startswith("Test"):
+                if any(isinstance(m, ast.FunctionDef) and _sla_fn_qualifies(m) for m in node.body):
+                    return True
+    return False
+
+
+def sla_test_rule_applies(interface: str, request_limit, wo: str) -> bool:
+    return interface == "http" and request_limit is not None and not wo.startswith("TESTS.r")
+
+
 def _check_verifier_req_coverage(
     repo: str,
     stage: int,
@@ -3340,6 +3393,20 @@ def cmd_commit(argv: list[str]) -> tuple[str, int]:
             if cov_errs:
                 raise RefusedError("; ".join(cov_errs))
 
+            req_lim = (parsed_ledger or {}).get("request_limit")
+            if sla_test_rule_applies(str(st.get("interface") or ""), req_lim, wo):
+                union_py: dict[str, str] = dict(wt_py)
+                for s_prev in range(1, n):
+                    prev_files = _read_head_tree_files(repo, f"verification/stage-{s_prev}/")
+                    for p_rel, p_bytes in prev_files.items():
+                        if p_rel.endswith(".py"):
+                            union_py[p_rel] = p_bytes.decode("utf-8", errors="replace")
+                if not has_active_sla_test(union_py):
+                    raise RefusedError(
+                        "SLA_TEST_MISSING: REQUEST_LIMIT is numeric — add at least one active (unskipped) "
+                        "@pytest.mark.sla test with an assert or .assert_sla() call"
+                    )
+
             exempt = set(st.get("changed_reqs") or []) | set(st.get("clarified_reqs") or []) | set(st.get("retest_reqs") or [])
             s_errs = guards.strengthen_only(head_py, wt_py, retest=exempt)
             if s_errs:
@@ -3577,7 +3644,11 @@ def cmd_commit(argv: list[str]) -> tuple[str, int]:
 
             paths = ["review/VERDICT.md", archive_rel, receipt_copy_rel, *td_extra_paths, rev_rel]
             if rc["verdict"] == "ACCEPT":
-                aux_candidates = [f"review/stage-{n}/ui-audit.json", *_stage_previews(repo, n)]
+                aux_candidates = [
+                    f"review/stage-{n}/ui-audit.json",
+                    f"review/stage-{n}/ui-states.json",
+                    *_stage_previews(repo, n),
+                ]
                 for aux_rel in aux_candidates:
                     if os.path.isfile(os.path.join(repo, aux_rel)) and aux_rel not in paths:
                         paths.append(aux_rel)

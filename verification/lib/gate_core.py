@@ -46,7 +46,7 @@ except ImportError:
         sys.modules["dfref.childenv"] = childenv
         _ce_spec.loader.exec_module(childenv)
 from dfref.atomic import read_json, write_json
-from dfturn import secretscan
+from dfturn import safeio, secretscan
 from dfref.paths import INFRA_PREFIXES, SEATS, state_dir
 from dfturn.plan import (
     base_wo_id,
@@ -450,13 +450,13 @@ def _compact_message(kind: str, raw_msg: str, raw_text: str, limit: int = 320) -
 
 
 def _parse_junit_details(xml_path: str) -> list[dict]:
-    if not os.path.isfile(xml_path):
+    raw = safeio.read_regular_capped(xml_path, limit=10 * 1024 * 1024)
+    if not raw:
         return []
     try:
-        tree = ET.parse(xml_path)
+        root = ET.fromstring(raw)
     except ET.ParseError:
         return []
-    root = tree.getroot()
     entries: list[dict] = []
     for tc in root.iter("testcase"):
         cls = tc.attrib.get("classname", "")
@@ -755,13 +755,13 @@ def classify_test_defect(
 
 
 def _parse_junit(xml_path: str) -> tuple[int, int, list[str], str]:
-    if not os.path.isfile(xml_path):
+    raw = safeio.read_regular_capped(xml_path, limit=10 * 1024 * 1024)
+    if raw is None:
         return 0, 0, [], "NoJUnitXML"
     try:
-        tree = ET.parse(xml_path)
+        root = ET.fromstring(raw)
     except ET.ParseError:
         return 0, 0, [], "JUnitParseError"
-    root = tree.getroot()
     total = sum(1 for _ in root.iter("testcase"))
     details = _parse_junit_details(xml_path)
     failing_ids = sorted(e["nodeid"] for e in details)
@@ -982,6 +982,86 @@ UI_PREVIEWS = ("ui-preview.jpg", "ui-preview-mobile.jpg")
 UI_PREVIEW_NAME_RX = re.compile(r"^ui-preview(?:-[1-3])?(?:-mobile)?\.jpg$")
 UI_PREVIEW_MAX_BYTES = 1024 * 1024
 
+UI_STATE_MAX = 6
+UI_STATE_MAX_JPEG = 1024 * 1024
+UI_STATE_MAX_MANIFEST = 64 * 1024
+UI_STATE_SLUG_RX = re.compile(r"^[a-z0-9][a-z0-9-]{0,31}$")
+UI_STATE_NAME_RX = re.compile(r"^ui-state-[1-6](?:-mobile)?\.jpg$")
+UI_STATE_PATH_RX = re.compile(r"^/[A-Za-z0-9._~/%?=&+:,;@!$'()*\[\]-]{0,199}$")
+UI_STATE_INT_FIELDS = ("desktop_overflow_px", "mobile_overflow_px", "interactive_controls", "unlabeled_inputs")
+UI_STATE_ERROR_CODES = ("screenshot_failed", "mobile_failed", "dom_failed")
+JPEG_MAGIC = b"\xff\xd8\xff"
+
+
+def _ui_state_int_or_none(v):
+    return v if (isinstance(v, int) and not isinstance(v, bool) and 0 <= v <= 100000) else None
+
+
+def _sanitize_ui_state_entry(e) -> dict | None:
+    if not isinstance(e, dict):
+        return None
+    slot = e.get("slot")
+    if isinstance(slot, bool) or not isinstance(slot, int) or not 1 <= slot <= UI_STATE_MAX:
+        return None
+    name = e.get("name")
+    if not isinstance(name, str) or not UI_STATE_SLUG_RX.fullmatch(name):
+        return None
+    path = e.get("path")
+    out = {
+        "slot": slot,
+        "name": name,
+        "path": path if (isinstance(path, str) and UI_STATE_PATH_RX.fullmatch(path)) else None,
+        "error": e.get("error") if e.get("error") in UI_STATE_ERROR_CODES else None,
+    }
+    for k in UI_STATE_INT_FIELDS:
+        out[k] = _ui_state_int_or_none(e.get(k))
+    return out
+
+
+def _collect_ui_states(ui_states_dir: str) -> tuple[list[dict], dict[str, bytes]]:
+    """Safely collect sanitized ui-states manifest & JPEG slots (O_DIRECTORY|O_NOFOLLOW + dir_fd)."""
+    dfd = safeio.open_dir_nofollow(ui_states_dir)
+    if dfd is None:
+        return [], {}
+    try:
+        raw_man = safeio.read_regular_at(dfd, "ui-states.json", limit=UI_STATE_MAX_MANIFEST)
+        if raw_man is None:
+            return [], {}
+        try:
+            man = json.loads(raw_man.decode("utf-8"))
+        except (UnicodeDecodeError, ValueError):
+            return [], {}
+        if not isinstance(man, dict) or man.get("schema") != "df.ui_states/1":
+            return [], {}
+        raw_list = man.get("states")
+        if not isinstance(raw_list, list):
+            return [], {}
+        by_slot: dict[int, dict] = {}
+        files_out: dict[str, bytes] = {}
+        for e in raw_list[: 4 * UI_STATE_MAX]:
+            se = _sanitize_ui_state_entry(e)
+            if se is None or se["slot"] in by_slot:
+                continue
+            d_name = f"ui-state-{se['slot']}.jpg"
+            m_name = f"ui-state-{se['slot']}-mobile.jpg"
+            d_bytes = safeio.read_regular_at(dfd, d_name, limit=UI_STATE_MAX_JPEG)
+            if not d_bytes or d_bytes[:3] != JPEG_MAGIC:
+                continue
+            m_bytes = safeio.read_regular_at(dfd, m_name, limit=UI_STATE_MAX_JPEG)
+            m_ok = bool(m_bytes and m_bytes[:3] == JPEG_MAGIC)
+            se["desktop_file"] = d_name
+            se["mobile_file"] = m_name if m_ok else None
+            by_slot[se["slot"]] = se
+            files_out[d_name] = d_bytes
+            if m_ok and m_bytes is not None:
+                files_out[m_name] = m_bytes
+        return [by_slot[k] for k in sorted(by_slot)], files_out
+    finally:
+        try:
+            os.close(dfd)
+        except OSError:
+            pass
+
 
 def _ui_preview_names_for_index(idx: int) -> tuple[str, str]:
     if idx == 0:
@@ -1039,17 +1119,24 @@ def _capture_ui_audit(
         )
     except (subprocess.TimeoutExpired, OSError):
         return None, {}
-    audit = read_json(os.path.join(out_dir, "ui-audit.json"))
+    audit = safeio.read_json_regular(os.path.join(out_dir, "ui-audit.json"), None, limit=512 * 1024)
+    if not isinstance(audit, dict):
+        audit = None
     previews: dict[str, bytes] = {}
-    if os.path.isdir(out_dir):
-        for name in sorted(os.listdir(out_dir)):
-            if not UI_PREVIEW_NAME_RX.fullmatch(name):
-                continue
-            p = os.path.join(out_dir, name)
-            if os.path.isfile(p):
-                data = open(p, "rb").read()
-                if data and len(data) <= UI_PREVIEW_MAX_BYTES:
+    dfd = safeio.open_dir_nofollow(out_dir)
+    if dfd is not None:
+        try:
+            for name in sorted(os.listdir(out_dir)):
+                if not UI_PREVIEW_NAME_RX.fullmatch(name):
+                    continue
+                data = safeio.read_regular_at(dfd, name, limit=UI_PREVIEW_MAX_BYTES)
+                if data:
                     previews[name] = data
+        finally:
+            try:
+                os.close(dfd)
+            except OSError:
+                pass
     return audit, previews
 
 
@@ -1220,14 +1307,14 @@ def _handle_restart_request(
     stop_ev: threading.Event | None = None,
 ) -> None:
     req_path = os.path.join(ctrl_dir, req_name)
-    try:
-        raw = open(req_path, encoding="utf-8").read()
-    except OSError:
-        return
+    raw_bytes = safeio.read_regular_capped(req_path, limit=65536)
     try:
         os.unlink(req_path)
     except OSError:
         pass
+    if raw_bytes is None:
+        return
+    raw = raw_bytes.decode("utf-8", errors="replace")
     try:
         req = json.loads(raw)
     except ValueError:
@@ -1437,7 +1524,7 @@ def _run_sla_probe_in_pair(
             "runs": [],
             "flaky_first": False,
         }
-    doc = read_json(out_file)
+    doc = safeio.read_json_regular(out_file, None, limit=512 * 1024)
     if isinstance(doc, dict) and doc.get("status"):
         return doc
     return {
@@ -1491,6 +1578,8 @@ def _build_runner_cmd(
     env_map.setdefault("DF_SLA_LIMIT", "" if (is_mutant or sla_lim is None) else str(sla_lim))
     if previous_base_url and not is_mutant:
         env_map.setdefault("DF_PREVIOUS_BASE_URL", previous_base_url)
+    if not is_mutant:
+        env_map.setdefault("DF_UI_STATE_DIR", "/df-out/ui-states")
     for ek, ev in sorted(env_map.items()):
         cmd.extend(["-e", f"{ek}={ev}"])
     cmd.extend([
@@ -1552,6 +1641,10 @@ def _run_suite_pair(
     os.chmod(stats_dir, 0o777)
     os.chmod(out_dir, 0o777)
     os.chmod(ctrl_dir, 0o777)
+    if pair_tag == "pb" and proxy_mode not in ("M1", "M2", "M3"):
+        ui_states_dir = os.path.join(out_dir, "ui-states")
+        os.makedirs(ui_states_dir, exist_ok=True)
+        os.chmod(ui_states_dir, 0o777)
 
     try:
         r_net = subprocess.run(
@@ -1717,8 +1810,16 @@ def _run_suite_pair(
                     break
 
         _flush_proxy_stats(run_id, net_name)
-        report = read_json(os.path.join(out_dir, "report.json"), {}) or {}
-        stats = read_json(os.path.join(stats_dir, "proxy.json"), {"requests_seen": 0, "mutant_applied": 0, "by_test": {}}) or {}
+        report = safeio.read_json_regular(os.path.join(out_dir, "report.json"), {}, limit=5 * 1024 * 1024)
+        if not isinstance(report, dict):
+            report = {}
+        stats = safeio.read_json_regular(
+            os.path.join(stats_dir, "proxy.json"),
+            {"requests_seen": 0, "mutant_applied": 0, "by_test": {}},
+            limit=5 * 1024 * 1024,
+        )
+        if not isinstance(stats, dict):
+            stats = {"requests_seen": 0, "mutant_applied": 0, "by_test": {}}
         junit_path = os.path.join(out_dir, "junit.xml")
         total, failed, failing_ids, first_class = _parse_junit(junit_path)
         failure_details = _parse_junit_details(junit_path)
@@ -1749,6 +1850,13 @@ def _run_suite_pair(
         if pair_tag == "pb" and iface == "http" and rc == 0 and failed == 0 and org_ok and sla_ok_for_ui:
             ui_paths = (sla_cfg or {}).get("ui_paths") if isinstance(sla_cfg, dict) else None
             ui_audit, ui_previews = _capture_ui_audit(run_id, net_name, out_dir, ui_paths=ui_paths)
+            ui_states, ui_state_files = _collect_ui_states(os.path.join(out_dir, "ui-states"))
+            if ui_states:
+                if isinstance(ui_audit, dict):
+                    ui_audit["states"] = ui_states
+                else:
+                    ui_audit = {"states": ui_states}
+                ui_previews.update(ui_state_files)
         return {
             "rc": rc,
             "output": output,
@@ -1825,8 +1933,17 @@ def _write_outputs(
         if receipt.get("verdict") == "ACCEPT":
             with open(os.path.join(repo, f"review/stage-{n}/ui-audit.json"), "wb") as f:
                 f.write(audit_bytes)
+        if isinstance(ui_audit, dict) and isinstance(ui_audit.get("states"), list) and ui_audit["states"]:
+            states_doc = {"schema": "df.ui_states/1", "states": ui_audit["states"]}
+            states_bytes = (secretscan.safe_json_text(json.dumps(states_doc, indent=2, sort_keys=True)) + "\n").encode("utf-8")
+            with open(os.path.join(master_dir, f"{n}-{wo}-a{k}-ui-states.json"), "wb") as f:
+                f.write(states_bytes)
+            if receipt.get("verdict") == "ACCEPT":
+                os.makedirs(os.path.join(repo, f"review/stage-{n}"), exist_ok=True)
+                with open(os.path.join(repo, f"review/stage-{n}/ui-states.json"), "wb") as f:
+                    f.write(states_bytes)
     for name, data in sorted((ui_previews or {}).items()):
-        if not UI_PREVIEW_NAME_RX.fullmatch(name) or not data or len(data) > UI_PREVIEW_MAX_BYTES:
+        if not (UI_PREVIEW_NAME_RX.fullmatch(name) or UI_STATE_NAME_RX.fullmatch(name)) or not data or len(data) > UI_PREVIEW_MAX_BYTES:
             continue
         with open(os.path.join(master_dir, f"{n}-{wo}-a{k}-{name}"), "wb") as f:
             f.write(data)
@@ -2320,6 +2437,10 @@ def _execute_gate_once(run_id: str) -> tuple[dict, str, dict | None, bytes | Non
                 "skip_reason": None,
                 "source": sla_cfg.get("source", "state"),
             }
+            if "auth_401_403" in sla_res:
+                metrics["sla"]["auth_401_403"] = sla_res["auth_401_403"]
+            if "total_responses" in sla_res:
+                metrics["sla"]["total_responses"] = sla_res["total_responses"]
             if metrics["sla"]["status"] in ("FAIL", "TIMEOUT"):
                 lim_v = float(sla_cfg["request_limit"])
                 bad_paths: list[str] = []
@@ -2337,6 +2458,8 @@ def _execute_gate_once(run_id: str) -> tuple[dict, str, dict | None, bytes | Non
             exit_codes["sla_probe"] = 0
             if metrics["sla"]["status"] == "INVALID_PATHS":
                 logs.append("[sla_probe ADVISORY] INVALID_PATHS (>=50% 404/405 in run 1; not rejecting)")
+            elif metrics["sla"]["status"] == "AUTH_REQUIRED":
+                logs.append("[sla_probe ADVISORY] AUTH_REQUIRED (>=50% 401/403 in run 1; not rejecting)")
             else:
                 logs.append(f"[sla_probe PASS] runs={len(metrics['sla']['runs'])} flaky_first={metrics['sla']['flaky_first']}")
         else:

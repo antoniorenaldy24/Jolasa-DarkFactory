@@ -115,7 +115,8 @@ SEATS = ("lead-architect", "core-builder", "gate-verifier", "craft-reviewer")
 DEFAULT_KICKOFF_ROOTS = ("/home/wsl/kickoff", "/home/wsl/df-audit-bridge/refs")
 BUILDER_REVIEW_ALLOW_RX = re.compile(
     r"^review/(?:VERDICT\.md|stage-\d+/(?:WO-[A-Za-z0-9._-]+\.md|TESTS[A-Za-z0-9._-]*\.md|"
-    r"craft-review\.md|ui-audit\.json|ui-preview(?:-[1-3])?(?:-mobile)?\.(?:jpg|jpeg|png)))$"
+    r"craft-review\.md|ui-audit\.json|ui-preview(?:-[1-3])?(?:-mobile)?\.(?:jpg|jpeg|png)|"
+    r"ui-state-[1-6](?:-mobile)?\.jpg))$"
 )
 ESCAPE_CMDS = {"systemd-run", "at", "batch", "crontab", "ssh"}
 INTERPRETER_CMDS = {"python", "python3", "bash", "sh", "dash", "zsh"}

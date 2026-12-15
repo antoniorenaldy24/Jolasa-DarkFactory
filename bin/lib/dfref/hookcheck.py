@@ -103,6 +103,7 @@ RECEIPT_KEYS = ("stage", "work_order", "attempt", "commit_sha", "verdict", "rout
 RECEIPT_COPY_RX = re.compile(r"^review/stage-(\d+)/receipts/(.+)\.json$")
 ARCHIVE_RX = re.compile(r"^review/stage-(\d+)/(WO-[^/]+|TESTS[^/]*)-a(\d)(?:-td(\d+))?\.md$")
 UI_PREVIEW_NAME_RX = re.compile(r"^ui-preview(?:-[1-3])?(?:-mobile)?\.(?:jpg|jpeg|png)$")
+UI_STATE_NAME_RX = re.compile(r"^ui-state-[1-6](?:-mobile)?\.jpg$")
 
 
 def _ls(rev, path):
@@ -307,6 +308,12 @@ def check_pre_commit():
                 bname = p.rsplit("/", 1)[-1]
                 if not UI_PREVIEW_NAME_RX.fullmatch(bname):
                     errs.append(f"{p}: invalid ui-preview filename (allowed indices: 0 or 1..3)")
+            elif p == f"review/stage-{n}/ui-states.json":
+                pass
+            elif p.startswith(f"review/stage-{n}/ui-state"):
+                bname = p.rsplit("/", 1)[-1]
+                if not UI_STATE_NAME_RX.fullmatch(bname):
+                    errs.append(f"{p}: invalid ui-state filename (allowed slots: 1..6)")
             else:
                 m = RECEIPT_COPY_RX.match(p)
                 if m:

@@ -51,6 +51,14 @@ def decide(runs, limit):
     return {"status": "FAIL", "flaky_first": False, "runs": [s1, s2]}
 
 
+def classify_run1(total_responses, invalid_404_405, auth_401_403, timed_out=False):
+    if timed_out:
+        return "TIMEOUT"
+    if total_responses > 0 and (invalid_404_405 + auth_401_403) / total_responses >= 0.5:
+        return "INVALID_PATHS" if invalid_404_405 >= auth_401_403 else "AUTH_REQUIRED"
+    return "LATENCY"
+
+
 def _one_get(host, port, path, timeout):
     t0 = time.monotonic()
     try:
@@ -79,6 +87,7 @@ def execute_run(base_url, limit_s, concurrency, total, paths, deadline_mono=None
     lat = []
     errs = [0]
     invalid_404_405 = [0]
+    auth_401_403 = [0]
     total_responses = [0]
     timed_out_wall = [False]
     per_path_lat = {p: [] for p in paths}
@@ -104,6 +113,8 @@ def execute_run(base_url, limit_s, concurrency, total, paths, deadline_mono=None
                 total_responses[0] += 1
                 if code in (404, 405):
                     invalid_404_405[0] += 1
+                elif code in (401, 403):
+                    auth_401_403[0] += 1
                 if is_err:
                     errs[0] += 1
                     per_path_err[path] += 1
@@ -132,6 +143,7 @@ def execute_run(base_url, limit_s, concurrency, total, paths, deadline_mono=None
         "latencies_s": lat,
         "errors": errs[0],
         "invalid_404_405": invalid_404_405[0],
+        "auth_401_403": auth_401_403[0],
         "total_responses": total_responses[0],
         "timed_out_wall": timed_out_wall[0],
         "by_path": by_path,
@@ -144,30 +156,25 @@ def run_probe(base_url, limit_s, concurrency, paths, wall_cap_s=90.0):
     deadline = time.monotonic() + float(wall_cap_s)
 
     r1 = execute_run(base_url, limit_s, conc, total, paths, deadline_mono=deadline)
-    if r1["timed_out_wall"] or time.monotonic() >= deadline:
+    cls = classify_run1(
+        r1["total_responses"],
+        r1["invalid_404_405"],
+        r1["auth_401_403"],
+        timed_out=(r1["timed_out_wall"] or time.monotonic() >= deadline),
+    )
+    if cls in ("TIMEOUT", "INVALID_PATHS", "AUTH_REQUIRED"):
         s1 = run_stats(r1, limit_s)
         s1["by_path"] = r1["by_path"]
         return {
-            "status": "TIMEOUT",
+            "status": cls,
             "flaky_first": False,
             "limit_s": limit_s,
             "concurrency": conc,
             "total": total,
             "paths": list(paths),
-            "runs": [s1],
-        }
-
-    # A2-7.5: >= 50% responses in run 1 are 404/405 -> advisory INVALID_PATHS (not REJECT)
-    if r1["total_responses"] > 0 and (r1["invalid_404_405"] / r1["total_responses"]) >= 0.5:
-        s1 = run_stats(r1, limit_s)
-        s1["by_path"] = r1["by_path"]
-        return {
-            "status": "INVALID_PATHS",
-            "flaky_first": False,
-            "limit_s": limit_s,
-            "concurrency": conc,
-            "total": total,
-            "paths": list(paths),
+            "invalid_404_405": r1["invalid_404_405"],
+            "auth_401_403": r1["auth_401_403"],
+            "total_responses": r1["total_responses"],
             "runs": [s1],
         }
 

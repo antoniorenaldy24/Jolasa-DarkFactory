@@ -30,6 +30,7 @@ SPEC_EMBED_MAX = 60000
 MATERIALS_LIST_CAP = 30
 SPEC_ELIGIBLE_ACTIONS = ("WRITE_TESTS", "BUILD", "REPAIR", "CRAFT_REVIEW")
 SPEC_TAIL_LINE = "End of stage spec."
+_UI_STATE_SLUG_RX = re.compile(r"^[a-z0-9][a-z0-9-]{0,31}$")
 TRUNC_NOTICE = "\n...[handoff truncated at {n} chars; full artifacts in repo]"
 HEADER_RX = re.compile(
     r"^\[HANDOFF_PART (\d{1,2})/(\d{1,2}) KEY=(\S{1,120}) COMMIT=([0-9a-f]{7}) SHA=([0-9a-f]{16}) LEN=(\d{1,6})\]$"
@@ -277,6 +278,41 @@ def spec_mode(
     if spec_chars <= SPEC_EMBED_MAX and used_chars + block <= MAX_HANDOFF_CHARS:
         return "whole"
     return "pointer"
+
+
+def _ui_states_handoff_line(repo: str, sha: str, stage: int, ui_audit: dict[str, Any] | None) -> str | None:
+    """K20b.7 / R-7: list committed ui-state slots (slot filenames, sanitized slug, viewport widths only)."""
+    doc = _load_json(repo, sha, f"review/stage-{stage}/ui-states.json")
+    raw_states = doc.get("states") if isinstance(doc, dict) and doc.get("schema") == "df.ui_states/1" else None
+    if not isinstance(raw_states, list) and isinstance(ui_audit, dict):
+        raw_states = ui_audit.get("states")
+    if not isinstance(raw_states, list) or not raw_states:
+        return None
+    committed = set(_git_tree_files(repo, sha, f"review/stage-{stage}/", cap=120))
+    parts: list[tuple[int, str]] = []
+    seen_slots: set[int] = set()
+    for e in raw_states[:24]:
+        if not isinstance(e, dict):
+            continue
+        slot = e.get("slot")
+        name = e.get("name")
+        if isinstance(slot, bool) or not isinstance(slot, int) or not 1 <= slot <= 6 or slot in seen_slots:
+            continue
+        if not isinstance(name, str) or not _UI_STATE_SLUG_RX.fullmatch(name):
+            continue
+        d_file = f"ui-state-{slot}.jpg"
+        m_file = f"ui-state-{slot}-mobile.jpg"
+        if f"review/stage-{stage}/{d_file}" not in committed:
+            continue
+        seen_slots.add(slot)
+        desc = f"slot {slot} ({name}): {d_file} (1280px)"
+        if f"review/stage-{stage}/{m_file}" in committed:
+            desc += f", {m_file} (375px)"
+        parts.append((slot, desc))
+    if not parts:
+        return None
+    parts.sort(key=lambda it: it[0])
+    return f"UI states (review/stage-{stage}/ui-states.json): " + "; ".join(d for _, d in parts)
 
 
 def _strip_frontmatter(md_text: str) -> str:
@@ -657,6 +693,9 @@ def build_handoff(
                     sort_keys=True,
                 )
             )
+        ui_st_line = _ui_states_handoff_line(repo, sha, stage, ui_audit)
+        if ui_st_line:
+            lines.append(ui_st_line)
         sl_line = scorelab.handoff_line(repo, state_dir(), stage)
         if sl_line:
             lines.append(sl_line)

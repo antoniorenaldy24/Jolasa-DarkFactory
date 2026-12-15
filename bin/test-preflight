@@ -47,7 +47,7 @@ except ImportError:
         _sc_spec.loader.exec_module(seatctx)
 from dfref.atomic import read_json  # noqa: E402
 from dfref.paths import state_dir  # noqa: E402
-from dfturn import engine, errors, protocol, secretscan, testlint  # noqa: E402
+from dfturn import engine, errors, protocol, safeio, secretscan, testlint  # noqa: E402
 from dfturn.plan import parse_ledger, request_timeout_for, resolve_sla  # noqa: E402
 
 
@@ -367,25 +367,24 @@ if __name__ == "__main__":
 def _parse_events_jsonl(path: str) -> dict[str, dict[str, str]]:
     """Map nodeid -> {when: outcome} from streamed pytest_runtest_logreport JSONL."""
     out: dict[str, dict[str, str]] = {}
-    if not os.path.isfile(path):
+    raw = safeio.read_regular_capped(path, limit=5 * 1024 * 1024)
+    if raw is None:
         return out
-    try:
-        with open(path, encoding="utf-8") as f:
-            for line in f:
-                line = line.strip()
-                if not line:
-                    continue
-                try:
-                    rec = json.loads(line)
-                except ValueError:
-                    continue
-                nid = str(rec.get("nodeid") or "")
-                when = str(rec.get("when") or "")
-                outcome = str(rec.get("outcome") or "")
-                if nid and when:
-                    out.setdefault(nid, {})[when] = outcome
-    except OSError:
-        pass
+    for line in raw.decode("utf-8", errors="replace").splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            rec = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(rec, dict):
+            continue
+        nid = str(rec.get("nodeid") or "")
+        when = str(rec.get("when") or "")
+        outcome = str(rec.get("outcome") or "")
+        if nid and when:
+            out.setdefault(nid, {})[when] = outcome
     return out
 
 
@@ -617,7 +616,7 @@ def run_preflight(
             attempts_run = attempt
             timed_out_outer = False
             sum_path = os.path.join(out_dir, "summary.json")
-            if os.path.exists(sum_path):
+            if os.path.lexists(sum_path):
                 try:
                     os.unlink(sum_path)
                 except OSError:
@@ -633,7 +632,8 @@ def run_preflight(
                 if cids:
                     subprocess.run(["docker", "rm", "-f", *cids], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
                 r = subprocess.CompletedProcess(cmd, 124, stdout="", stderr="outer timeout")
-            summary = read_json(sum_path, {}) or {}
+            _sum_raw = safeio.read_json_regular(sum_path, {}, limit=512 * 1024)
+            summary = _sum_raw if isinstance(_sum_raw, dict) else {}
             is_docker_infra = (not timed_out_outer) and _is_docker_infra_failure(
                 summary, r.returncode, r.stderr or "", r.stdout or ""
             )
@@ -695,7 +695,8 @@ def run_preflight(
             else:
                 reasons.append(f"pytest --collect-only failed (rc={collect_rc}): {summary.get('collect_output', '')[-400:]}")
 
-        collect_rep = read_json(os.path.join(out_dir, "collect-report.json"), {}) or {}
+        _cr_raw = safeio.read_json_regular(os.path.join(out_dir, "collect-report.json"), {}, limit=5 * 1024 * 1024)
+        collect_rep = _cr_raw if isinstance(_cr_raw, dict) else {}
         collect_selected = list(collect_rep.get("selected") or [])
         if stage == 1 and collect_rep.get("previous_base_url_items"):
             reasons.append("previous_base_url is only available from stage 2")
@@ -705,8 +706,10 @@ def run_preflight(
                     "REQUEST_LIMIT declared: add at least one @pytest.mark.sla test that seeds state to the size "
                     "the spec states and drives concurrent reads and writes through the concurrent fixture"
                 )
-        sel_a = read_json(os.path.join(out_dir, "selected-a.json"), {}) or {}
-        sel_b = read_json(os.path.join(out_dir, "selected-b.json"), {}) or {}
+        _sa_raw = safeio.read_json_regular(os.path.join(out_dir, "selected-a.json"), {}, limit=5 * 1024 * 1024)
+        _sb_raw = safeio.read_json_regular(os.path.join(out_dir, "selected-b.json"), {}, limit=5 * 1024 * 1024)
+        sel_a = _sa_raw if isinstance(_sa_raw, dict) else {}
+        sel_b = _sb_raw if isinstance(_sb_raw, dict) else {}
         selected_stubs = list(sel_a.get("selected") or sel_b.get("selected") or [])
         skipped_page = list(sel_a.get("skipped_page") or sel_b.get("skipped_page") or [])
         # V1.3.6 B1.1 FIX-3(b): selected_count from collect-only report so timeout before stub start
