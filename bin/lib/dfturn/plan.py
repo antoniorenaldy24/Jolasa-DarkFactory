@@ -364,6 +364,10 @@ def parse_wo(text: str, max_reqs: int = 6) -> tuple[list[dict] | None, list[str]
         line = raw.strip()
         if not line or line.startswith("#"):
             continue
+        lead_tok = line.split("|", 1)[0].strip()
+        if any(lead_tok.startswith(p) for p in WO_FORBIDDEN_PREFIXES):
+            errs.append(f"wo:{lineno}: forbidden WO id {lead_tok}")
+            continue
         m = WO_ROW_RX.match(line)
         if not m:
             errs.append(f"wo:{lineno}: unrecognized WO line: {line[:80]}")

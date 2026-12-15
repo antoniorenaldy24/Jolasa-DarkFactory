@@ -47,7 +47,7 @@ HEADER_KEYS = (
 EVENT_SUBJECT_RX = re.compile(
     r"^(S(\d+)/([A-Za-z0-9.\-]+)/A([1-3])/([A-Z_]+)) -> ([A-Z_]+) in:(D[0-9a-f]{8}|B|[RNFT][0-9a-f]{7}|P|E)$"
 )
-WO_FORBIDDEN_PREFIXES = ("DONE", "BLOCKED", "PROTO", "PLAN")
+WO_FORBIDDEN_PREFIXES = ("DONE", "BLOCKED", "PROTO", "PLAN", "WO-SCORE")
 
 
 def seat_handle(seat: str) -> str:

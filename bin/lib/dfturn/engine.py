@@ -36,7 +36,7 @@ except ImportError:
         _sys.modules["dfref.cfg"] = dfcfg
         _cg_spec.loader.exec_module(dfcfg)
 from dfref.paths import SEATS, state_dir
-from dfturn import handoff, materials, releasegate, secretscan, specfile
+from dfturn import bench, handoff, materials, releasegate, scoreloop, secretscan, specfile
 from dfturn.plan import (
     CARRY_FORWARD_HEADER,
     base_wo_id,
@@ -832,6 +832,11 @@ def _auto_protocol_reissue(
         return _abort_polish_and_close_stage(
             repo, st, in_key, in_tag, summary_prefix, extra_env=extra_env
         )
+    if cur.startswith("WO-SCORE-") and isinstance(st.get("score"), dict) and st["score"].get("phase") == "RUNNING":
+        st["wo"][cur]["status"] = "SUPERSEDED"
+        return _finish_score_iteration(
+            repo, st, in_key, in_tag, event="ESCALATE", builder_sha=None, rc=None, extra_env=extra_env
+        )
     if st.get("interventions", 0) >= st.get("icap", 5):
         return _auto_block_stage(
             repo,
@@ -1283,6 +1288,188 @@ def _abort_polish_and_close_stage(
     )
 
 
+def _git_tree_sha(repo: str, ref: str, rel: str) -> str | None:
+    r = gitops.git(repo, "rev-parse", "--verify", "-q", f"{ref}:{rel}", check=False)
+    return r.stdout.strip() if r.returncode == 0 and r.stdout.strip() else None
+
+
+def _commit_has_file(repo: str, ref: str, rel: str) -> bool:
+    r = gitops.git(repo, "cat-file", "-t", f"{ref}:{rel}", check=False)
+    return r.returncode == 0 and r.stdout.strip() == "blob"
+
+
+def _bench_receipt_state(stage: int, target_tree: str | None) -> tuple[str, str | None, float | None]:
+    rec = bench.load_master_receipt(state_dir(), stage)
+    if rec is None:
+        return "absent", None, None
+    cur_mat = bench.current_materials_sha(state_dir(), stage)
+    cur_seeds = bench.current_seeds_sha(state_dir(), stage)
+    if not bench.is_receipt_fresh(rec, stage_tree=target_tree, materials_sha256=cur_mat, seeds_sha256=cur_seeds):
+        return "stale", None, None
+    st_val = str(rec.get("status") or "")
+    val = float(rec["value"]) if (st_val == "PASS" and isinstance(rec.get("value"), (int, float)) and not isinstance(rec.get("value"), bool)) else None
+    return "fresh", st_val, val
+
+
+def _enter_craft_or_close(
+    repo: str,
+    st_new: dict,
+    in_key: str,
+    in_tag: str,
+    *,
+    rc: dict | None = None,
+    extra_env: dict[str, str] | None = None,
+) -> tuple[str, str, str]:
+    n = st_new["stage"]
+    state_rel = f"plan/stage-{n}/state.json"
+    if _craft_review_enabled() and st_new.get("craft_review", "PENDING") == "PENDING":
+        st_new["craft_review"] = "IN_REVIEW"
+        st_new["current"] = "CRAFT"
+        _write_repo_file(repo, state_rel, json.dumps(st_new, indent=2) + "\n")
+        bsha = str(st_new.get("last_accepted_sha") or "")
+        return _commit_event(
+            repo=repo,
+            seat="lead-architect",
+            in_key=in_key,
+            in_tag=in_tag,
+            out_stage=n,
+            out_wo="CRAFT",
+            out_attempt=1,
+            out_action="CRAFT_REVIEW",
+            out_reason="NONE",
+            to=route_for("CRAFT_REVIEW"),
+            paths=[state_rel],
+            summary_lines=[
+                f"All functional WOs accepted ({bsha[:7]}); requesting independent craft & UX review",
+                *(_format_receipt_evidence(rc) if rc else []),
+                f"Inspect stage-{n}/, plan/stage-{n}/ledger.md, and review/stage-{n}/ui-audit.json",
+            ],
+            extra_env=extra_env,
+        )
+    if st_new.get("craft_review", "PENDING") == "PENDING":
+        st_new["craft_review"] = "SKIPPED"
+    return _close_stage_done(repo, st_new, in_key, in_tag, extra_env=extra_env)
+
+
+def _finish_score_iteration(
+    repo: str,
+    st_new: dict,
+    in_key: str,
+    in_tag: str,
+    *,
+    event: str,
+    builder_sha: str | None,
+    rc: dict | None,
+    extra_env: dict[str, str] | None = None,
+) -> tuple[str, str, str]:
+    n = st_new["stage"]
+    score = st_new["score"]
+    k = int(score["k"])
+    cap = int(score["cap"])
+    best_sha = score["best_sha"]
+    best_tree = score["best_tree"]
+    frozen_bench_tree = score["bench_tree"]
+
+    head_stage_tree = _git_tree_sha(repo, "HEAD", f"stage-{n}")
+    head_bench_tree = _git_tree_sha(repo, "HEAD", f"stage-{n}/bench")
+    bench_same = (head_bench_tree == frozen_bench_tree)
+    head_is_best = (head_stage_tree == best_tree)
+    receipt_state, rec_status, rec_val = _bench_receipt_state(n, head_stage_tree)
+
+    row = {
+        "k": k,
+        "cap": cap,
+        "best_value": score.get("best_value"),
+        "event": event,
+        "bench_same": bench_same,
+        "receipt": receipt_state,
+        "status": rec_status,
+        "value": rec_val,
+        "head_is_best": head_is_best,
+    }
+    dec = scoreloop.decide(row)
+    outcome = dec["outcome"]
+
+    if dec["new_best"] and builder_sha:
+        score["best_sha"] = builder_sha
+        score["best_tree"] = head_stage_tree
+        score["best_value"] = rec_val
+        st_new["last_accepted_sha"] = builder_sha
+    else:
+        st_new["last_accepted_sha"] = score["best_sha"]
+
+    if dec["rollback"]:
+        gitops.restore_dir(repo, f"stage-{n}", score["best_sha"])
+        rb_subj = f"S{n}/WO-SCORE-{k}.rb/A1/ROLLBACK -> ROLLBACK in:B"
+        rb_body = format_commit_body(
+            to="@lead-architect",
+            stage=n,
+            wo=f"WO-SCORE-{k}.rb",
+            attempt=1,
+            artifacts=f"stage-{n}",
+            action="ROLLBACK",
+            reason="NONE",
+            summary_lines=[f"Restored stage-{n}/ to best {str(score['best_sha'])[:7]} after WO-SCORE-{k} {outcome}"],
+        )
+        gitops.commit(
+            repo=repo,
+            author="core-builder",
+            subject=rb_subj,
+            paths=(f"stage-{n}",),
+            body=rb_body,
+            turn=True,
+            extra_env=extra_env,
+        )
+    elif not dec["new_best"]:
+        # Ensure clean working tree matching best_sha even when HEAD already equals best_tree.
+        gitops.restore_dir(repo, f"stage-{n}", score["best_sha"])
+
+    score.setdefault("history", []).append({
+        "k": k,
+        "outcome": outcome,
+        "value": rec_val if event == "ACCEPTED" else None,
+    })
+
+    if dec["next"] == "SCORE":
+        next_k = k + 1
+        next_wo = f"WO-SCORE-{next_k}"
+        cur_wo = f"WO-SCORE-{k}"
+        reqs = list((st_new.get("wo", {}).get(cur_wo) or {}).get("reqs") or [])
+        score["k"] = next_k
+        st_new["wo"][next_wo] = {
+            "reqs": reqs,
+            "status": "IN_PROGRESS",
+            "restore": "keep",
+            "accepted_sha": None,
+            "parent": None,
+        }
+        st_new["wo_order"].append(next_wo)
+        st_new["current"] = next_wo
+        state_rel = f"plan/stage-{n}/state.json"
+        _write_repo_file(repo, state_rel, json.dumps(st_new, indent=2) + "\n")
+        return _commit_event(
+            repo=repo,
+            seat="lead-architect",
+            in_key=in_key,
+            in_tag=in_tag,
+            out_stage=n,
+            out_wo=next_wo,
+            out_attempt=1,
+            out_action="BUILD",
+            out_reason="NONE",
+            to=route_for("BUILD"),
+            paths=[state_rel],
+            summary_lines=[
+                f"WO-SCORE-{k} {outcome} (best={score.get('best_value')}); opening {next_wo} of {cap}",
+            ],
+            extra_env=extra_env,
+        )
+
+    score["phase"] = "DONE"
+    st_new["last_accepted_sha"] = score["best_sha"]
+    return _enter_craft_or_close(repo, st_new, in_key, in_tag, rc=rc, extra_env=extra_env)
+
+
 def _handle_auto_lead(repo: str, st: dict, events: list[dict], hdr: dict) -> tuple[str, str, str] | None:
     n = st["stage"]
     action = hdr["action"]
@@ -1421,30 +1608,76 @@ def _handle_auto_lead(repo: str, st: dict, events: list[dict], hdr: dict) -> tup
                 if not org_ok:
                     return _auto_block_stage(repo, st_new, in_key, in_tag, "INFRA", ["Final receipt failed ORGANIZER_CHECK"])
 
-        if _craft_review_enabled() and st_new.get("craft_review", "PENDING") == "PENDING":
-            st_new["craft_review"] = "IN_REVIEW"
-            st_new["current"] = "CRAFT"
-            _write_repo_file(repo, state_rel, json.dumps(st_new, indent=2) + "\n")
-            return _commit_event(
-                repo=repo,
-                seat="lead-architect",
-                in_key=in_key,
-                in_tag=in_tag,
-                out_stage=n,
-                out_wo="CRAFT",
-                out_attempt=1,
-                out_action="CRAFT_REVIEW",
-                out_reason="NONE",
-                to=route_for("CRAFT_REVIEW"),
-                paths=[state_rel],
-                summary_lines=[
-                    f"All functional WOs accepted ({builder_sha[:7]}); requesting independent craft & UX review",
-                    *_format_receipt_evidence(rc),
-                    f"Inspect stage-{n}/, plan/stage-{n}/ledger.md, and review/stage-{n}/ui-audit.json",
-                ],
+        if cur.startswith("WO-SCORE-") and isinstance(st_new.get("score"), dict) and st_new["score"].get("phase") == "RUNNING":
+            return _finish_score_iteration(
+                repo, st_new, in_key, in_tag, event="ACCEPTED", builder_sha=builder_sha, rc=rc
             )
 
+        if (
+            not st_new.get("score")
+            and st_new.get("craft_review", "PENDING") == "PENDING"
+            and parsed_ledger
+            and parsed_ledger.get("score_objective")
+            and _commit_has_file(repo, builder_sha, f"stage-{n}/bench/run.py")
+        ):
+            score_cap = dfcfg.cfg_int(_config(), "score_opt_cap")
+            if score_cap >= 1:
+                best_tree = _git_tree_sha(repo, builder_sha, f"stage-{n}")
+                bench_tree = _git_tree_sha(repo, builder_sha, f"stage-{n}/bench")
+                r_st, r_status, r_val = _bench_receipt_state(n, best_tree)
+                init_best_val = r_val if (r_st == "fresh" and r_status == "PASS") else None
+                score_reqs = [
+                    rid for rid in parsed_ledger["req_order"]
+                    if parsed_ledger["reqs"][rid]["status"] != "REMOVED"
+                ]
+                st_new["wo"]["WO-SCORE-1"] = {
+                    "reqs": score_reqs,
+                    "status": "IN_PROGRESS",
+                    "restore": "keep",
+                    "accepted_sha": None,
+                    "parent": None,
+                }
+                st_new["wo_order"].append("WO-SCORE-1")
+                st_new["current"] = "WO-SCORE-1"
+                st_new["score"] = {
+                    "phase": "RUNNING",
+                    "k": 1,
+                    "cap": score_cap,
+                    "best_sha": builder_sha,
+                    "best_tree": best_tree,
+                    "best_value": init_best_val,
+                    "bench_tree": bench_tree,
+                    "history": [],
+                }
+                _write_repo_file(repo, state_rel, json.dumps(st_new, indent=2) + "\n")
+                return _commit_event(
+                    repo=repo,
+                    seat="lead-architect",
+                    in_key=in_key,
+                    in_tag=in_tag,
+                    out_stage=n,
+                    out_wo="WO-SCORE-1",
+                    out_attempt=1,
+                    out_action="BUILD",
+                    out_reason="NONE",
+                    to=route_for("BUILD"),
+                    paths=[state_rel],
+                    summary_lines=[
+                        f"All functional WOs accepted ({builder_sha[:7]}); opening WO-SCORE-1 of {score_cap} (best={init_best_val})",
+                    ],
+                )
+
         if st_new.get("craft_review") == "POLISH_IN_PROGRESS":
+            score_doc = st_new.get("score")
+            if isinstance(score_doc, dict) and score_doc.get("best_value") is not None:
+                pol_tree = _git_tree_sha(repo, builder_sha, f"stage-{n}")
+                p_st, p_status, p_val = _bench_receipt_state(n, pol_tree)
+                if not (p_st == "fresh" and p_status == "PASS" and p_val is not None and p_val >= float(score_doc["best_value"])):
+                    st_abort = json.loads(json.dumps(st))
+                    st_abort["last_accepted_sha"] = score_doc["best_sha"]
+                    return _abort_polish_and_close_stage(
+                        repo, st_abort, in_key, in_tag, "polish bench regression or stale receipt"
+                    )
             if _craft_review_enabled():
                 return _gated_close_stage(
                     repo,
@@ -1456,9 +1689,9 @@ def _handle_auto_lead(repo: str, st: dict, events: list[dict], hdr: dict) -> tup
                     extra_summary=_format_receipt_evidence(rc),
                 )
             st_new["craft_review"] = "APPROVED"
-        elif st_new.get("craft_review", "PENDING") == "PENDING":
-            st_new["craft_review"] = "SKIPPED"
-        return _close_stage_done(repo, st_new, in_key, in_tag)
+            return _close_stage_done(repo, st_new, in_key, in_tag)
+
+        return _enter_craft_or_close(repo, st_new, in_key, in_tag, rc=rc)
 
     if action == "CRAFT_APPROVED":
         st_new = json.loads(json.dumps(st))
@@ -1535,6 +1768,12 @@ def _handle_auto_lead(repo: str, st: dict, events: list[dict], hdr: dict) -> tup
         cur_wo = str(st.get("current") or "")
         if cur_wo.startswith("WO-POLISH") or st.get("craft_review") == "POLISH_IN_PROGRESS":
             return _abort_polish_and_close_stage(repo, st, in_key, in_tag, f"{action} ({reason})")
+        if cur_wo.startswith("WO-SCORE-") and isinstance(st.get("score"), dict) and st["score"].get("phase") == "RUNNING":
+            st_new = json.loads(json.dumps(st))
+            st_new["wo"][cur_wo]["status"] = "SUPERSEDED"
+            return _finish_score_iteration(
+                repo, st_new, in_key, in_tag, event=action, builder_sha=None, rc=None
+            )
         if action == "ESCALATE" and reason == "TEST_DEFECT":
             return _auto_retest_test_defect(repo, st, events, hdr)
         if reason == "INFRA" or st.get("interventions", 0) >= st.get("icap", 5):
@@ -1855,6 +2094,16 @@ def _build_task_block(repo: str, case: str, stage: int, st: dict | None, wo: str
         if case == "REPAIR":
             prev_verdict = f"review/stage-{stage}/{wo}-a{attempt - 1}.md"
             lines.append(f"Latest verdict: review/VERDICT.md (archive: {prev_verdict})")
+        if wo.startswith("WO-SCORE-"):
+            sc = (st or {}).get("score") or {}
+            tail = wo.split("-")[-1]
+            sk = sc.get("k") or (int(tail) if tail.isdigit() else 1)
+            scap = sc.get("cap") or dfcfg.cfg_int(_config(), "score_opt_cap")
+            lines.append(
+                f"SCORE MODE (WO-SCORE-{sk} of {scap}): improve the bench value for SCORE_OBJECTIVE without breaking any target REQ; "
+                f"run bin/run bench -- bin/bench {stage} before committing VERIFY; do not edit stage-{stage}/bench/; "
+                f"if no further gain is realistic, commit --action BLOCKED --reason NO_PROGRESS."
+            )
         return "\n".join(lines), "bin/run commit -- bin/turn commit --action VERIFY"
 
     if case == "VERIFY":
@@ -3165,6 +3414,8 @@ def cmd_commit(argv: list[str]) -> tuple[str, int]:
                 note = (opts["note"] or "").strip()
                 if reason not in BLOCKED_REASONS:
                     raise RefusedError(f"--reason must be one of {sorted(BLOCKED_REASONS)}")
+                if not note and wo.startswith("WO-SCORE-") and reason == "NO_PROGRESS":
+                    note = "no further realistic bench gain"
                 if not note or len(note) > 600:
                     raise RefusedError("--note is required and must be <=600 chars")
                 _, target, text = _commit_event(

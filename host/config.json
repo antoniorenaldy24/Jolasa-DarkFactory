@@ -21,5 +21,6 @@
   "max_reqs_per_wo": 6,
   "run_max_output_chars": 8000,
   "bench_timeout_s": 1800,
-  "bench_seeds": 3
+  "bench_seeds": 3,
+  "score_opt_cap": 3
 }

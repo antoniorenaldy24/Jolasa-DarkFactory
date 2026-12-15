@@ -483,6 +483,8 @@ def build_handoff(
             lines.append(f"Work order: {wo_map[wo]}")
         elif wo == "WO-POLISH":
             lines.append("Work order: WO-POLISH (bounded craft polish cycle)")
+        elif wo.startswith("WO-SCORE-"):
+            lines.append(f"Work order: {wo} (bounded score optimization iteration)")
         targets, keep = _wo_target_and_keep_reqs(ledger, st, wo)
         _append_req_rows(lines, "Target REQs:", ledger, targets)
         if keep:
