@@ -1310,6 +1310,14 @@ def _watch_restart_requests(
         stop_ev.wait(0.15)
 
 
+def _candidate_build_plan(wo: str, wo_status: dict[str, str], tree_sha: str) -> dict[str, str]:
+    """Choose build mode & tag namespace (K17.7): separate df-cand-c: prevents cached reuse on no-cache WOs."""
+    is_last = all(w == wo or s in ("ACCEPTED", "SUPERSEDED") for w, s in (wo_status or {}).items())
+    if is_last or wo.startswith("WO-POLISH") or wo.startswith("WO-SCORE"):
+        return {"mode": "build", "tag": f"df-cand:{tree_sha[:16]}"}
+    return {"mode": "build-cached", "tag": f"df-cand-c:{tree_sha[:16]}"}
+
+
 def _allow_build_net_env() -> dict[str, str]:
     cfg_p = seatctx.trusted_env("DF_CONFIG", "/opt/darkfactory/config.json") or "/opt/darkfactory/config.json"
     cfg = read_json(cfg_p, {}) or {}
@@ -2058,10 +2066,15 @@ def _execute_gate_once(run_id: str) -> tuple[dict, str, dict | None, bytes | Non
         logs.append("[static_scan PASS]")
 
         t0 = time.monotonic()
-        cand_tag = f"df-cand:{tree_sha[:16]}"
+        wo_status_map = {
+            wid: str((winfo or {}).get("status") or "")
+            for wid, winfo in (plan_st.get("wo") or {}).items()
+        }
+        bplan = _candidate_build_plan(wo, wo_status_map, tree_sha)
+        cand_tag = bplan["tag"]
         if not _docker_image_exists(cand_tag):
             r_b = subprocess.run(
-                [_airgap_bin(repo), "build", cand_dir, cand_tag],
+                [_airgap_bin(repo), bplan["mode"], cand_dir, cand_tag],
                 capture_output=True,
                 text=True,
                 timeout=600,

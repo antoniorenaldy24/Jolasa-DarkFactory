@@ -190,7 +190,6 @@ def main() -> int:
     finally:
         _clean_env = childenv.airgap_env(os.environ, {})
         subprocess.run([airgap, "sweep", run_id], env=_clean_env, check=False)
-        subprocess.run(["docker", "rmi", "-f", tag, test_tag], env=_clean_env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
         shutil.rmtree(tmp_dir, ignore_errors=True)
 
 

@@ -300,7 +300,7 @@ def request_timeout_for(state_or_sla: dict | None, pair: str = "pb") -> float:
     return 10.0
 
 
-def parse_wo(text: str) -> tuple[list[dict] | None, list[str]]:
+def parse_wo(text: str, max_reqs: int = 6) -> tuple[list[dict] | None, list[str]]:
     errs: list[str] = []
     rows: list[dict] = []
     seen: set[str] = set()
@@ -324,8 +324,8 @@ def parse_wo(text: str) -> tuple[list[dict] | None, list[str]]:
         if not req_ids:
             errs.append(f"wo:{lineno}: {wo_id} has no REQs")
             continue
-        if len(req_ids) > 6:
-            errs.append(f"wo:{lineno}: {wo_id} has {len(req_ids)} REQs (max 6)")
+        if len(req_ids) > max_reqs:
+            errs.append(f"wo:{lineno}: {wo_id} has {len(req_ids)} REQs (max {max_reqs})")
             continue
         bad_reqs = [r for r in req_ids if not REQ_ID_RX.match(r)]
         if bad_reqs:

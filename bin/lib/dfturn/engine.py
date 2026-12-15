@@ -24,6 +24,17 @@ except ImportError:
         seatctx = _ilu.module_from_spec(_sc_spec)
         _sys.modules["dfref.seatctx"] = seatctx
         _sc_spec.loader.exec_module(seatctx)
+try:
+    from dfref import cfg as dfcfg
+except ImportError:
+    if "dfref.cfg" in _sys.modules:
+        dfcfg = _sys.modules["dfref.cfg"]
+    else:
+        _cg_path = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "dfref", "cfg.py"))
+        _cg_spec = _ilu.spec_from_file_location("dfref.cfg", _cg_path)
+        dfcfg = _ilu.module_from_spec(_cg_spec)
+        _sys.modules["dfref.cfg"] = dfcfg
+        _cg_spec.loader.exec_module(dfcfg)
 from dfref.paths import SEATS, state_dir
 from dfturn import handoff, releasegate, secretscan, specfile
 from dfturn.plan import (
@@ -1680,7 +1691,7 @@ def _build_task_block(repo: str, case: str, stage: int, st: dict | None, wo: str
             "UI data-testid) lands in a REQ row, CONSTRAINT or ASSUMPTION, quoted verbatim. One REQ per rule or endpoint behavior "
             "with its checks, not one per value. There is no upper bound on REQ or WO count.\n"
             "UI contract: copy EVERY explicit route, param, & `data-testid` from Dispatch verbatim into REQ-<xx>; add ASSUMPTION-UI-<xx> ONLY for unspecified interactive UI controls/stats. Do NOT invent next-stage features (no overshoot).\n"
-            "WO grammar (<=6 REQs and <=6 files per WO, dependency-ordered; aim for 4-8 cohesive WOs on large specs; every NEW/CHANGED REQ in exactly one WO):\n"
+            f"WO grammar (<={dfcfg.cfg_int(_config(), 'max_reqs_per_wo')} REQs and <=6 files per WO, dependency-ordered; aim for 4-8 cohesive WOs on large specs; every NEW/CHANGED REQ in exactly one WO):\n"
             "  WO-<xx> | REQ-<xx>[, REQ-<yy>] | <goal> | <done-when>"
         )
         task = (f"{src_line}Specification: {disp_rel} ({n_lines} lines), inlined in full below.\n"
@@ -1817,8 +1828,9 @@ def _build_task_block(repo: str, case: str, stage: int, st: dict | None, wo: str
             ),
             CREDENTIAL_RULE,
             "Craft & UX standards: (1) If serving HTML UI, implement every `data-testid` from ledger REQ/ASSUMPTION-UI verbatim on a responsive (375px-safe, 0px horizontal overflow), accessible UI with race-safe fetch (AbortController/seq counter) and SSR content intact. "
-            "(2) Defensive HTTP & SIGKILL durability: reject whitespace-only required strings (400), cap bodies <=2MB (413), JSON 400/404/405 charset=utf-8, send X-Content-Type-Options: nosniff + CSP, escape HTML, use SQLite `WAL` + `synchronous=FULL` + `busy_timeout=5000` + `BEGIN IMMEDIATE` (no SQLITE_BUSY under 50-way burst or SIGKILL data loss), make `/_test/reset` synchronous if specified, set socket timeouts + SIGTERM shutdown. "
-            "(3) Modularity & anti-overshoot: keep modules <300 LOC cleanly split, preserve prior-stage schema compatibility, and implement ONLY current-stage ledger requirements.",
+            "(2) Spec fidelity: status codes, error shapes, validation order, limits and storage/durability behaviour come only from the spec files and ledger REQs; where they are silent choose the simplest behaviour that satisfies the REQ and invent no extra rule. Escape HTML output, set socket timeouts and shut down cleanly on SIGTERM. "
+            + ('Readiness: the health endpoint must answer HTTP 200 with a JSON object whose "status" is "ok". ' if _config().get("health_require_status_ok") is True else "")
+            + "(3) Modularity & anti-overshoot: keep modules <300 LOC cleanly split, preserve prior-stage schema compatibility, and implement ONLY current-stage ledger requirements.",
             f"Keep green REQs: {', '.join(keep_ids) or 'none'}",
             *([f"Removed by this stage's dispatch (no longer required or tested): {compress_req_ids(st.get('removed_reqs'))}"]
               if st.get("removed_reqs") else []),
@@ -1895,7 +1907,7 @@ def _build_task_block(repo: str, case: str, stage: int, st: dict | None, wo: str
             f"UI audit JSON (review/stage-{stage}/ui-audit.json):\n{(audit_raw or 'none (CLI or non-HTML)')[:1200]}\n"
             f"{rel_line}"
             f"Write review/stage-{stage}/craft-review.md (VERDICT: APPROVED or POLISH + 1-5 concrete file:line items).\n"
-            "Verify 375px mobile overflow=0, data-testid fidelity to ledger.md, SQLite WAL/BEGIN IMMEDIATE concurrency/SIGKILL durability, and <300 LOC modular hygiene. "
+            "Verify 375px mobile overflow=0, data-testid fidelity to ledger.md, fidelity of status codes, error shapes and storage behaviour to the specification files, and <300 LOC modular hygiene. "
             "Approve immediately if strong; request CRAFT_POLISH (max 1 cycle) only for concrete UX/security/modularity wins strictly compatible with ledger.md (never request unrequested future-stage features)."
         )
         return task, "bin/run commit -- bin/turn commit --action CRAFT_APPROVED (or --action CRAFT_POLISH)"
@@ -2814,7 +2826,10 @@ def cmd_commit(argv: list[str]) -> tuple[str, int]:
             ledger, l_errs = parse_ledger(ledger_text)
             if l_errs:
                 raise RefusedError("; ".join(l_errs))
-            wos, w_errs = parse_wo(open(wo_full, encoding="utf-8").read())
+            wos, w_errs = parse_wo(
+                open(wo_full, encoding="utf-8").read(),
+                max_reqs=dfcfg.cfg_int(_config(), "max_reqs_per_wo"),
+            )
             if w_errs:
                 raise RefusedError("; ".join(w_errs))
             disp_src = os.path.join(state_dir(), "inbox", f"dispatch-stage-{n}.md")
@@ -3479,8 +3494,9 @@ def cmd_commit(argv: list[str]) -> tuple[str, int]:
                 )
                 return _format_send(target, text), 0
 
-            old_wos, _ = parse_wo(head_wo_raw)
-            new_wos, w_errs = parse_wo(wt_wo_raw)
+            _max_reqs = dfcfg.cfg_int(_config(), "max_reqs_per_wo")
+            old_wos, _ = parse_wo(head_wo_raw, max_reqs=_max_reqs)
+            new_wos, w_errs = parse_wo(wt_wo_raw, max_reqs=_max_reqs)
             if w_errs:
                 raise RefusedError("; ".join(w_errs))
             old_ids = [w["id"] for w in old_wos]

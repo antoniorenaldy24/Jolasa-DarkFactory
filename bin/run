@@ -22,6 +22,17 @@ except ImportError:
         seatctx = _ilu.module_from_spec(_sc_spec)
         sys.modules["dfref.seatctx"] = seatctx
         _sc_spec.loader.exec_module(seatctx)
+try:
+    from dfref import cfg as dfcfg                      # noqa: E402
+except ImportError:
+    if "dfref.cfg" in sys.modules:
+        dfcfg = sys.modules["dfref.cfg"]
+    else:
+        _cg_path = os.path.join(_here, "lib", "dfref", "cfg.py")
+        _cg_spec = _ilu.spec_from_file_location("dfref.cfg", _cg_path)
+        dfcfg = _ilu.module_from_spec(_cg_spec)
+        sys.modules["dfref.cfg"] = dfcfg
+        _cg_spec.loader.exec_module(dfcfg)
 
 HOST_CONFIG_PATH = "/opt/darkfactory/config.json"
 STATE = seatctx.trusted_env("DF_STATE", "/var/factory") or "/var/factory"
@@ -1024,11 +1035,18 @@ def allow_entry(words, pipeline):
     return None
 
 
-def truncate(text):
+def _max_output_chars():
+    return dfcfg.cfg_int(read_json(_config_path(), {}) or {}, "run_max_output_chars")
+
+
+def truncate(text, cap=None):
     text = secretscan.redact(text, config=False)     # before cutting, so no partial match survives
-    if len(text) <= 3900:
+    if cap is None:
+        cap = _max_output_chars()
+    if len(text) <= cap:
         return text
-    return text[:900] + f"\n…[{len(text) - 3800} chars cut]…\n" + text[-2900:]
+    head, tail = cap * 9 // 39, cap * 29 // 39
+    return text[:head] + f"\n…[{len(text) - head - tail} chars cut]…\n" + text[-tail:]
 
 
 def kill_group(pgid):
@@ -1224,8 +1242,9 @@ def main(argv):
     t0 = time.time()
     rc = run(pipeline if words is None else words, words is None, timeout, log)
     text = open(log, errors="replace").read()
-    body = truncate(text)
-    if words is not None and words[:2] == ["bin/turn", "commit"] and len(text) > 3900:
+    cap = _max_output_chars()
+    body = truncate(text, cap=cap)
+    if words is not None and words[:2] == ["bin/turn", "commit"] and len(text) > cap:
         body += "\n(Header intact — send this MESSAGE as-is; the adapter delivers the full committed handoff verbatim. Do NOT read the LOG path.)"
     out(f"{banner}EXIT: {rc}  TIME: {time.time() - t0:.1f}s  LOG: {log}\n" + body, rc)
 
