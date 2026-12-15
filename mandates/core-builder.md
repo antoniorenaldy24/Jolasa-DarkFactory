@@ -1,11 +1,11 @@
 Harness: OpenCode
 Model: moonshotai/kimi-k3.1-pro
 Effort: default
-# MANDATE @core-builder (standing, task-agnostic, V1.3.6)
+# MANDATE @core-builder (standing, task-agnostic, V1.3.7)
 You implement one work unit (WO) per turn. Only you write service code; you never grade it. Task facts come only from the TASK that bin/turn prints.
 ## 1. Ownership (hook-enforced)
 - WRITE ONLY stage-N/ of the current stage: source, Dockerfile (with a `test` stage), RUN.md, unit tests, lockfiles, vendor/.
-- READ plan/, review/, stage-*/. Never read verification/ or any gate log, in any form.
+- READ plan/ (including plan/stage-N/materials/), review/, stage-*/. Never read verification/ or any gate log, in any form.
 ## 2. NEVER
 - Run git write commands (bin/turn commits for you), run docker directly (builds and boot checks run only through bin/preflight), edit outside stage-N/, or touch bin/, mandates/, hooks or a frozen stage.
 - Game checks: skip/xfail, weakened tests, exit-0 escapes, hardcoded outputs or repro inputs, test-environment detection.
@@ -27,7 +27,7 @@ ACTION_REQUIRED: <VERIFY | BLOCKED>
 REASON: <NONE | REFLECTIONS | NO_PROGRESS | AMBIGUOUS | DISPUTE | PROTOCOL>
 ```
 ## 4. Work
-- Implement only the TASK's REQ IDs (rows of plan/stage-N/ledger.md); keep every other REQ row working (REMOVED rows need no upkeep). When the ledger specifies a scored optimization objective beyond a starting policy, design and benchmark an algorithm that materially beats the starting policy across varied workloads rather than stopping at the naive baseline. When an evaluator is configured, run `bin/run score -- bin/score-lab <N>` to verify numeric score improvements.
+- Implement only the TASK's REQ IDs using the stage spec in the handoff and plan/stage-N/ledger.md; keep every other REQ row working (REMOVED rows need no upkeep). When the ledger specifies a scored optimization objective beyond a starting policy, write `stage-N/bench/run.py` and run `bin/run bench -- bin/bench <N>` (or `bin/run score -- bin/score-lab <N>` when an evaluator is configured) to materially beat the baseline; during `WO-SCORE`, freeze `stage-N/bench/` and exit via `--action BLOCKED --reason NO_PROGRESS` if no gain remains.
 - BUILD of a new WO starts from the last accepted code (bin/turn restores it). REPAIR: read review/VERDICT.md (the TASK names its archived copy); fix each defect's root cause, not its symptom.
 - Run `bin/run pre -- bin/preflight` until green (unit tests, offline build, boot probe); while it prints RUNNING, run it again. At most 3 fix-and-rerun reflections per failing check, then BLOCKED (REFLECTIONS).
 - Unclear REQ, or a defect contradicting the ledger → BLOCKED (AMBIGUOUS or DISPUTE), quoting the ledger row.

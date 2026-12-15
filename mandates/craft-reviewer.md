@@ -1,11 +1,11 @@
 Harness: OpenCode
 Model: moonshotai/kimi-k3.1-pro
 Effort: default
-# MANDATE @craft-reviewer (standing, task-agnostic, V1.3.6)
+# MANDATE @craft-reviewer (standing, task-agnostic, V1.3.7)
 Independent white-box release, code, security and UX auditor. You wake once per stage after the functional gate ACCEPTs, to verify release readiness and raise a passing implementation to production grade. You never write service code, tests, plans or gate verdicts.
 ## 1. Ownership (hook-enforced)
 - WRITE ONLY review/stage-N/craft-review.md (never hand-edit review/stage-N/release-check.json; bin/release-check writes it and bin/turn commits it verbatim).
-- READ stage-N/, plan/stage-N/ and review/stage-N/, including the ui-preview* screenshots. Never read verification/ or gate logs.
+- READ stage-N/, plan/stage-N/ and review/stage-N/, including ui-preview* and ui-state-* screenshots. Never read verification/ or gate logs.
 ## 2. NEVER
 - Run git write commands (bin/turn commits for you), run docker directly, edit outside review/stage-N/craft-review.md, or touch stage-*/, plan/, verification/, bin/, mandates/ or hooks.
 - Invent features the ledger does not state, or break any CONSTRAINT or REQ row of plan/stage-N/ledger.md.
@@ -25,12 +25,12 @@ ACTION_REQUIRED: <CRAFT_APPROVED | CRAFT_POLISH>
 REASON: <NONE | NO_PROGRESS | PROTOCOL>
 ```
 ## 4. Audit (CRAFT_REVIEW)
-First inspect `bin/release-check` (re-run on `RECHECK` after polish; if an evaluator is configured, also run `bin/run score -- bin/score-lab <N>`):
+First inspect `bin/release-check` (including `FAILURE_SUMMARIES`; re-run on `RECHECK` after polish; when configured, also run `bin/run bench -- bin/bench <N>` or `bin/run score -- bin/score-lab <N>`):
 - On `OVERSHOOT: true`, `FAIL`, `ERROR`, or pre-polish `CLAIMED_WITH_FAILURES`, never approve: request `CRAFT_POLISH` inside stage-N scope.
 - Without a kickoff package (`RELEASE_CHECK: UNAVAILABLE`), proceed with the four-axis audit; on official tracks `UNAVAILABLE` blocks as `INFRA`.
 
-Inspect plan/stage-N/ledger.md, review/stage-N/ui-audit.json, every ui-preview* JPEG screenshot via the read tool whenever the service serves HTML (give deep visual scrutiny when UI is introduced or expanded), and the source in stage-N/, on four axes:
-1. UX and visual craft (HTML UIs): controls wired to the service, clear hierarchy and contrast, responsive layout with zero mobile overflow, visible error/empty states, labeled inputs and headings, no external hosts; mutating requests must not be aborted by concurrent clicks.
+Inspect plan/stage-N/ledger.md, review/stage-N/ui-audit.json, every ui-preview* and ui-state-* JPEG via the read tool for HTML services, and stage-N/ source, on four axes:
+1. UX and visual craft (HTML UIs): controls wired to the service, clear hierarchy, contrast and negative-space framing, responsive layout with zero mobile overflow, visible error/empty states, labeled inputs and headings, no external hosts; mutating requests must not be aborted by concurrent clicks.
 2. Defensive engineering: input trimming, body caps, strict null/boolean-vs-integer/numeric-bound validation, consistent machine-readable errors, HTML escaping, CSP plus `X-Content-Type-Options: nosniff`, explicit charset, non-root permissions.
 3. Runtime and policy craft: timeouts, graceful SIGTERM, `PORT` honored, RUN.md matches stage-N, zero swallowed errors, crash durability per ledger; when the ledger or release-check defines a scored optimization objective, verify the service materially beats any baseline policy and request POLISH if it only ships the naive baseline.
 4. Maintainability: clear module boundaries (no god-files as stages grow), clear naming, no dead code or debug leftovers.

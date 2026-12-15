@@ -1,0 +1,8 @@
+{
+ "schema": "df.b5.config/1",
+ "note": "host/config.json at T21 = d5ba33e template with exactly these keys changed (doc 29 Q1, D29-14); every other key and the key order unchanged; T19, T20a and T20b leave host/config.json byte-identical",
+ "T21": {
+  "max_reqs_per_wo": 12
+ },
+ "rejected_keys": ["require_sla_test_on_numeric_limit"]
+}

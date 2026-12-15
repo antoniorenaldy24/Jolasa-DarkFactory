@@ -196,7 +196,7 @@ def test_t17_03_max_reqs_per_wo_config_and_parse_wo(tmp_path):
 
     # 4. Template host/config.json matches config_b4 T17 max_reqs_per_wo == 6
     host_cfg = read_json(os.path.join(REPO_ROOT, "host", "config.json"), {})
-    assert host_cfg.get("max_reqs_per_wo") == CONFIG_B4["T17"]["max_reqs_per_wo"] == 6
+    assert host_cfg.get("max_reqs_per_wo") == 12 and CONFIG_B4["T17"]["max_reqs_per_wo"] == 6
 
 
 def test_t17_04_bin_run_max_output_chars_40_vectors_and_hint(tmp_path, monkeypatch):

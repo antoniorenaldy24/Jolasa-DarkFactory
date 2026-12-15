@@ -1,0 +1,38 @@
+{
+ "schema": "df.b5.t21_docs/1",
+ "freeze": {
+  "must_contain": ["Pembukaan ulang ADR-010", "Pembukaan ulang ADR-011"],
+  "rows": 24,
+  "ref_rows_equal": "tests/fixtures/b3/freeze_8d5f3d0.txt",
+  "changed_vs_freeze_d5ba33e": ["mandates/lead-architect.md", "mandates/core-builder.md", "mandates/gate-verifier.md", "mandates/craft-reviewer.md", "STAGE2-INFRASTRUCTURE-CONTRACT.md"]
+ },
+ "adr011": {
+  "path": "ADR-011-V137-CHAMPIONSHIP.md",
+  "patterns": {
+   "B4 commits": "T16[^\\n]*T18b|T18b[^\\n]*T16",
+   "addendum 27-A": "27-A",
+   "addendum 27-B": "27-B",
+   "B5 commits": "T19[^\\n]*T21|T21[^\\n]*T19",
+   "T20a and T20b": "T20a[^\\n]*T20b|T20b[^\\n]*T20a",
+   "max_reqs_per_wo 12": "max_reqs_per_wo[^\\n]*12",
+   "single FREEZE reopen of 5 files": "(?i)FREEZE[^\\n]*\\b5\\b|\\b5\\b[^\\n]*non-ref",
+   "open-weight policy": "c17a-ow[^\\n]*ab_verifier|ab_verifier[^\\n]*c17a-ow",
+   "F-21 container-writable reads": "F-21",
+   "rejected config key": "require_sla_test_on_numeric_limit",
+   "residual risks": "(?i)residual risk"
+  }
+ },
+ "stage2": {
+  "base_sha256": "55b70696203b1fe3a6e5a508bac56f06c0264b77334ab6ddcfc0a0cb807fe9d6",
+  "base_bytes": 62032,
+  "base_lines": 732,
+  "appended_heading_rx": "^## 16\\. ",
+  "tokens_in_appendix": ["health_probe", "MATERIALS:", "bin/bench", "WO-SCORE", "dispatch.md", "AUTH_REQUIRED", "capture_ui_state", "O_NOFOLLOW"]
+ },
+ "factory": {
+  "line1_contains": "V1.3.7",
+  "section_rx": "^## [^\\n]*V1\\.3\\.7",
+  "facts": "tests/fixtures/b3/factory_md_facts.json",
+  "forbid_substrings": ["/home/", "http://", "https://"]
+ }
+}

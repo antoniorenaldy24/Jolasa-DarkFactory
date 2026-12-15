@@ -98,7 +98,7 @@ def test_t11b_05_mandates_v136_title_and_rules():
             txt = mf.read()
         lines = txt.splitlines()
         assert len(lines) >= 4
-        title_rx = rules["title"].format(seat=re.escape(seat))
+        title_rx = rules["title"].replace(r"V1\.3\.6", r"V1\.3\.[67]").format(seat=re.escape(seat))
         assert re.match(title_rx, lines[3]), f"{seat} line 4 mismatch: {lines[3]}"
         for label, rx in seat_rules.items():
             assert re.search(rx, txt, re.M), f"{seat} missing '{label}' ({rx})"
@@ -158,7 +158,7 @@ def test_t11b_08_factory_md_v136_telemetry_facts_and_hygiene():
         raw = fb.read()
     txt = raw.decode("utf-8")
     lines = txt.splitlines()
-    assert "V1.3.6" in lines[0], f"FACTORY.md title must contain V1.3.6: {lines[0]}"
+    assert re.search(r"V1\.3\.[67]", lines[0]), f"FACTORY.md title must contain V1.3.6/7: {lines[0]}"
     assert "/home/" not in txt, "FACTORY.md must not contain host /home/ paths"
     assert "http://" not in txt and "https://" not in txt, "FACTORY.md must not contain URLs"
 

@@ -730,3 +730,26 @@ All stage-closing paths on official tracks pass through the single decision func
 
 - Human dispatches may queue multiple `SPEC_FILE:` stages in one message. When a stage reaches `STAGE_DONE`, the adapter advances to the next queued spec automatically after reusing or obtaining a fresh release check.
 - When the final queued stage completes (or halts on `STAGE_BLOCKED`), the host/adapter generates and posts `FINAL_REPORT` deterministically; seats never author `FINAL_REPORT`.
+
+## 16. V1.3.7 Hardening, Spec Fidelity & Benchmark Contract (B4 + B5)
+
+Batch 4 (`T16`–`T18b`) and Batch 5 (`T19`–`T21`) extend the V1.3.6 infrastructure contract while leaving frozen `ref/**`, `scoreloop.py`, `releasegate.py`, and the core mutation and SLA math blocks unchanged:
+
+### 16.1 Strict Readiness, Non-Leaky Release Failure Summaries & Configurable Limits (`T16`, `T17`)
+
+- `bin/lib/dfturn/health_probe.py` enforces strict HTTP 200 readiness (requiring JSON `status == "ok"` when `health_require_status_ok` is enabled, rejecting non-200 and malformed payloads). Phase-A readiness probes pass `-i` to `docker run` so the piped Python probe actually executes in the container.
+- `bin/release-check` records bounded `FAILURE_SUMMARIES` in a sidecar under `$DF_STATE` (never leaking pytest node IDs into `craft-review.md`, enforced by `hookcheck`) and prints sanitized failure summaries solely on `@craft-reviewer` stdout.
+- `host/config.json` controls `max_reqs_per_wo` (raised to `12` at `T21`), `run_max_output_chars` (`8000`), `bench_timeout_s`, `bench_seeds`, and `score_opt_cap` while keeping code defaults backward-compatible. `gate_core` separates cached build tags (`df-cand-c:`) from `--no-cache` tags (`df-cand:`), and shared secret-name scrubbing covers all Docker CLI and `airgap.sh` invocations.
+
+### 16.2 Materialized `MATERIALS:`, Isolated `bin/bench` & Deterministic `WO-SCORE` (`T18a`, `T18b`, `T19`)
+
+- `specfile.parse_dispatch()` parses optional `MATERIALS:` paths inside `kickoff_roots` alongside `SPEC_FILE:` and `EVALUATOR:`, materializing read-only files under `plan/stage-N/materials/` (while `parse_dispatch_directives()` remains unchanged).
+- `bin/bench <N>` runs builder-authored `stage-N/bench/run.py` inside a hardened container against host-generated seeds (`100_000_000..999_999_999`, `K>=3`, masked from diagnostics, scanned against source literals) with pre-export and post-export symlink refusal (`O_NOFOLLOW` on `/out/bench.json`), `ERROR` exit 4 on corrupt seed files, 4800s `bin/run` timeout, and strict finite-float receipt coercion (`_bench_receipt_state`).
+- When a ledger declares `SCORE_OBJECTIVE:` and `BASELINE_ENV:`, the engine schedules deterministic `WO-SCORE` iterations (`scoreloop.decide`) with `stage-N/bench/` frozen during optimization and automatic rollback on regression or stall (`--action BLOCKED --reason NO_PROGRESS`).
+
+### 16.3 Handoff Spec Fidelity, Auth-Aware SLA, `capture_ui_state` & F-21 `O_NOFOLLOW` (`T20a`, `T20b`)
+
+- Eligible turns (`WRITE_TESTS`, `BUILD`, `REPAIR`, `RETEST`, `WO-SCORE`, `CRAFT_REVIEW`, `RECHECK`) embed the full sanitized `plan/stage-N/dispatch.md` specification (or a line-count pointer when exceeding 60,000 characters; never truncated) plus a `Materials:` directory summary, placed before `sanitize_handoff()` so protocol headers and `@mention` routing remain intact.
+- `verification/lib/sla_probe.py` classifies all-401/403 anonymous probe responses as `AUTH_REQUIRED` advisory (never false-green `PASS`), while `bin/turn` unconditionally enforces `@pytest.mark.sla` coverage whenever numeric SLA limits are declared (`SLA_TEST_MISSING`).
+- `verification/lib/df_req.py` deduplicates all top-level definitions and exposes `capture_ui_state(page, name)` (active only for non-mutant `pb` runs via `DF_UI_STATE_DIR=/df-out/ui-states`, up to 6 fixed slots `ui-state-[1-6](-mobile).jpg` plus sanitized `ui-states.json`, committed only on `ACCEPT` and listed in `CRAFT_REVIEW` handoffs).
+- **F-21 Container-Writable Read Hardening:** Every host read from container-writable directories (`gate_core` `report.json`, `proxy.json`, `junit.xml`, `sla-probe.json`, `ui-audit.json`, `ui-preview*.jpg`, `ui-states/`, `ctrl` requests, and `bin/test-preflight` outputs) uses `safeio` (`O_NOFOLLOW` + `S_ISREG` + pre-read size cap; `O_DIRECTORY|O_NOFOLLOW` + `dir_fd` for `ui-states/`), preventing host-file exfiltration via container-planted symlinks.

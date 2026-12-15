@@ -1,0 +1,46 @@
+{
+ "schema": "df.b5.mandate_rules/1",
+ "rule": "Commit T21 only. Each mandate must match every regex of its seat (re.M, case-sensitive) and none of its forbid regexes, in addition to all tools/lint12.py checks and every seat regex of tests/fixtures/b3/mandate_rules_b3.json (its title regex is superseded by `title` here). Wording is free inside the regex. Lines 1-3 must equal profile_lib.expected_mandate_header() of the ACTIVE profile (never pinned to one profile name). Forbidden everywhere: lint DOMAIN words (tools/lint.py:14, e.g. session, token, login, password, item, items, profile, 401/403/404/500/200), endpoint shapes flagged by tools/mandate_vocab.py, and `stage-<n>` notation.",
+ "title": "^# MANDATE @{seat} \\(standing, task-agnostic, V1\\.3\\.7\\)$",
+ "budget": {"central_max": 1480, "high_max": 1950},
+ "seats": {
+  "lead-architect": {
+   "req cap from TASK": "(?i)REQ cap[^\\n]{0,40}TASK|TASK[^\\n]{0,40}REQ cap",
+   "materials directive": "MATERIALS:",
+   "score headers": "SCORE_OBJECTIVE:[^\\n]*BASELINE_ENV:|BASELINE_ENV:[^\\n]*SCORE_OBJECTIVE:"
+  },
+  "core-builder": {
+   "stage spec in handoff": "(?i)stage spec",
+   "materials": "plan/stage-N/materials/",
+   "bench script": "stage-N/bench/run\\.py",
+   "bench run": "bin/run [a-z0-9-]+ -- bin/bench",
+   "score loop exit": "WO-SCORE[^\\n]*--action BLOCKED --reason NO_PROGRESS"
+  },
+  "gate-verifier": {
+   "stage spec in handoff": "(?i)stage spec",
+   "authenticated sla": "(?i)@pytest\\.mark\\.sla[^\\n]*authenticat|authenticat[^\\n]*@pytest\\.mark\\.sla",
+   "ui state capture": "capture_ui_state\\(page, name\\)"
+  },
+  "craft-reviewer": {
+   "bench run": "bin/run [a-z0-9-]+ -- bin/bench",
+   "failure summaries": "FAILURE_SUMMARIES",
+   "ui states": "ui-state-",
+   "negative space": "(?i)negative-space"
+  }
+ },
+ "forbid": {
+  "lead-architect": {"hard-coded 6 REQ cap": "≤6 REQs"}
+ },
+ "headroom_d5ba33e": {
+  "lead-architect": {"central": 1307, "high": 1418},
+  "core-builder": {"central": 1385, "high": 1469},
+  "gate-verifier": {"central": 1273, "high": 1380},
+  "craft-reviewer": {"central": 1422, "high": 1530}
+ },
+ "feasibility_prototype_scratch": {
+  "lead-architect": {"central": 1340, "high": 1455},
+  "core-builder": {"central": 1465, "high": 1555},
+  "gate-verifier": {"central": 1312, "high": 1420},
+  "craft-reviewer": {"central": 1456, "high": 1566}
+ }
+}
