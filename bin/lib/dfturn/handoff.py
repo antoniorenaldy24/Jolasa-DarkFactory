@@ -26,6 +26,10 @@ MAX_PARTS = 12
 HEADER_RESERVE = 200
 WINDOW = MAX_PART_CHARS - HEADER_RESERVE
 MAX_HANDOFF_CHARS = MAX_PARTS * WINDOW
+SPEC_EMBED_MAX = 60000
+MATERIALS_LIST_CAP = 30
+SPEC_ELIGIBLE_ACTIONS = ("WRITE_TESTS", "BUILD", "REPAIR", "CRAFT_REVIEW")
+SPEC_TAIL_LINE = "End of stage spec."
 TRUNC_NOTICE = "\n...[handoff truncated at {n} chars; full artifacts in repo]"
 HEADER_RX = re.compile(
     r"^\[HANDOFF_PART (\d{1,2})/(\d{1,2}) KEY=(\S{1,120}) COMMIT=([0-9a-f]{7}) SHA=([0-9a-f]{16}) LEN=(\d{1,6})\]$"
@@ -201,6 +205,78 @@ def _git_tree_files(repo: str, sha: str, prefix: str, cap: int = 40) -> list[str
         if line.strip() and "/vendor/" not in f"/{line.strip()}"
     ]
     return files[:cap]
+
+
+def _git_materials_names(repo: str, sha: str, stage: int) -> list[str]:
+    if not repo or not sha:
+        return []
+    prefix = f"plan/stage-{stage}/materials/"
+    p = subprocess.run(
+        ["git", "ls-tree", "--name-only", sha, prefix],
+        cwd=repo,
+        capture_output=True,
+        text=True,
+    )
+    if p.returncode != 0:
+        return []
+    names: list[str] = []
+    for line in p.stdout.splitlines():
+        s = line.strip()
+        if s.startswith(prefix):
+            nm = s[len(prefix):]
+            if nm and "/" not in nm:
+                names.append(nm)
+    return names
+
+
+def spec_head_line(stage: int, n_lines: int) -> str:
+    return (
+        f"Stage spec - display copy of plan/stage-{stage}/dispatch.md ({n_lines} lines): a full-width "
+        "＠ stands for the at-sign and [REDACTED-*] hides credential-shaped literals; the repo file is byte-exact."
+    )
+
+
+def spec_pointer_line(stage: int, n_lines: int, n_chars: int) -> str:
+    return (
+        f"Stage spec: plan/stage-{stage}/dispatch.md ({n_lines} lines, {n_chars} chars) is too large to inline; "
+        "read it whole with the read tool before acting."
+    )
+
+
+def materials_line(stage: int, names: list[str]) -> str | None:
+    if not names:
+        return None
+    shown = names[:MATERIALS_LIST_CAP]
+    more = f", ... (+{len(names) - len(shown)} more)" if len(names) > len(shown) else ""
+    return f"Stage materials (read-only, plan/stage-{stage}/materials/): " + ", ".join(shown) + more
+
+
+def spec_eligible(action: str, wo: str, in_wo_map: bool, craft_state: str | None) -> bool:
+    if action in ("WRITE_TESTS", "REPAIR"):
+        return True
+    if action == "BUILD":
+        return in_wo_map and wo != "WO-POLISH" and not wo.startswith("WO-SCORE-")
+    if action == "CRAFT_REVIEW":
+        return craft_state != "RECHECK"
+    return False
+
+
+def spec_mode(
+    action: str,
+    wo: str,
+    in_wo_map: bool,
+    craft_state: str | None,
+    spec_chars: int,
+    used_chars: int,
+    n_lines: int = 1,
+    stage: int = 1,
+) -> str:
+    if spec_chars <= 0 or not spec_eligible(action, wo, in_wo_map, craft_state):
+        return "none"
+    block = len(spec_head_line(stage, n_lines)) + spec_chars + len(SPEC_TAIL_LINE) + 3
+    if spec_chars <= SPEC_EMBED_MAX and used_chars + block <= MAX_HANDOFF_CHARS:
+        return "whole"
+    return "pointer"
 
 
 def _strip_frontmatter(md_text: str) -> str:
@@ -616,6 +692,28 @@ def build_handoff(
         if report_md and report_md.strip():
             lines.append("Stage report:")
             lines.append(report_md.strip())
+
+    # V1.3.7 B5 T20a (K20a.1-K20a.2): committed materials filenames + full-or-pointer stage spec block
+    if act in SPEC_ELIGIBLE_ACTIONS:
+        mat_line = materials_line(stage, _git_materials_names(repo, sha, stage))
+        if mat_line:
+            lines.append(mat_line)
+    craft_state = st.get("craft_review") if isinstance(st, dict) else None
+    in_wo_map = wo in wo_map
+    if spec_eligible(act, wo, in_wo_map, craft_state):
+        spec_raw = _git_show_file(repo, sha, f"plan/stage-{stage}/dispatch.md")
+        spec_norm = (spec_raw or "").replace("\r\n", "\n").replace("\r", "\n").rstrip("\n")
+        if spec_norm.strip():
+            n_lines = spec_norm.count("\n") + 1
+            spec_chars = len(spec_norm)
+            used_chars = len("\n".join(lines))
+            m = spec_mode(act, wo, in_wo_map, craft_state, spec_chars, used_chars, n_lines=n_lines, stage=stage)
+            if m == "whole":
+                lines.append(spec_head_line(stage, n_lines))
+                lines.append(spec_norm)
+                lines.append(SPEC_TAIL_LINE)
+            elif m == "pointer":
+                lines.append(spec_pointer_line(stage, n_lines, spec_chars))
 
     # If nothing substantive beyond the banner was found (e.g. minimal unit-test repo), still return clean banner
     return sanitize_handoff("\n".join(lines))

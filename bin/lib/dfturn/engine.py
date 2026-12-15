@@ -2175,6 +2175,8 @@ def _build_task_block(repo: str, case: str, stage: int, st: dict | None, wo: str
             f"UI audit JSON (review/stage-{stage}/ui-audit.json):\n{(audit_raw or 'none (CLI or non-HTML)')[:1200]}\n"
             f"{rel_line}"
             f"Write review/stage-{stage}/craft-review.md (VERDICT: APPROVED or POLISH + 1-5 concrete file:line items).\n"
+            f"Negative-space check: compare stage-{stage}/ with the stage spec in the handoff and turn any "
+            "normative rule it misses into a POLISH change.\n"
             "Verify 375px mobile overflow=0, data-testid fidelity to ledger.md, fidelity of status codes, error shapes and storage behaviour to the specification files, and <300 LOC modular hygiene. "
             "Approve immediately if strong; request CRAFT_POLISH (max 1 cycle) only for concrete UX/security/modularity wins strictly compatible with ledger.md (never request unrequested future-stage features)."
         )

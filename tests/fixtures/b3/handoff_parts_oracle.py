@@ -15,6 +15,11 @@ T11a-02..05 run these same vectors against it):
       (raises) on mixed KEY/COMMIT/SHA/M, a LEN mismatch, a missing index, or a SHA mismatch
   P8  a text that needs more than MAX_PARTS parts is first cut at a line boundary and
       TRUNC_NOTICE appended (deterministic, explicit; see plan()), then split
+  P9  (Addendum 22-A, doc 23/24) parse_part() first strips a leading mention block from
+      line 1 with LEADING_MENTIONS_RX (count=1) -- the room transport delivers content as
+      "@owner/seat ..." or "@[[<uuid>]] ..." -- then matches HEADER_RX; any other leading
+      text is still refused. Exact duplicates are compared on the parsed payload, so a
+      re-delivery with a different mention prefix is not a conflict.
 """
 import hashlib
 import random
@@ -28,6 +33,7 @@ WINDOW = MAX_PART_CHARS - HEADER_RESERVE
 TRUNC_NOTICE = "\n...[handoff truncated at {n} chars; full artifacts in repo]"
 HEADER_RX = re.compile(
     r"^\[HANDOFF_PART (\d{1,2})/(\d{1,2}) KEY=(\S{1,120}) COMMIT=([0-9a-f]{7}) SHA=([0-9a-f]{16}) LEN=(\d{1,6})\]$")
+LEADING_MENTIONS_RX = re.compile(r"^(?:@\S+\s+)*")      # Addendum 22-A (P9)
 
 
 class PartError(ValueError):
@@ -91,7 +97,7 @@ def split_handoff_parts(full, *, turn_key, commit_sha):
 
 def parse_part(text):
     head, sep, payload = text.partition("\n")
-    mt = HEADER_RX.match(head)
+    mt = HEADER_RX.match(LEADING_MENTIONS_RX.sub("", head, count=1))
     if not mt or not sep:
         return None
     i, m, key, commit, digest, ln = mt.groups()
@@ -174,6 +180,22 @@ def selftest():
         except PartError:
             pass
         n += 1
+    # P9 (Addendum 22-A): mention-prefixed deliveries
+    full = _vectors()["45k_lines"]
+    parts = split_handoff_parts(full, turn_key="S1/WO-01/A1/BUILD", commit_sha="0123456789abcdef")
+    uid = "@[[00000000-0000-4000-8000-000000000000]]"
+    pre = ["@owner/core-builder " + parts[0], uid + " " + parts[1],
+           "@owner/core-builder " + uid + "  " + parts[2]] + [p for p in parts[3:]]
+    for k, t in enumerate(pre):
+        q = parse_part(t)
+        assert q is not None and q["i"] == k + 1 and q == parse_part(parts[k]), k
+    dup = pre + ["@core-builder " + parts[1]]
+    random.Random(9).shuffle(dup)
+    assert reassemble(dup) == full
+    for bad in ("not-a-mention " + parts[0], "x @owner/core-builder " + parts[0],
+                "@owner/core-builder\n" + parts[0], "@owner/core-builder" + parts[0]):
+        assert parse_part(bad) is None, bad[:40]
+    n += 1
     print(f"handoff_parts oracle: {n} vectors OK (max {MAX_PART_CHARS} chars/part, <= {MAX_PARTS} parts)")
     return 0
 
