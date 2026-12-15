@@ -683,3 +683,124 @@ def test_t11a_17_bin_run_denies_adr_010_for_all_four_seats(monkeypatch):
         spec.loader.exec_module(mod)
         why = mod.check_deny(None, "cat ADR-010-V136-CHAMPIONSHIP.md")
         assert why is not None, f"{seat} was not denied ADR-010-V136-CHAMPIONSHIP.md"
+
+
+# ---------------------------------------------------------------------------
+# T11a-18 [U] R->G (Addendum 22-A NB-2): mention-prefixed parts (@owner/seat, @[[uuid]])
+# ---------------------------------------------------------------------------
+def test_t11a_18_parse_part_and_buffer_strip_leading_mentions(tmp_path, monkeypatch):
+    repo, state, cfg = _setup_repo(tmp_path)
+    monkeypatch.setenv("DF_REPO", repo)
+    monkeypatch.setenv("DF_STATE", state)
+    monkeypatch.setenv("DF_CONFIG", cfg)
+    monkeypatch.setenv("DF_ROOM_ID", UUID_ROOM)
+
+    sha = "11223344556677889900aabbccddeeff11223344"
+    full = _make_45k_protocol_message(sha)
+    parts = handoff.split_handoff_parts(full, turn_key="S1/WO-01/A1/BUILD", commit_sha=sha)
+    assert len(parts) == 3
+
+    prefixed = [
+        f"@owner/core-builder {parts[0]}",
+        f"@[[550e8400-e29b-41d4-a716-446655440000]] {parts[1]}",
+        f"@owner/core-builder @[[550e8400-e29b-41d4-a716-446655440000]]  {parts[2]}",
+    ]
+
+    # Direct parse_part + reassemble parity
+    for idx, txt in enumerate(prefixed, 1):
+        parsed = handoff.parse_part(txt)
+        assert parsed is not None and parsed["i"] == idx and parsed["m"] == 3
+    assert handoff.reassemble(prefixed) == full
+    # Non-mention leading text must still be rejected
+    assert handoff.parse_part(f"not-a-mention {parts[0]}") is None
+
+    # Adapter receiver buffer with mention-prefixed deliveries
+    ad = _make_bare_adapter(repo, seat="core-builder")
+    preturn_bodies: list[str] = []
+    ad._run_preturn_hook = lambda s, mid, body: (preturn_bodies.append(body), {"outcome": "NO_REPLY", "why": "done"})[1]
+    tools = _FakeInnerTools()
+    with mock.patch.object(df_adapter.OpencodeAdapter, "on_turn", new=mock.AsyncMock(return_value=None)):
+        asyncio.run(ad.on_turn([_FakeMsg("mp1", "lead-architect", prefixed[0])], tools, None, None, None,
+                               is_session_bootstrap=False, room_id=UUID_ROOM))
+        asyncio.run(ad.on_turn([_FakeMsg("mp2", "lead-architect", prefixed[1])], tools, None, None, None,
+                               is_session_bootstrap=False, room_id=UUID_ROOM))
+        assert tools.no_replies == ["handoff_part_1_of_3", "handoff_part_2_of_3"]
+        assert preturn_bodies == []
+
+        # Exact duplicate with alternate mention prefix is tolerated without failing
+        asyncio.run(ad.on_turn([_FakeMsg("mp2-dup", "lead-architect", f"@core-builder {parts[1]}")], tools, None, None, None,
+                               is_session_bootstrap=False, room_id=UUID_ROOM))
+        assert preturn_bodies == []
+
+        asyncio.run(ad.on_turn([_FakeMsg("mp3", "lead-architect", prefixed[2])], tools, None, None, None,
+                               is_session_bootstrap=False, room_id=UUID_ROOM))
+        assert len(preturn_bodies) == 1
+        assert preturn_bodies[0] == full
+
+
+# ---------------------------------------------------------------------------
+# T11a-19 [U] R->G (Addendum 22-A NB-1): reassembled full text reaches LLM _build_prompt_parts
+# ---------------------------------------------------------------------------
+def test_t11a_19_complete_reassembly_reaches_llm_prompt(tmp_path, monkeypatch):
+    from datetime import datetime, timezone
+    import band
+
+    repo, state, cfg = _setup_repo(tmp_path)
+    monkeypatch.setenv("DF_REPO", repo)
+    monkeypatch.setenv("DF_STATE", state)
+    monkeypatch.setenv("DF_CONFIG", cfg)
+    monkeypatch.setenv("DF_ROOM_ID", UUID_ROOM)
+
+    sha = "aabbccddeeff00112233445566778899aabbccdd"
+    first_sentinel = "FIRST_HANDOFF_SENTINEL_BEGIN_001"
+    last_sentinel = "LAST_HANDOFF_SENTINEL_END_999"
+    full = _make_45k_protocol_message(sha)
+    full = full.replace("== HANDOFF", f"== HANDOFF {first_sentinel}", 1) + f"\n{last_sentinel}"
+    tkey = "S1/WO-01/A1/BUILD"
+    parts = handoff.split_handoff_parts(full, turn_key=tkey, commit_sha=sha)
+    assert len(parts) == 3
+
+    def _pmsg(mid: str, content: str) -> band.PlatformMessage:
+        return band.PlatformMessage(
+            id=mid,
+            room_id=UUID_ROOM,
+            content=content,
+            sender_id="sender-lead",
+            sender_type="Agent",
+            sender_name="lead-architect",
+            message_type="Text",
+            metadata={},
+            created_at=datetime.now(timezone.utc),
+        )
+
+    ad = _make_bare_adapter(repo, seat="core-builder")
+    ad._run_preturn_hook = lambda s, mid, body: {"outcome": "WORK", "turn_key": tkey, "raw_output": "OUTCOME: WORK"}
+    ad._run_outbox_hook = lambda *_a, **_kw: {"decision": "SETTLE_NO_REPLY"}
+
+    captured_prompts: list[str] = []
+
+    async def _recording_super_on_turn(self_ad, messages, tools, history, participants_msg, contacts_msg, **kw):
+        built = df_adapter.OpencodeAdapter._build_prompt_parts(
+            self_ad, messages, participants_msg, contacts_msg
+        )
+        captured_prompts.append("\n".join(p.get("text", "") for p in built))
+
+    tools = _FakeInnerTools()
+    with mock.patch.object(df_adapter.OpencodeAdapter, "on_turn", new=_recording_super_on_turn):
+        asyncio.run(ad.on_turn([_pmsg("llm-p1", f"@owner/core-builder {parts[0]}")], tools, None, None, None,
+                               is_session_bootstrap=False, room_id=UUID_ROOM))
+        asyncio.run(ad.on_turn([_pmsg("llm-p2", f"@[[550e8400-e29b-41d4-a716-446655440000]] {parts[1]}")], tools, None, None, None,
+                               is_session_bootstrap=False, room_id=UUID_ROOM))
+        assert captured_prompts == []
+
+        asyncio.run(ad.on_turn([_pmsg("llm-p3", f"@owner/core-builder {parts[2]}")], tools, None, None, None,
+                               is_session_bootstrap=False, room_id=UUID_ROOM))
+
+    assert len(captured_prompts) == 1
+    prompt_txt = captured_prompts[0]
+    assert "STAGE: 1" in prompt_txt
+    assert "WORK_ORDER_ID: WO-01" in prompt_txt
+    assert "ACTION_REQUIRED: BUILD" in prompt_txt
+    assert first_sentinel in prompt_txt
+    assert last_sentinel in prompt_txt
+    assert len(prompt_txt) >= len(full)

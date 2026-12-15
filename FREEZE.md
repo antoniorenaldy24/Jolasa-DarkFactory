@@ -31,11 +31,12 @@ Pada V1.3.6 Batch 3 (`T11'b`), FREEZE dibuka **satu kali** lewat [ADR-010](ADR-0
 - Tepat **5** baris hash berubah (4 mandat + `STAGE2-INFRASTRUCTURE-CONTRACT.md`).
 - Seluruh **19** baris `ref/**` tetap byte-identik dengan `8d5f3d0` (`tests/fixtures/b3/freeze_8d5f3d0.txt`), dan 99 tes `ref/tests` tetap hijau tanpa perubahan.
 - Baris 1–3 header profil aktif (`c17a-ow`) pada keempat mandat tidak diubah.
+- **Addendum 22-A (B3.1, 15 Desember 2026):** hanya hash `mandates/lead-architect.md` yang diperbarui (menyelaraskan nilai `none` untuk `REQUEST_LIMIT:`/`CONCURRENCY_LIMIT:` dan syarat `SLA_PROBE_PATHS:` dengan `plan.parse_ledger`, NB-3); 23 hash lainnya (19 `ref/**`, 3 mandat lain, dan `STAGE2-INFRASTRUCTURE-CONTRACT.md`) tetap identik dengan `9fb3b3e`.
 
 Cek: `sha256sum -c` dengan baris-baris di blok bawah (jalankan dari root paket).
 
 ```
-970634193243ecd9a4600bd10bf09da8d9d97cb8a5967d14a5dd6c764b3244c4  mandates/lead-architect.md
+36e443263acc261e7c209b73413a6c3f63ed68d432862d25264fc820da9f7860  mandates/lead-architect.md
 2a1b00388a0585eaf0ebbfe0285130a681118d62a072cad038cb440d3e737e65  mandates/core-builder.md
 9d4a8301495008a8ce8abb00dba6bd9784f128d1b78ec3bb446a18f06ca21b9c  mandates/gate-verifier.md
 55b70696203b1fe3a6e5a508bac56f06c0264b77334ab6ddcfc0a0cb807fe9d6  STAGE2-INFRASTRUCTURE-CONTRACT.md

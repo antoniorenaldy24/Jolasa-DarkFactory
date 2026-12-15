@@ -30,6 +30,8 @@ TRUNC_NOTICE = "\n...[handoff truncated at {n} chars; full artifacts in repo]"
 HEADER_RX = re.compile(
     r"^\[HANDOFF_PART (\d{1,2})/(\d{1,2}) KEY=(\S{1,120}) COMMIT=([0-9a-f]{7}) SHA=([0-9a-f]{16}) LEN=(\d{1,6})\]$"
 )
+# Addendum 22-A (NB-2): BAND prepends a leading @mention block on line 1 before delivered room content.
+_LEADING_MENTIONS_RX = re.compile(r"^(?:@\S+\s+)*")
 
 
 class PartError(ValueError):
@@ -96,7 +98,8 @@ def parse_part(text: str) -> dict[str, Any] | None:
     if not isinstance(text, str):
         return None
     head, sep, payload = text.partition("\n")
-    mt = HEADER_RX.match(head)
+    head_clean = _LEADING_MENTIONS_RX.sub("", head, count=1)
+    mt = HEADER_RX.match(head_clean)
     if not mt or not sep:
         return None
     i_s, m_s, key, commit, digest, ln_s = mt.groups()

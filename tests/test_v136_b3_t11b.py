@@ -222,3 +222,57 @@ def test_t11b_09_freeze_exact_5_non_ref_hashes_changed_and_adr010():
         "STAGE2-INFRASTRUCTURE-CONTRACT.md",
     }
     assert changed == expected_changed, f"changed freeze hashes {changed} != {expected_changed}"
+
+
+def test_t11b_10_lead_mandate_sla_headers_accepted_by_parse_ledger():
+    """T11b-10 [R->G] (Addendum 22-A NB-3): lead mandate SLA header rules match plan.parse_ledger."""
+    with open(os.path.join(ROOT, "mandates", "lead-architect.md"), encoding="utf-8") as f:
+        lead_txt = f.read()
+
+    # Lead mandate must prescribe `none` (not `unspecified`) for REQUEST_LIMIT/CONCURRENCY_LIMIT
+    assert not re.search(
+        r"REQUEST_LIMIT:[^\n]*CONCURRENCY_LIMIT:[^\n]*unspecified", lead_txt
+    ), "lead-architect.md must not prescribe 'unspecified' for REQUEST_LIMIT/CONCURRENCY_LIMIT"
+    assert re.search(
+        r"REQUEST_LIMIT:[^\n]*CONCURRENCY_LIMIT:[^\n]*else `none`", lead_txt
+    ), "lead-architect.md must prescribe 'else `none`' for REQUEST_LIMIT/CONCURRENCY_LIMIT"
+    assert re.search(
+        r"SLA_PROBE_PATHS:[^\n]*required when limits are numeric; else `none`", lead_txt
+    ), "lead-architect.md must state SLA_PROBE_PATHS is required when limits are numeric; else `none`"
+
+    sys.path.insert(0, os.path.join(ROOT, "bin", "lib"))
+    from dfturn import plan
+
+    # Case 1: stage without SLA limits (`none`) per lead mandate
+    ledger_none = (
+        "INTERFACE: http\n"
+        "HEALTH: /health\n"
+        "REQUEST_LIMIT: none\n"
+        "CONCURRENCY_LIMIT: none\n"
+        "SLA_PROBE_PATHS: none\n"
+        "UI_PATHS: none\n"
+        "REQ-01 | NEW | returns ok | GET ping returns 200 | \"returns ok\"\n"
+    )
+    parsed_none, errs_none = plan.parse_ledger(ledger_none)
+    assert errs_none == [] and parsed_none is not None
+    assert parsed_none["request_limit"] is None
+    assert parsed_none["concurrency_limit"] is None
+    assert parsed_none["sla_probe_paths"] == []
+    assert parsed_none["ui_paths"] == []
+
+    # Case 2: stage with numeric SLA limits + GET probe paths + UI path per lead mandate
+    ledger_num = (
+        "INTERFACE: http\n"
+        "HEALTH: /health\n"
+        "REQUEST_LIMIT: 1.0\n"
+        "CONCURRENCY_LIMIT: 50\n"
+        "SLA_PROBE_PATHS: /alpha, /beta\n"
+        "UI_PATHS: /view\n"
+        "REQ-01 | NEW | returns ok | GET ping returns 200 | \"returns ok\"\n"
+    )
+    parsed_num, errs_num = plan.parse_ledger(ledger_num)
+    assert errs_num == [] and parsed_num is not None
+    assert parsed_num["request_limit"] == 1.0
+    assert parsed_num["concurrency_limit"] == 50
+    assert parsed_num["sla_probe_paths"] == ["/alpha", "/beta"]
+    assert parsed_num["ui_paths"] == ["/view"]

@@ -1,5 +1,7 @@
 import asyncio
 import base64
+import copy
+import dataclasses
 import datetime
 import hashlib
 import json
@@ -222,6 +224,15 @@ def _failure_text(failure: Any) -> str:
         if v:
             return str(v)
     return str(failure)
+
+
+def _with_content(msg: Any, content: str) -> Any:
+    """Return a shallow copy of msg with content replaced (Addendum 22-A NB-1)."""
+    if dataclasses.is_dataclass(msg):
+        return dataclasses.replace(msg, content=content)
+    dup = copy.copy(msg)
+    setattr(dup, "content", content)
+    return dup
 
 
 def _ts_to_epoch(val: Any, default: float) -> float:
@@ -970,9 +981,11 @@ class DarkFactoryAdapter(OpencodeAdapter):
                 return "FAILED", "mixed_identities"
             parts_map = dict(existing.get("parts") or {})
             prev_raw = parts_map.get(str(idx))
-            if prev_raw is not None and prev_raw != raw_content:
-                self._log_jsonl("handoff_reassembly_failed", key, subtype="conflicting_duplicate", message=f"part {idx}/{m}", extra={"part": idx, "total": m})
-                return "FAILED", "conflicting_duplicate"
+            if prev_raw is not None:
+                prev_parsed = df_handoff.parse_part(prev_raw)
+                if prev_parsed is None or prev_parsed["payload"] != parsed["payload"]:
+                    self._log_jsonl("handoff_reassembly_failed", key, subtype="conflicting_duplicate", message=f"part {idx}/{m}", extra={"part": idx, "total": m})
+                    return "FAILED", "conflicting_duplicate"
             buf = dict(existing)
             buf["parts"] = parts_map
         else:
@@ -1683,6 +1696,9 @@ class DarkFactoryAdapter(OpencodeAdapter):
             if part_status == "FAILED":
                 await tools.no_reply("handoff_reassembly_failed")
                 return
+            if part_status == "COMPLETE":
+                last = _with_content(last, effective_content)
+                messages = list(messages[:-1]) + [last]
             pre = self._run_preturn_hook(sender, last.id, effective_content)
             outcome = pre.get("outcome")
             turn_key = pre.get("turn_key") or ""

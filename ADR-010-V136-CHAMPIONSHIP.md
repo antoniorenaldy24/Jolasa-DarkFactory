@@ -11,6 +11,7 @@ Batch 1 and Batch 2 of V1.3.6 kept `FREEZE.md` locked (`24/24` hashes identical 
 - Updated (exact 5 files): `mandates/lead-architect.md`, `mandates/core-builder.md`, `mandates/gate-verifier.md`, `mandates/craft-reviewer.md`, and `STAGE2-INFRASTRUCTURE-CONTRACT.md`.
 - Unchanged (exact 19 files): every `ref/**` hash remains byte-identical to `8d5f3d0` (`tests/fixtures/b3/freeze_8d5f3d0.txt`), and all 99 reference tests remain untouched and green.
 - Active profile (`host/opencode/ACTIVE` = `c17a-ow`) and lines 1–3 (`Harness:` / `Model:` / `Effort:`) of all four mandates are unchanged.
+- **Addendum 22-A (B3.1):** single follow-up hash refresh on `mandates/lead-architect.md` only (NB-3 SLA header syntax alignment with `plan.parse_ledger`); all 23 other hashes (19 `ref/**`, 3 other mandates, and `STAGE2-INFRASTRUCTURE-CONTRACT.md`) remain unchanged from `9fb3b3e`.
 
 ## 2. Decision on F4 (`FIXTURE_CONTRACT` in `WRITE_TESTS`)
 
@@ -25,7 +26,7 @@ Prior to B3, release-check enforcement checked only seat-authored `CRAFT_APPROVE
 
 - **Single Gate Module:** `bin/lib/dfturn/releasegate.py` implements the binding 60-row `gate()` and 391-row `route()` tables used across every stage-close path (seat commit, lead AUTO transition, polish accept, emergency craft close, protocol reissue, polish abort).
 - **Receipt Freshness & Track Awareness:** Every release-check receipt records `official` (`bool`) and `stage_tree` (`git rev-parse HEAD:stage-N`). Stale receipts (`stage_tree != HEAD:stage-N`) are rejected. On official tracks, `UNAVAILABLE` or `ERROR` routes to `STAGE_BLOCKED(INFRA)`.
-- **Mandatory Post-Polish `RECHECK`:** Accepting `WO-POLISH` on an official track always routes back to `CRAFT_REVIEW` (`RECHECK`) so `@craft-reviewer` verifies the polished tree with a fresh `bin/release-check`.
+- **Mandatory Post-Polish `RECHECK`:** Accepting `WO-POLISH` on an official track when craft review is enabled routes back to `CRAFT_REVIEW` (`RECHECK`) so `@craft-reviewer` verifies the polished tree with a fresh `bin/release-check`.
 - **Pre-Polish vs Post-Polish `CLAIMED_WITH_FAILURES`:** Pre-polish `CLAIMED_WITH_FAILURES` is rejected (forcing `CRAFT_POLISH`). Post-polish `CLAIMED_WITH_FAILURES` is permitted to close `STAGE_DONE` with an explicit evidence line so valid claimed stages remain in the scored stage chain.
 - **No-Progress & Queue Reuse:** `@craft-reviewer --reason NO_PROGRESS` commits are always recorded and adjudicated fail-closed by the lead. Multi-spec queue `NEED_RELEASE_CHECK` reuses fresh receipts without redundant host runs. `bin/release-check --selftest` checks `df-harness-runner` presence, enforced by `factory-ctl fresh-run` step 9.
 
@@ -41,8 +42,8 @@ To measure numeric optimization quality without exposing organizer evaluator log
 ## 5. T11' — Multi-Part Handoffs, Orphan Timeout & Host Hardening
 
 - **Full-Fidelity Multi-Part Transport:** The outbox schema stays unchanged while removing the 24,000-character truncation cap. `handoff.split_handoff_parts()` deterministically splits messages over 20,000 characters into `M` parts carrying `[HANDOFF_PART i/M KEY=<turn_key> COMMIT=<sha7> SHA=<sha256[:16]> LEN=<len>]` headers (up to 12 parts of `<=20,000` chars) with identical `@mention` tags on every part so BAND delivers all parts.
-- **Crash-Safe Reassembly & 120 s Timeout:** The receiving adapter buffers parts on disk (`0600`), suppresses `preturn-hook` and LLM turns until part `M/M` passes integrity checks, tolerates restarts and interleaved messages, and enforces a 120-second orphan timeout (`HANDOFF_PARTS_MISSING` banner + structured JSONL event).
-- **A3-13 & Hardening (`F5`–`F9`, `--harden`):** Product-failure summaries in `TEST_DEFECT` handoffs omit raw exception message bodies (`<exc_class> on <nodeid>`). `bin/run` blocks dynamic prefix path bypasses (`$PWD`, `$DF_REPO`, `$(pwd)`, backticks), quoted docker tokens, and `ADR-*` reads, while fixing verifier read false positives. `host/install.sh --harden` sets the target directory to `root:<seat-group> 1775` (sticky) with root-owned binaries/configs so same-UID seats cannot rename or replace host files while `switch-room` continues working.
+- **Crash-Safe Reassembly & 120 s Timeout:** The receiving adapter strips BAND's leading `@mention` block on line 1 (`^(?:@\S+\s+)*`, Addendum 22-A), buffers parts on disk (`0600`), suppresses `preturn-hook` and LLM turns until part `M/M` passes integrity checks, passes the full reassembled text into both `preturn-hook` and the LLM prompt (`super().on_turn` + retry/reinject paths), tolerates restarts and interleaved messages, and enforces a 120-second orphan timeout (`HANDOFF_PARTS_MISSING` banner + structured JSONL event).
+- **A3-13 & Hardening (`F5`–`F9`, `--harden`):** Product-failure summaries in `TEST_DEFECT` handoffs omit raw exception message bodies (`<exc_class> on <nodeid>`). `bin/run` blocks dynamic prefix path bypasses (`$PWD`, `$DF_REPO`, `$(pwd)`, backticks), quoted docker tokens, and reads of listed ADR documents (`ADR-TOPOLOGY-D.md`, `ADR-008`, `ADR-009`, `ADR-010`), while fixing verifier read false positives. `host/install.sh --harden` sets the target directory to `root:<seat-group> 1775` (sticky) with root-owned binaries/configs so same-UID seats cannot rename or replace host files while `switch-room` continues working.
 
 ## 6. A3-24 — `SEATCTX` and `seat-launch` Process Ancestry Identity
 
@@ -60,7 +61,7 @@ Seat identity no longer trusts forgeable environment variables (`DF_SEAT`, `DF_R
 
 The following residual risks from Contract 22 §8 are explicitly accepted for V1.3.6:
 
-1. **Same-UID argv-memory overwrite (`setproctitle`):** A same-UID process could theoretically overwrite its own `/proc/<pid>/cmdline` memory. `K11a.7` closes trivial `exec -a` spoofing, direct `git` remains denied by `bin/run`, and this path is bounded by the existing same-UID direct-interpreter residual.
+1. **Same-UID argv-memory overwrite (`setproctitle`):** A same-UID process could theoretically overwrite its own `/proc/<pid>/cmdline` memory. `K11a.7` closes trivial `exec -a` spoofing, direct `git` remains denied by `bin/run`, while interactive interpreter options such as `python3 -i <repo>/bin/turn` or `PYTHONPATH`/`sitecustomize` remain part of the same-UID direct-interpreter residual (F-11).
 2. **Interpreter heredoc reads of gate code (F5):** Code passed inside an interpreter heredoc is not a shell path operand; `@gate-verifier` retains read access to its own workspace as in B2.
 3. **Interpreter-level docker string obfuscation (`'do'+'cker'`, F6):** Shell quoting obfuscation is closed; arbitrary runtime string construction inside interpreters remains bounded by the existing allowlisted-tool residual.
 4. **Same-UID ownership of `seats.env` after `--harden`:** Retained so operator `switch-room` works under the same UID; `seats.env` remains text-denied by `bin/run` and excluded from child environments.

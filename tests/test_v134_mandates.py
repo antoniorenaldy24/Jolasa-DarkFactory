@@ -49,7 +49,7 @@ def _env(**extra):
 def test_header_lines_and_versioned_title(seat):
     lines = _read(seat).splitlines()
     assert lines[:3] == pl.expected_mandate_header(ACTIVE_PROF["seats"][seat])
-    assert re.fullmatch(rf"# MANDATE @{re.escape(seat)} \(standing, task-agnostic, V1\.3\.(?:4|6)\)", lines[3])
+    assert re.fullmatch(rf"# MANDATE @{re.escape(seat)} \(standing, task-agnostic, V1\.3\.6\)", lines[3])
     # the organizers' gate-1 test, verbatim from harness/check.py
     for field in ("Harness", "Model"):
         assert re.search(rf"(?im)^[-*_ \t]*{field}[*_ \t]*:[*_ \t]*[^*_\s]", "\n".join(lines))
