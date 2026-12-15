@@ -3,6 +3,7 @@ import builtins
 from contextlib import contextmanager
 import hashlib
 import json
+import math
 import os
 import re
 import shutil
@@ -1307,8 +1308,17 @@ def _bench_receipt_state(stage: int, target_tree: str | None) -> tuple[str, str 
     if not bench.is_receipt_fresh(rec, stage_tree=target_tree, materials_sha256=cur_mat, seeds_sha256=cur_seeds):
         return "stale", None, None
     st_val = str(rec.get("status") or "")
-    val = float(rec["value"]) if (st_val == "PASS" and isinstance(rec.get("value"), (int, float)) and not isinstance(rec.get("value"), bool)) else None
-    return "fresh", st_val, val
+    raw_v = rec.get("value")
+    ok_v = (
+        st_val == "PASS"
+        and isinstance(raw_v, (int, float))
+        and not isinstance(raw_v, bool)
+        and math.isfinite(raw_v)
+        and abs(raw_v) <= bench.BOUND
+    )
+    if st_val == "PASS" and not ok_v:
+        return "fresh", "INVALID_OUTPUT", None
+    return "fresh", st_val, (float(raw_v) if ok_v else None)
 
 
 def _enter_craft_or_close(
@@ -2074,9 +2084,10 @@ def _build_task_block(repo: str, case: str, stage: int, st: dict | None, wo: str
                 f"Reference materials: read-only files in plan/stage-{stage}/materials/ (use the read tool; never modify them)."
             ] if isinstance((st or {}).get("materials"), dict) else []),
             *([
-                f"Score bench: write stage-{stage}/bench/run.py using env TARGET_BASE_URL, BASELINE_BASE_URL (when set), MATERIALS_DIR, SEEDS, OUT; "
-                f"write OUT/score.json with value, broken, late, seeds, per_seed (and baseline_value when baseline is set); "
-                f"run `bin/run bench -- bin/bench {stage}`."
+                f"Score bench: write stage-{stage}/bench/run.py (env TARGET_BASE_URL, BASELINE_BASE_URL if set, MATERIALS_DIR, "
+                f"SEEDS = comma-separated, OUT) writing strict JSON OUT/score.json: per_seed = [{{seed, value, broken, late}}] "
+                f"in SEEDS order, value = per_seed mean, broken/late = integer sums, seeds = len(SEEDS); with a baseline add "
+                f"baseline_value (mean) on top and per entry; run `bin/run bench -- bin/bench {stage}`."
             ] if (parsed_ledger or {}).get("score_objective") else []),
             f"Keep green REQs: {', '.join(keep_ids) or 'none'}",
             *([f"Removed by this stage's dispatch (no longer required or tested): {compress_req_ids(st.get('removed_reqs'))}"]

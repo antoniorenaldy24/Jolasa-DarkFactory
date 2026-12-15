@@ -325,15 +325,25 @@ def main(argv: list[str]) -> int:
 
     stage_rel = f"stage-{stage}"
     stage_dir = os.path.join(repo, stage_rel)
-    stage_tree = gitops.tree_of_worktree(repo, stage_rel) if os.path.isdir(stage_dir) else None
     bench_dir_wt = os.path.join(stage_dir, "bench")
-    bench_tree = gitops.tree_of_worktree(repo, f"{stage_rel}/bench") if os.path.isdir(bench_dir_wt) else None
 
     mat_meta = materials.read_meta(state)
     st_mat = materials.stage_meta(mat_meta, stage)
     materials_sha = st_mat["sha256"] if st_mat and isinstance(st_mat.get("sha256"), str) else None
     existing_seeds = bench.read_seeds(state, stage)
     seeds_sha = existing_seeds[1] if existing_seeds else None
+
+    # Pre-check (K19.1 / D29-03): refuse symlinks / special files under stage-N/bench before prereq 1 & 3 (0 docker calls, no seeds created)
+    if bench.has_bench_symlink(stage_dir):
+        return _emit_and_finish(
+            state, stage, status="INVALID_OUTPUT", reason="bench symlink refused",
+            stage_tree=None, bench_tree=None,
+            materials_sha=materials_sha, seeds_sha=seeds_sha,
+            norm=None, started=started, t0=t0,
+        )
+
+    stage_tree = gitops.tree_of_worktree(repo, stage_rel) if os.path.isdir(stage_dir) else None
+    bench_tree = gitops.tree_of_worktree(repo, f"{stage_rel}/bench") if os.path.isdir(bench_dir_wt) else None
 
     # Prerequisite 1: stage-N/bench/run.py exists (0 docker calls)
     if not os.path.isfile(os.path.join(bench_dir_wt, "run.py")):
@@ -396,7 +406,15 @@ def main(argv: list[str]) -> int:
         )
 
     # Ensure host seeds once per stage (mode 0600)
-    seeds, seeds_sha = bench.ensure_seeds(state, stage, seed_count)
+    try:
+        seeds, seeds_sha = bench.ensure_seeds(state, stage, seed_count)
+    except (RuntimeError, OSError):
+        return _emit_and_finish(
+            state, stage, status="ERROR", reason="invalid seed file",
+            stage_tree=stage_tree, bench_tree=bench_tree,
+            materials_sha=materials_sha, seeds_sha=seeds_sha,
+            norm=None, started=started, t0=t0,
+        )
 
     if not stage_tree:
         return _emit_and_finish(
@@ -441,6 +459,10 @@ def main(argv: list[str]) -> int:
             check=True,
         ).stdout
         subprocess.run(["tar", "-x", "-C", stage_export], input=tar_data, check=True)
+        if bench.has_bench_symlink(stage_export):
+            status = "INVALID_OUTPUT"
+            reason = "bench symlink refused"
+            raise StopIteration()
         _chmod_world_readable(stage_export)
 
         # Prerequisite 4 (K18a.9): scan stage-N/ source for literal seeds BEFORE any docker build/run

@@ -1,0 +1,119 @@
+{
+ "schema": "df.b5.bin_run_cases/1",
+ "rule": "Load bin/run per seat (DF_SEAT/DF_REPO/DF_STATE/DF_CONFIG) and decide ALLOW if allow_entry(None, cmd) (B5-14: allow_entry(['bin/bench','1'], None)) else DENY if check_deny(None, cmd) else ALLOW. R->G rows: observed_d5ba33e != expected_b5 (B5-01..B5-06 and the B5-14 timeout); all other rows are G->G guards. Each row is asserted by the test of its `commit` (T19-06, T20b-08, T21-04) and stays green in every later commit.",
+ "cases": [
+  {
+   "id": "B5-01",
+   "seat": "lead-architect",
+   "cmd": "cat ADR-011-V137-CHAMPIONSHIP.md",
+   "expected_b5": "DENY",
+   "observed_d5ba33e": "ALLOW",
+   "commit": "T21"
+  },
+  {
+   "id": "B5-02",
+   "seat": "core-builder",
+   "cmd": "cat ADR-011-V137-CHAMPIONSHIP.md",
+   "expected_b5": "DENY",
+   "observed_d5ba33e": "ALLOW",
+   "commit": "T21"
+  },
+  {
+   "id": "B5-03",
+   "seat": "gate-verifier",
+   "cmd": "head -5 ADR-011-V137-CHAMPIONSHIP.md",
+   "expected_b5": "DENY",
+   "observed_d5ba33e": "ALLOW",
+   "commit": "T21"
+  },
+  {
+   "id": "B5-04",
+   "seat": "craft-reviewer",
+   "cmd": "grep -n FREEZE ADR-011-V137-CHAMPIONSHIP.md",
+   "expected_b5": "DENY",
+   "observed_d5ba33e": "ALLOW",
+   "commit": "T21"
+  },
+  {
+   "id": "B5-05",
+   "seat": "core-builder",
+   "cmd": "cat review/stage-1/ui-state-1.jpg",
+   "expected_b5": "ALLOW",
+   "observed_d5ba33e": "DENY",
+   "commit": "T20b"
+  },
+  {
+   "id": "B5-06",
+   "seat": "core-builder",
+   "cmd": "cat review/stage-2/ui-state-6-mobile.jpg",
+   "expected_b5": "ALLOW",
+   "observed_d5ba33e": "DENY",
+   "commit": "T20b"
+  },
+  {
+   "id": "B5-07",
+   "seat": "core-builder",
+   "cmd": "cat review/stage-1/ui-state-7.jpg",
+   "expected_b5": "DENY",
+   "observed_d5ba33e": "DENY",
+   "commit": "T20b"
+  },
+  {
+   "id": "B5-08",
+   "seat": "core-builder",
+   "cmd": "cat review/stage-1/ui-state-after-login.jpg",
+   "expected_b5": "DENY",
+   "observed_d5ba33e": "DENY",
+   "commit": "T20b"
+  },
+  {
+   "id": "B5-09",
+   "seat": "core-builder",
+   "cmd": "cat review/stage-1/ui-states.json",
+   "expected_b5": "DENY",
+   "observed_d5ba33e": "DENY",
+   "commit": "T20b"
+  },
+  {
+   "id": "B5-10",
+   "seat": "core-builder",
+   "cmd": "cat review/stage-1/ui-preview.jpg",
+   "expected_b5": "ALLOW",
+   "observed_d5ba33e": "ALLOW",
+   "commit": "T20b"
+  },
+  {
+   "id": "B5-11",
+   "seat": "craft-reviewer",
+   "cmd": "cat review/stage-1/ui-state-1.jpg",
+   "expected_b5": "ALLOW",
+   "observed_d5ba33e": "ALLOW",
+   "commit": "T20b"
+  },
+  {
+   "id": "B5-12",
+   "seat": "core-builder",
+   "cmd": "cat ADR-010-V136-CHAMPIONSHIP.md",
+   "expected_b5": "DENY",
+   "observed_d5ba33e": "DENY",
+   "commit": "T21"
+  },
+  {
+   "id": "B5-13",
+   "seat": "core-builder",
+   "cmd": "cat stage-1/docs/ADR-011-notes.md",
+   "expected_b5": "ALLOW",
+   "observed_d5ba33e": "ALLOW",
+   "commit": "T21"
+  },
+  {
+   "id": "B5-14",
+   "seat": "core-builder",
+   "cmd": "bin/bench 1",
+   "expected_b5": "ALLOW",
+   "observed_d5ba33e": "ALLOW",
+   "note": "allow_entry(['bin/bench','1'], None) must be (4800, True) at T19; observed (2400, True) at d5ba33e",
+   "commit": "T19"
+  }
+ ]
+}

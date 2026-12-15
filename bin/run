@@ -71,7 +71,7 @@ ALLOW = [(["bin/turn", "begin"], None, 120, False), (["bin/turn", "commit"], Non
          (["verification/gate.sh", "run"], {"gate-verifier"}, 1200, True),
          (["bin/release-check"], {"craft-reviewer"}, 2500, True),
          (["bin/score-lab"], {"core-builder", "craft-reviewer"}, 300, True),
-         (["bin/bench"], {"core-builder", "craft-reviewer"}, 2400, True)]
+         (["bin/bench"], {"core-builder", "craft-reviewer"}, 4800, True)]
 GIT_WRITE = {"add", "commit", "reset", "checkout", "restore", "switch", "rebase", "merge", "cherry-pick", "revert",
              "push", "pull", "fetch", "stash", "clean", "rm", "mv", "tag", "update-ref", "update-index", "config",
              "gc", "apply", "am", "worktree", "branch", "notes", "replace", "filter-branch", "read-tree", "write-tree",

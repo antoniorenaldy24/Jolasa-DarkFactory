@@ -7,6 +7,7 @@ import math
 import os
 import re
 import secrets
+import stat
 from typing import Callable
 
 from dfturn import materials, releasegate, safeio
@@ -38,6 +39,7 @@ DIAG_CHARS = 200
 CTRL_RX = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")
 SEED_MIN = 100_000_000
 SEED_MAX = 999_999_999
+SEEDS_LEN = (3, 16)
 
 
 def _sig6(x: float) -> float:
@@ -196,9 +198,52 @@ def seeds_path(state_dir: str, stage: int) -> str:
     return os.path.join(state_dir, "bench", f"stage-{stage}.seeds.json")
 
 
+def has_bench_symlink(stage_dir: str) -> bool:
+    """Return True if stage-N or stage-N/bench is a symlink, or any entry below stage-N/bench
+    is not a regular file or directory (lstat only, never following symlinks)."""
+    try:
+        st_stage = os.lstat(stage_dir)
+    except OSError:
+        return False
+    if stat.S_ISLNK(st_stage.st_mode):
+        return True
+    if not stat.S_ISDIR(st_stage.st_mode):
+        return False
+    bench_dir = os.path.join(stage_dir, "bench")
+    try:
+        st_bench = os.lstat(bench_dir)
+    except OSError:
+        return False
+    if stat.S_ISLNK(st_bench.st_mode):
+        return True
+    if not stat.S_ISDIR(st_bench.st_mode):
+        return False
+    stack = [bench_dir]
+    while stack:
+        cur = stack.pop()
+        try:
+            names = os.listdir(cur)
+        except OSError:
+            return True
+        for name in names:
+            p = os.path.join(cur, name)
+            try:
+                st = os.lstat(p)
+            except OSError:
+                return True
+            mode = st.st_mode
+            if stat.S_ISDIR(mode):
+                stack.append(p)
+            elif stat.S_ISREG(mode):
+                continue
+            else:
+                return True
+    return False
+
+
 def read_seeds(state_dir: str, stage: int) -> tuple[list[int], str] | None:
     raw = safeio.read_regular(seeds_path(state_dir, stage), limit=65536)
-    if raw is None:
+    if raw is None or len(raw) > 65536:
         return None
     try:
         doc = json.loads(raw.decode("utf-8"))
@@ -206,8 +251,14 @@ def read_seeds(state_dir: str, stage: int) -> tuple[list[int], str] | None:
         return None
     if not isinstance(doc, dict) or doc.get("schema") != "df.bench.seeds/1":
         return None
+    if isinstance(doc.get("stage"), bool) or doc.get("stage") != stage:
+        return None
     seeds = doc.get("seeds")
-    if not isinstance(seeds, list) or not all(isinstance(x, int) and not isinstance(x, bool) for x in seeds):
+    if not isinstance(seeds, list) or not SEEDS_LEN[0] <= len(seeds) <= SEEDS_LEN[1]:
+        return None
+    if not all(isinstance(x, int) and not isinstance(x, bool) and SEED_MIN <= x <= SEED_MAX for x in seeds):
+        return None
+    if len(set(seeds)) != len(seeds):
         return None
     return seeds, hashlib.sha256(raw).hexdigest()
 
