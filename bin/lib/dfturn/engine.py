@@ -1817,14 +1817,17 @@ SHELL_BUDGET_RULE = (
 FIXTURE_CONTRACT = (
     "Runner fixtures (the only ones; there is no conftest.py):\n"
     "  base_url -> str such as 'http://sut:8080' (no trailing slash)\n"
-    "  http -> requests.Session with a 10 s timeout on every call: http.get(base_url + '/x'), http.post(base_url + '/x', json={...})\n"
-    "  page -> Playwright sync Page (1280x720, fresh context per test); the test FAILS on any console error, page error "
-    "or request to another host\n"
+    "  http -> requests.Session; a call without timeout= waits REQUEST_LIMIT seconds when the ledger declares one, else a 10 s timeout: "
+    "http.get(base_url + path), http.post(base_url + path, json={...}). "
+    "Pass timeout=<seconds> explicitly on every call to an endpoint for which the spec states a longer limit.\n"
+    "  page -> Playwright sync Page (1280x720, fresh context per test, base URL set; page.goto(base_url + path) or a relative path); "
+    "the test FAILS on any console error (a 4xx resource-load message excepted), page error or request to another host\n"
     "  run_cli(args: list[str], stdin: str | None = None, timeout: int = 20) -> (exit_code: int, stdout: str, stderr: str)\n"
     "  df_restart(timeout: float = 75.0) -> None: abruptly SIGKILLs and restarts the service container on the same disk, then waits for health (use whenever a REQ requires crash/restart durability)\n"
     "  request_limit -> float | None (declared REQUEST_LIMIT seconds from DF_SLA_LIMIT, or None)\n"
     "  previous_base_url -> str (stage N-1 service URL from DF_PREVIOUS_BASE_URL; stage >= 2, auto-marked @pytest.mark.upgrade)\n"
-    "  concurrent(n, fn, total=None) -> dict with nearest-rank stats (n, p50, p99, max, over_limit, errors) and .assert_sla()\n"
+    "  concurrent(n, fn, total=None) -> dict with nearest-rank stats (n, p50, p99, max, over_limit, errors) and .assert_sla(), "
+    "which fails when a call exceeds the limit, p99 exceeds half the limit or any call errors, on two runs\n"
     "  capture_ui_state(page, name) -> int | None (captures desktop+mobile JPEG into a fixed slot 1..6 for review when UI states exist)\n"
     "Runner image: pytest 9.0.2, requests 2.32.3, playwright 1.50.0 (no httpx); import every module you use."
 )
@@ -1950,7 +1953,8 @@ def _build_task_block(repo: str, case: str, stage: int, st: dict | None, wo: str
             "with its checks, not one per value. There is no upper bound on REQ or WO count.\n"
             "UI contract: copy EVERY explicit route, param, & `data-testid` from Dispatch verbatim into REQ-<xx>; add ASSUMPTION-UI-<xx> ONLY for unspecified interactive UI controls/stats. Do NOT invent next-stage features (no overshoot).\n"
             f"WO grammar (<={dfcfg.cfg_int(_config(), 'max_reqs_per_wo')} REQs and <=6 files per WO, dependency-ordered; aim for 4-8 cohesive WOs on large specs; every NEW/CHANGED REQ in exactly one WO):\n"
-            "  WO-<xx> | REQ-<xx>[, REQ-<yy>] | <goal> | <done-when>"
+            "  WO-<xx> | REQ-<xx>[, REQ-<yy>] | <goal> | <done-when>\n"
+            "WO-01 rule: put the state-setup hooks and the create calls that later checks use for setup in WO-01, so every WO's tests can run against the WO-01 build."
         )
         task = (f"{src_line}Specification: {disp_rel} ({n_lines} lines), inlined in full below.\n"
                 f"{rules}\nDispatch:\n{raw_body}")
@@ -2021,6 +2025,10 @@ def _build_task_block(repo: str, case: str, stage: int, st: dict | None, wo: str
             "WO-boundary rule: tests marked with an early WO's REQs MUST NOT call endpoints or behaviors implemented only by later WOs; keep early-WO tests self-contained so incremental WO verification works cleanly.\n"
             "Incremental write rule: write ONE WO test file per step immediately (start by writing test_wo01.py right after reading ledger.md/wo.md — NEVER plan all test files in reasoning before calling write, or you will hit output truncation).\n"
             f"{prior_line}"
+            "Forward-compatible assertion rule: assert the exact value of every field a REQ names (body['x']['y'] == v, or {k: body[k] for k in want} == want). "
+            "Never assert the whole key set of a JSON object or whole-object equality: a later stage may add fields to the same records, and the BASELINE test would then fail against a correct build.\n"
+            "Assertion placement rule: bin/turn counts only asserts written in the test function body (assert, expect(...).to_*, pytest.raises, .assert_sla()); "
+            "a test whose only check is a call to a helper that asserts counts as having no assert.\n"
             f"{FIXTURE_CONTRACT}\n"
             f"{SHELL_BUDGET_RULE}\n"
             "No-host-server rule: NEVER start mock servers or run pytest on the WSL host in WRITE_TESTS — author tests from plan/stage-"
@@ -2039,8 +2047,8 @@ def _build_task_block(repo: str, case: str, stage: int, st: dict | None, wo: str
             f"{CREDENTIAL_RULE}\n"
             f"{assump_block}"
             f"Exempt REQs (rewrite allowed): {', '.join(exempt_ids) or 'none'}\n"
-            f"{verdict_hint}"
             f"Target REQs ({len(rows)}):\n" + "\n".join(rows)
+            + (f"\n{verdict_hint.rstrip()}" if verdict_hint else "")
         )
         return task, "bin/run commit -- bin/turn commit"
 
@@ -2820,6 +2828,16 @@ def has_active_sla_test(files: dict[str, str]) -> bool:
     return False
 
 
+def sla_union_sources(repo: str, n: int, wt_py: dict[str, str]) -> dict[str, str]:
+    """Stage-n worktree tests plus HEAD tests of stages 1..n-1 (the set gate.sh runs cumulatively)."""
+    union_py: dict[str, str] = dict(wt_py)
+    for s_prev in range(1, n):
+        for p_rel, p_bytes in _read_head_tree_files(repo, f"verification/stage-{s_prev}/").items():
+            if p_rel.endswith(".py"):
+                union_py[p_rel] = p_bytes.decode("utf-8", errors="replace")
+    return union_py
+
+
 def sla_test_rule_applies(interface: str, request_limit, wo: str) -> bool:
     return interface == "http" and request_limit is not None and not wo.startswith("TESTS.r")
 
@@ -3401,13 +3419,7 @@ def cmd_commit(argv: list[str]) -> tuple[str, int]:
 
             req_lim = (parsed_ledger or {}).get("request_limit")
             if sla_test_rule_applies(str(st.get("interface") or ""), req_lim, wo):
-                union_py: dict[str, str] = dict(wt_py)
-                for s_prev in range(1, n):
-                    prev_files = _read_head_tree_files(repo, f"verification/stage-{s_prev}/")
-                    for p_rel, p_bytes in prev_files.items():
-                        if p_rel.endswith(".py"):
-                            union_py[p_rel] = p_bytes.decode("utf-8", errors="replace")
-                if not has_active_sla_test(union_py):
+                if not has_active_sla_test(sla_union_sources(repo, n, wt_py)):
                     raise RefusedError(
                         "SLA_TEST_MISSING: REQUEST_LIMIT is numeric — add at least one active (unskipped) "
                         "@pytest.mark.sla test with an assert or .assert_sla() call"

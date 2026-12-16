@@ -105,6 +105,11 @@ def pytest_collection_modifyitems(config, items):
             "selected": [i.nodeid for i in items],
             "node_reqs": {i.nodeid: _item_reqs(i) for i in items},
             "unmarked": [],
+            "sla_items": [i.nodeid for i in items if list(i.iter_markers("sla"))],
+            "previous_base_url_items": [
+                i.nodeid for i in items
+                if "previous_base_url" in (getattr(i, "fixturenames", ()) or ())
+            ],
         }
         with open(report_path, "w", encoding="utf-8") as f:
             json.dump(payload, f, indent=2)
@@ -603,7 +608,7 @@ def page(request, _df_browser, base_url):
     console_errs: list[str] = []
     page_errs: list[str] = []
 
-    context = _df_browser.new_context(extra_http_headers={"X-DF-Test-Id": test_id})
+    context = _df_browser.new_context(base_url=base_url, extra_http_headers={"X-DF-Test-Id": test_id})
     pg = context.new_page()
 
     # Intercept ONLY non-allowed URLs in the Playwright server process so same-origin
@@ -637,6 +642,8 @@ def page(request, _df_browser, base_url):
             text = msg.text or ""
             loc_url = (msg.location or {}).get("url", "")
             if "/favicon.ico" in loc_url or ("favicon.ico" in text and "404" in text):
+                return
+            if text.startswith("Failed to load resource: the server responded with a status of 4"):
                 return
             console_errs.append(text)
 

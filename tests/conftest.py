@@ -45,6 +45,9 @@ def _isolate_factory_state_env(tmp_path, monkeypatch):
     cur_handles = os.environ.get("DF_HANDLES_FILE")
     if not cur_handles or os.path.normpath(cur_handles).startswith("/opt/darkfactory"):
         monkeypatch.setenv("DF_HANDLES_FILE", str(handles))
+    # V1.3.7 P3 (K-7 / L-18): isolate XDG_DATA_HOME and OpenRouter base URL so tests never read host auth.json or hit public network
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "_xdg"))
+    monkeypatch.setenv("DF_OPENROUTER_BASE_URL", "http://127.0.0.1:9")
     # V1.3.6 B2 T8 (A2-8.9 / A3-19): patch HOST_CONFIG_PATH so in-process DF_SEAT calls stay hermetic
     from dfturn import engine as _engine
     monkeypatch.setattr(_engine, "HOST_CONFIG_PATH", str(cfg))

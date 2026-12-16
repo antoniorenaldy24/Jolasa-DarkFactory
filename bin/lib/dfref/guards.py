@@ -56,6 +56,8 @@ def _is_assertion(node):
             and node.func.attr.startswith(("to_", "not_to_")) and node.func.value.args \
             and not isinstance(node.func.value.args[0], ast.Constant):
         return True
+    if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "assert_sla":
+        return True
     if isinstance(node, ast.withitem):
         c = node.context_expr
         return isinstance(c, ast.Call) and _name(c) == "raises" and bool(c.args)

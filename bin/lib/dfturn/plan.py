@@ -194,7 +194,11 @@ def parse_ledger(text: str) -> tuple[dict | None, list[str]]:
             if ok:
                 baseline_env = parsed_env
             else:
-                errs.append(f"ledger:{lineno}: invalid BASELINE_ENV header")
+                errs.append(
+                    f"ledger:{lineno}: invalid BASELINE_ENV header "
+                    "(expected 1-4 space-separated NAME=VALUE pairs that switch the candidate image to the starting policy, "
+                    "for example BASELINE_ENV: POLICY_MODE=baseline; omit the line when the service has no such switch)"
+                )
             baseline_env_seen = True
             continue
         if line.startswith("CONSTRAINT:"):

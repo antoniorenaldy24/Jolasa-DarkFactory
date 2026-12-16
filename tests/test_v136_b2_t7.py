@@ -460,9 +460,11 @@ def test_t7_07_preflight_refuses_missing_sla_and_stage1_previous_base_url(tmp_pa
     assert rc2 == 1 and doc2["status"] == "REFUSE", doc2
     want = (
         "REQUEST_LIMIT declared: add at least one @pytest.mark.sla test that seeds state to the size "
-        "the spec states and drives concurrent reads and writes through the concurrent fixture"
+        "the spec states and drives concurrent reads and writes through the concurrent fixture "
+        "(active, unskipped; in this stage's tests or an earlier stage's tests in force)"
     )
     assert want in doc2["reasons"], doc2["reasons"]
+    assert any("active, unskipped" in r for r in doc2["reasons"]), doc2["reasons"]
 
 
 # ---------------------------------------------------------------------------

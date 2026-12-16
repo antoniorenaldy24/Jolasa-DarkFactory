@@ -156,9 +156,13 @@ def _make_stub_handler(status_code: int):
     return _StubHandler
 
 
+class _StubHTTPServer(http.server.ThreadingHTTPServer):
+    request_queue_size = 128
+
+
 def start_stub_server(status_code: int, host: str = "127.0.0.1", port: int = 0):
     """Start a ThreadingHTTPServer returning `status_code` with `{}` + application/json for all methods/paths."""
-    srv = http.server.ThreadingHTTPServer((host, port), _make_stub_handler(status_code))
+    srv = _StubHTTPServer((host, port), _make_stub_handler(status_code))
     thr = threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.1}, daemon=True)
     thr.start()
     return srv, thr
@@ -239,9 +243,12 @@ class _BaseStub(http.server.BaseHTTPRequestHandler):
             return lambda: self._respond(head_only=False)
         raise AttributeError(name)
 
+class _StubHTTPServer(http.server.ThreadingHTTPServer):
+    request_queue_size = 128
+
 def _start_stub(code):
     cls = type(f"_Stub{code}", (_BaseStub,), {"status_code": code})
-    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), cls)
+    srv = _StubHTTPServer(("127.0.0.1", 0), cls)
     thr = threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.1}, daemon=True)
     thr.start()
     return srv, srv.server_address[1]
@@ -701,10 +708,11 @@ def run_preflight(
         if stage == 1 and collect_rep.get("previous_base_url_items"):
             reasons.append("previous_base_url is only available from stage 2")
         if collect_rc == 0 and iface == "http" and sla_cfg.get("request_limit") is not None:
-            if not (collect_rep.get("sla_items") or []):
+            if not engine.has_active_sla_test(engine.sla_union_sources(repo, stage, wt_py)):
                 reasons.append(
                     "REQUEST_LIMIT declared: add at least one @pytest.mark.sla test that seeds state to the size "
-                    "the spec states and drives concurrent reads and writes through the concurrent fixture"
+                    "the spec states and drives concurrent reads and writes through the concurrent fixture "
+                    "(active, unskipped; in this stage's tests or an earlier stage's tests in force)"
                 )
         _sa_raw = safeio.read_json_regular(os.path.join(out_dir, "selected-a.json"), {}, limit=5 * 1024 * 1024)
         _sb_raw = safeio.read_json_regular(os.path.join(out_dir, "selected-b.json"), {}, limit=5 * 1024 * 1024)

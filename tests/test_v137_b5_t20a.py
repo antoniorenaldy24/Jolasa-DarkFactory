@@ -373,6 +373,6 @@ def test_t20a_10_handoff_deterministic_and_task_goldens_byte_identical(tmp_path,
     _, c = b.split("\nTarget REQs:\n", 1)
     t_bld_norm = a + "Allowlisted base images:\n<BASE_IMAGES>\nTarget REQs:\n" + c
 
-    assert hashlib.sha256(t_disp.encode("utf-8")).hexdigest() == "6af98c8d902a09abdcaf450554c90145ccb188ee95a8ca752c1a27f8d072ca34"
-    assert hashlib.sha256(t_wt_norm.encode("utf-8")).hexdigest() == "98adf5cd6c63f952fd4a5c1b7759c7682f28f1f2f4b39ae7c254ad5d6e30d237"
+    assert hashlib.sha256(t_disp.encode("utf-8")).hexdigest() == "93881359c2c0a6ede0c02d248ff4a1142cc07210b6035ea73631dcf8c549121f"
+    assert hashlib.sha256(t_wt_norm.encode("utf-8")).hexdigest() == "51d0c72c1c59d4af27c24ae704a51017e96e2e88e7fdf904abc07764355f93b9"
     assert hashlib.sha256(t_bld_norm.encode("utf-8")).hexdigest() == "ab177cce1a66b5210fb291ab2f3ce4f82f80f668aa0a2c658263712cfc17591f"
