@@ -1635,10 +1635,13 @@ def _handle_auto_lead(repo: str, st: dict, events: list[dict], hdr: dict) -> tup
             and parsed_ledger.get("score_objective")
             and _commit_has_file(repo, builder_sha, f"stage-{n}/bench/run.py")
         ):
+            init_sha = st_new.get("stage_init_sha")
+            init_bench_tree = _git_tree_sha(repo, init_sha, f"stage-{n}/bench") if (n >= 2 and init_sha) else None
+            cur_bench_tree = _git_tree_sha(repo, builder_sha, f"stage-{n}/bench")
             score_cap = dfcfg.cfg_int(_config(), "score_opt_cap")
-            if score_cap >= 1:
+            if score_cap >= 1 and not (n >= 2 and init_bench_tree and cur_bench_tree == init_bench_tree):
                 best_tree = _git_tree_sha(repo, builder_sha, f"stage-{n}")
-                bench_tree = _git_tree_sha(repo, builder_sha, f"stage-{n}/bench")
+                bench_tree = cur_bench_tree
                 r_st, r_status, r_val = _bench_receipt_state(n, best_tree)
                 init_best_val = r_val if (r_st == "fresh" and r_status == "PASS") else None
                 score_reqs = [
@@ -2093,7 +2096,10 @@ def _build_task_block(repo: str, case: str, stage: int, st: dict | None, wo: str
                 f"Score bench: write stage-{stage}/bench/run.py (env TARGET_BASE_URL, BASELINE_BASE_URL if set, MATERIALS_DIR, "
                 f"SEEDS = comma-separated, OUT) writing strict JSON OUT/score.json: per_seed = [{{seed, value, broken, late}}] "
                 f"in SEEDS order, value = per_seed mean, broken/late = integer sums, seeds = len(SEEDS); with a baseline add "
-                f"baseline_value (mean) on top and per entry; run `bin/run bench -- bin/bench {stage}`."
+                f"baseline_value (mean) on top and per entry; run `bin/run bench -- bin/bench {stage}`. "
+                f"Higher value is better: when lower is better (a loss, cost or latency objective), write its negation. "
+                f"bin/bench sets STAGE to this stage; load this stage's reference files from MATERIALS_DIR, and if "
+                f"stage-{stage}/bench/run.py came from an earlier stage, update it for this stage before the last functional WO."
             ] if (parsed_ledger or {}).get("score_objective") else []),
             f"Keep green REQs: {', '.join(keep_ids) or 'none'}",
             *([f"Removed by this stage's dispatch (no longer required or tested): {compress_req_ids(st.get('removed_reqs'))}"]
@@ -2119,7 +2125,7 @@ def _build_task_block(repo: str, case: str, stage: int, st: dict | None, wo: str
             lines.append(
                 f"SCORE MODE (WO-SCORE-{sk} of {scap}): improve the bench value for SCORE_OBJECTIVE without breaking any target REQ; "
                 f"run bin/run bench -- bin/bench {stage} before committing VERIFY; do not edit stage-{stage}/bench/; "
-                f"if no further gain is realistic, commit --action BLOCKED --reason NO_PROGRESS."
+                f"if no further gain is realistic, commit --action BLOCKED --reason NO_PROGRESS. Higher bench value is better."
             )
         return "\n".join(lines), "bin/run commit -- bin/turn commit --action VERIFY"
 

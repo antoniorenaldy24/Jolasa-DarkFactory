@@ -4,7 +4,7 @@
 seeds_ok(doc, stage)   K19.3 read_seeds acceptance (schema, stage, 3..16 distinct ints in range)
 bench_refusal(entries) K19.1 symlink / special-file refusal over stage-N, stage-N/bench and below
 receipt_state(rec)     K19.5 PASS receipts whose value is not a finite number within BOUND -> INVALID_OUTPUT
-score_bench_line(n)    K19.4 [EXACT] BUILD TASK line (<= 400 chars for 1 <= n <= 99)
+score_bench_line(n)    K19.4 [EXACT] BUILD TASK line (<= 720 chars for 1 <= n <= 99; Addendum 34-A)
 BENCH_JOB_TIMEOUT_S    K19.2 bin/run ALLOW timeout for bin/bench (>= worst case of bin/bench itself)
 
 Usage: bench_hardening_oracle.py --selftest
@@ -74,7 +74,10 @@ def score_bench_line(n: int) -> str:
         f"Score bench: write stage-{n}/bench/run.py (env TARGET_BASE_URL, BASELINE_BASE_URL if set, MATERIALS_DIR, "
         f"SEEDS = comma-separated, OUT) writing strict JSON OUT/score.json: per_seed = [{{seed, value, broken, late}}] "
         f"in SEEDS order, value = per_seed mean, broken/late = integer sums, seeds = len(SEEDS); with a baseline add "
-        f"baseline_value (mean) on top and per entry; run `bin/run bench -- bin/bench {n}`."
+        f"baseline_value (mean) on top and per entry; run `bin/run bench -- bin/bench {n}`. "
+        f"Higher value is better: when lower is better (a loss, cost or latency objective), write its negation. "
+        f"bin/bench sets STAGE to this stage; load this stage's reference files from MATERIALS_DIR, and if "
+        f"stage-{n}/bench/run.py came from an earlier stage, update it for this stage before the last functional WO."
     )
 
 
@@ -143,12 +146,13 @@ def selftest() -> int:
             bad += 1
     for n in range(1, 100):
         t = score_bench_line(n)
-        if len(t) > 400 or "\n" in t:
+        if len(t) > 720 or "\n" in t:  # Addendum 34-A
             print(f"FAIL line len {n}: {len(t)}")
             bad += 1
         for tok in ("TARGET_BASE_URL", "BASELINE_BASE_URL", "MATERIALS_DIR", "SEEDS", "OUT", "score.json",
                     f"bin/run bench -- bin/bench {n}", "per_seed", "seed, value, broken, late", "baseline_value",
-                    "mean", "integer sums", "len(SEEDS)", "in SEEDS order"):
+                    "mean", "integer sums", "len(SEEDS)", "in SEEDS order",
+                    "Higher value is better", "STAGE", f"stage-{n}/bench/run.py came from an earlier stage"):
             if tok not in t:
                 print(f"FAIL token {tok!r} stage {n}")
                 bad += 1

@@ -864,7 +864,7 @@ def test_t18a_17_build_task_materials_and_bench_lines(tmp_path):
     mat_lines = [l for l in out1.splitlines() if "plan/stage-1/materials/" in l]
     bench_lines = [l for l in out1.splitlines() if "stage-1/bench/run.py" in l]
     assert len(mat_lines) == 1 and len(mat_lines[0]) <= 200
-    assert len(bench_lines) == 1 and len(bench_lines[0]) <= 400
+    assert len(bench_lines) == 1 and len(bench_lines[0]) <= 720  # Addendum 34-A
     for tok in ("TARGET_BASE_URL", "BASELINE_BASE_URL", "MATERIALS_DIR", "SEEDS", "OUT", "score.json", "bin/run bench -- bin/bench 1"):
         assert tok in bench_lines[0], f"missing {tok!r} in {bench_lines[0]!r}"
     assert out1.index("plan/stage-1/materials/") < out1.index("Keep green REQs:")

@@ -331,7 +331,7 @@ def test_t19_04_refusal_precedes_prereq1_and_prereq3(tmp_path):
 
 
 def test_t19_05_build_task_bench_line_exact_oracle_and_t17_parity(tmp_path):
-    """T19-05 (R->G): BUILD TASK bench line == score_bench_line(1) (396 chars); TASK minus materials+bench == T17 TASK."""
+    """T19-05 (R->G): BUILD TASK bench line == score_bench_line(1) (700 chars, Addendum 34-A); TASK minus materials+bench == T17 TASK."""
     oracle = _load_mod("bench_hardening_oracle", "tests/fixtures/b5/bench_hardening_oracle.py")
     r0, s0, c0, sha0 = _setup_stage1_repo(tmp_path / "none")
     m0 = protocol.format_message("@core-builder", 1, "WO-01", 1, sha0, "plan/stage-1/state.json", "BUILD", "NONE", ["Go"])
@@ -346,7 +346,7 @@ def test_t19_05_build_task_bench_line_exact_oracle_and_t17_parity(tmp_path):
     out1 = _preturn(r1, s1, c1, "core-builder", "@lead-architect", "m-1", m1)["raw_output"]
 
     exp_line = oracle.score_bench_line(1)
-    assert len(exp_line) == 396
+    assert len(exp_line) == 700  # Addendum 34-A
     bench_lines = [l for l in out1.splitlines() if l.startswith("Score bench:")]
     mat_lines = [l for l in out1.splitlines() if "plan/stage-1/materials/" in l]
     assert bench_lines == [exp_line], f"got {bench_lines!r}"
