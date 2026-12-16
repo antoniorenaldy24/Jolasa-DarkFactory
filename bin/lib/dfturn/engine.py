@@ -426,8 +426,8 @@ def _format_send(to: str, msg: str) -> str:
 
 
 def _format_work(case: str, stage: int, wo: str, attempt: int, task: str, next_cmd: str) -> str:
-    max_task = 3500 if case == "DISPATCH" else 6000
-    max_text = 3780 if case == "DISPATCH" else 6400
+    max_task = 3500 if case == "DISPATCH" else (7200 if case == "WRITE_TESTS" else 6000)
+    max_text = 3780 if case == "DISPATCH" else (7600 if case == "WRITE_TESTS" else 6400)
     trunc_note = (
         f"\n...[truncated; read full specification in plan/stage-{stage}/dispatch.md]"
         if case == "DISPATCH"
@@ -1992,7 +1992,9 @@ def _build_task_block(repo: str, case: str, stage: int, st: dict | None, wo: str
         )
         verdict_hint = ""
         if wo.startswith("TESTS.r"):
-            hint_parts: list[str] = []
+            hint_parts: list[str] = [
+                "Retest context: read review/VERDICT.md in full before editing tests."
+            ]
             pv = st.get("test_defect_pending_verify") if isinstance(st.get("test_defect_pending_verify"), dict) else None
             if pv and pv.get("wo"):
                 pv_wo = str(pv["wo"])
@@ -2013,18 +2015,22 @@ def _build_task_block(repo: str, case: str, stage: int, st: dict | None, wo: str
             v_raw = (_read_head_file(repo, "review/VERDICT.md") or "").strip()
             if v_raw:
                 hint_parts.append(
-                    "Retest context (latest review/VERDICT.md — fix the failing/flaky test assertions for Exempt REQs; "
+                    "Latest review/VERDICT.md excerpt (fix failing/flaky test assertions for Exempt REQs; "
                     "do NOT leave broken exact-count shared-container assertions intact):\n"
-                    f"{v_raw[:1500]}"
+                    f"{v_raw}"
                 )
-            if hint_parts:
-                verdict_hint = "\n".join(hint_parts) + "\n"
+            joined_hint = "\n".join(hint_parts)
+            if len(joined_hint) > 900:
+                joined_hint = joined_hint[:897] + "..."
+            verdict_hint = joined_hint + "\n"
         task = (
             f"Test dir: verification/stage-{stage}/ (files test_*.py, each test needs @pytest.mark.req('REQ-xx'); group tests into 1 file per WO rather than 1 file per REQ to conserve steps, while keeping 1 REQ per test fn so future CHANGED REQs supersede cleanly)\n"
             f"Test preflight (REQUIRED before commit): after writing tests, run `bin/run tp -- bin/test-preflight {stage}` (attachable job; if RUNNING, re-run the same command) and fix any REFUSE before `bin/run commit -- bin/turn commit`.\n"
             "WO-boundary rule: tests marked with an early WO's REQs MUST NOT call endpoints or behaviors implemented only by later WOs; keep early-WO tests self-contained so incremental WO verification works cleanly.\n"
             "Incremental write rule: write ONE WO test file per step immediately (start by writing test_wo01.py right after reading ledger.md/wo.md — NEVER plan all test files in reasoning before calling write, or you will hit output truncation).\n"
             f"{prior_line}"
+            f"Exempt REQs (rewrite allowed): {', '.join(exempt_ids) or 'none'}\n"
+            f"{verdict_hint}"
             "Forward-compatible assertion rule: assert the exact value of every field a REQ names (body['x']['y'] == v, or {k: body[k] for k in want} == want). "
             "Never assert the whole key set of a JSON object or whole-object equality: a later stage may add fields to the same records, and the BASELINE test would then fail against a correct build.\n"
             "Assertion placement rule: bin/turn counts only asserts written in the test function body (assert, expect(...).to_*, pytest.raises, .assert_sla()); "
@@ -2046,9 +2052,7 @@ def _build_task_block(repo: str, case: str, stage: int, st: dict | None, wo: str
             "XSS escaping checks when HTML renders user strings, concurrent writes if specified, abrupt crash/restart checks via `df_restart()` when persistence across restarts is specified, and Playwright UI flows asserting exact `count() == 1` for singleton controls when UI routes exist.\n"
             f"{CREDENTIAL_RULE}\n"
             f"{assump_block}"
-            f"Exempt REQs (rewrite allowed): {', '.join(exempt_ids) or 'none'}\n"
             f"Target REQs ({len(rows)}):\n" + "\n".join(rows)
-            + (f"\n{verdict_hint.rstrip()}" if verdict_hint else "")
         )
         return task, "bin/run commit -- bin/turn commit"
 

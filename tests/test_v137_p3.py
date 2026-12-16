@@ -711,6 +711,69 @@ def test_t_p3_11_write_tests_70_req_work_block_rules_and_exempt_visible(tmp_path
 
 
 # ---------------------------------------------------------------------------
+# T-P3-11b [U] R->G (at 8fcf50d): realistic S2 (9 prior test files, 2+ assumptions, 70 REQs, 1500-char VERDICT)
+# keeps Exempt REQs, Retest context, review/VERDICT.md, and K-2c/d rules visible in S2 TESTS & TESTS.r1 (WEAK_TESTS)
+# ---------------------------------------------------------------------------
+def test_t_p3_11b_stage2_realistic_size_exempt_and_verdict_visible(tmp_path):
+    from dfturn import engine
+
+    repo = str(tmp_path / "repo_s2")
+    os.makedirs(repo)
+    for k in range(1, 9):
+        _write(repo, f"verification/stage-1/test_wo{k:02d}.py", f"import pytest\n@pytest.mark.req('REQ-{k:02d}')\ndef test_w{k}():\n    assert 1 == 1\n")
+    _write(repo, "verification/stage-1/test_sla.py", "import pytest\n@pytest.mark.req('REQ-70')\n@pytest.mark.sla\ndef test_sla():\n    assert 1 == 1\n")
+    assumps = [
+        "ASSUMPTION-01: Error message strings are human-readable text; callers assert status code and code key rather than exact phrasing.",
+        "ASSUMPTION-02: Rotation endpoints echo the caller selector and day without repeating secret values in any response field.",
+        "ASSUMPTION-UI-01: Primary status container renders plain integer counters and hides detail rows before initial load succeeds.",
+    ]
+    req_lines = [
+        f'REQ-{i:02d} | {"CHANGED" if i in (10, 19) else "NEW"} | Observable rule number {i:02d} describing exact status code, payload fields, pagination order, and error handling behavior across boundaries | Exercise endpoint {i:02d} with valid and malformed inputs and verify response fields | "Normative quote {i:02d} requiring strict contract behavior."'
+        for i in range(1, 71)
+    ]
+    _write(
+        repo,
+        "plan/stage-2/ledger.md",
+        "INTERFACE: http\nHEALTH: /health\nREQUEST_LIMIT: 1.0\nCONCURRENCY_LIMIT: 50\nSLA_PROBE_PATHS: /records\n"
+        + "\n".join(assumps) + "\n"
+        + "\n".join(req_lines) + "\n",
+    )
+    verdict_body = (
+        "---\naction: WEAK_TESTS\n---\n\n## DEFECTS\n\n"
+        "1. WEAK_TESTS_MARKER_M2: mutant M2 survived on WO-02; strengthen assertions on response fields.\n"
+        + ("Detail line explaining mutant behavior and missing assertions. " * 24)
+    )
+    assert len(verdict_body) >= 1500
+    _write(repo, "review/VERDICT.md", verdict_body + "\n")
+    _git(repo, "init", "-q")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", "OPERATOR: seed s2 realistic")
+
+    st_s2 = {
+        "stage": 2, "status": "OPEN", "interface": "http", "health": "/health",
+        "request_limit": 1.0, "concurrency_limit": 50, "sla_probe_paths": ["/records"],
+        "ui_paths": [], "baseline_reqs": ["REQ-01"], "changed_reqs": ["REQ-10", "REQ-19"],
+        "retest_reqs": [],
+        "wo": {"WO-01": {"reqs": ["REQ-10", "REQ-19"], "status": "PENDING"}},
+    }
+    task_s2, next_s2 = engine._build_task_block(repo, "WRITE_TESTS", 2, st_s2, "TESTS", 1, {})
+    work_s2 = engine._format_work("WRITE_TESTS", 2, "TESTS", 1, task_s2, next_s2)
+    assert "Exempt REQs (rewrite allowed): REQ-10, REQ-19" in work_s2, work_s2
+    assert "Forward-compatible assertion rule" in work_s2, work_s2
+    assert "Assertion placement rule" in work_s2, work_s2
+
+    # S2 TESTS.r1 (WEAK_TESTS retest: no test_defect_pending_verify, context lives in review/VERDICT.md)
+    st_r1 = dict(st_s2, retest_reqs=["REQ-19"])
+    task_r1, next_r1 = engine._build_task_block(repo, "WRITE_TESTS", 2, st_r1, "TESTS.r1", 1, {})
+    work_r1 = engine._format_work("WRITE_TESTS", 2, "TESTS.r1", 1, task_r1, next_r1)
+    assert "Exempt REQs (rewrite allowed): REQ-10, REQ-19" in work_r1, work_r1
+    assert "Retest context: read review/VERDICT.md in full before editing tests." in work_r1, work_r1
+    assert "WEAK_TESTS_MARKER_M2" in work_r1, work_r1
+    assert "Forward-compatible assertion rule" in work_r1, work_r1
+    assert "Assertion placement rule" in work_r1, work_r1
+
+
+# ---------------------------------------------------------------------------
 # T-P3-12 [U] G->G: engine.sla_union_sources exact union & S2 cmd_commit inherits S1 SLA
 # ---------------------------------------------------------------------------
 def test_t_p3_12_sla_union_sources_and_s2_commit_inherits_s1_sla(tmp_path, monkeypatch):
