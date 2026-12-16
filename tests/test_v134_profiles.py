@@ -15,7 +15,7 @@ import pytest
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 HOST = os.path.join(ROOT, "host")
 OPENCODE = os.environ.get("DF_OPENCODE", "/home/wsl/.opencode/bin/opencode")
-PROFILES = ("c17a-ow", "c17b-hybrid", "c15-apex")
+PROFILES = ("c17a-ow", "c17b-hybrid", "c15-apex", "c17c-ow")
 
 
 def _load_tool(name):
@@ -37,12 +37,12 @@ def test_profile_bundle_passes_validator(pname):
     assert sorted(prof["seats"]) == sorted(pl.SEATS)
 
 
-def test_active_file_defaults_to_c17a_ow():
-    assert pl.active_profile_name(HOST) == "c17a-ow"
+def test_active_file_defaults_to_c17c_ow():
+    assert pl.active_profile_name(HOST) == "c17c-ow"
     prof = pl.load_profile(HOST)
     assert prof["seats"]["lead-architect"]["model"] == "moonshotai/kimi-k3.1-pro"
     assert prof["seats"]["core-builder"]["model"] == "moonshotai/kimi-k3.1-pro"
-    assert prof["seats"]["gate-verifier"]["model"] == "deepseek/deepseek-v4.1-flash-1017"
+    assert prof["seats"]["gate-verifier"]["model"] == "deepseek/deepseek-v4.1-flash-1214"
     assert prof["seats"]["craft-reviewer"]["model"] == "moonshotai/kimi-k3.1-pro"
 
 
@@ -161,6 +161,33 @@ def test_opencode_resolves_all_c17a_ow_seat_configs_live(tmp_path, seat):
     assert entry["limit"]["context"] == want_ctx and entry["limit"]["output"] == want_out
     if seat == "craft-reviewer":
         assert caps["attachment"] is True and caps["input"]["image"] is True
+
+
+@pytest.mark.skipif(not os.access(OPENCODE, os.X_OK), reason="opencode binary absent")
+def test_opencode_resolves_c17c_ow_verifier_live(tmp_path):
+    prof = pl.load_profile(HOST, "c17c-ow")
+    model = prof["seats"]["gate-verifier"]["model"]
+    assert model == "deepseek/deepseek-v4.1-flash-1214"
+    cfg_path = os.path.join(pl.profile_dir(HOST, "c17c-ow"), "opencode-gate-verifier.json")
+    env = dict(os.environ, XDG_DATA_HOME=str(tmp_path / "data"), OPENROUTER_API_KEY="dummy-not-a-key",
+               OPENCODE_CONFIG=cfg_path)
+    p = subprocess.run([OPENCODE, "models", "openrouter", "--verbose"], capture_output=True, text=True,
+                       env=env, cwd=str(tmp_path), timeout=120)
+    assert p.returncode == 0, p.stderr[-1500:]
+    text = "\n" + p.stdout
+    marker = "\nopenrouter/" + model + "\n{"
+    assert marker in text
+    start = text.find(marker) + len(marker) - 1
+    depth = 0
+    for end, ch in enumerate(text[start:], start):
+        depth += {"{": 1, "}": -1}.get(ch, 0)
+        if depth == 0:
+            break
+    entry = json.loads(text[start:end + 1])
+    caps = entry["capabilities"]
+    assert entry["api"]["id"] == model
+    assert caps["interleaved"] is False
+    assert entry["limit"]["context"] == 131072 and entry["limit"]["output"] == 32768
 
 
 def test_profile_dir_rejects_missing_open_weight_order(tmp_path):

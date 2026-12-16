@@ -57,3 +57,17 @@ Live Toy Rehearsals 1 and 2 on `f400247` exposed a disqualifying multi-turn agen
 - **Rehearsal 1 (`df-rehearsal-toy`):** 118 calls (`$0.2129`), 151 shell calls vs 2 native `read` calls, 5-minute stall on `WO-01` step 3 (11,787 reasoning tokens), and two `NO_PROGRESS: 20 calls` failures (`WO-04`, `WO-04.r2a`).
 - **Rehearsal 2 (`df-rehearsal-toy2`, even with explicit native `read` guidance):** `WO-01` (29 steps, 331s) and `WO-01.r1a` (18 steps, 409s) both wrote **0 files** into `stage-1/`, snooped factory docs/tests via shell, and entered a degenerate hallucination loop (`bin/run zz/stop/last/really-stop -c 'true'`).
 - **Resolution (P3):** Replaced `core-builder` in `c17a-ow` with live-proven `moonshotai/kimi-k3.1-pro` (`["Fireworks", "DeepInfra"]`), retaining 100% open-weight API execution and cross-family builder/verifier separation (`kimi-k3.1-pro` vs `deepseek-v4.1-flash-1017`), and blocked factory internal docs/reference tree/self-tests in `bin/run` `DENY_ALL` without affecting `stage-N/tests/`.
+
+## 7. V1.3.7 P1 Profile (`c17c-ow`): Verifier Upgrade to `deepseek-v4.1-flash-1214` (2026-12-16)
+
+Adds switchable 100% open-weight profile `c17c-ow` (active default via `tools/profile_switch.py c17c-ow`) keeping `moonshotai/kimi-k3.1-pro` (`["Fireworks", "DeepInfra"]`) on `lead-architect`, `core-builder`, and `craft-reviewer`, and upgrading `gate-verifier` from `deepseek/deepseek-v4.1-flash-1017` to `deepseek/deepseek-v4.1-flash-1214` (`["DeepInfra", "Cohere"]`, `allow_fallbacks: false`, `limit: 131072/32768`, zero permission changes).
+
+- **A/B Evidence & Explicit Limitations (`tools/ab_verifier.py`, 3 generic scenarios × 3 runs, `n=9` per model):**
+  - *4k output cap (`31-ab-verifier-live-v137`):* all three models hit `finish=length` on 8/9 calls; `1214` scored **7/9 AST clean** vs `1017` 9/9 (`kimi-k3.1-pro` was 43× costlier and 3× slower).
+  - *16k output cap (`32-ab-verifier-16k-v137`):* `1214` vs `1017` tied 9/9 AST clean and 8/9 SLA markers; `1214` improved `hard_pass_runs` (8/9 vs 6/9), cut `finish=length` truncations (1/9 vs 3/9), lowered median latency by 31% (19.92 s vs 28.84 s), and cost `$0.0077` vs `$0.0219` (2.8× lower, driven largely by one `$0.0096` outlier run on `1017`).
+  - *Methodological caveats:* `tools/ab_verifier.py` sends single-turn non-agentic completions without `provider.order` / `allow_fallbacks` pinning, so `ab_verifier.py` measured default OpenRouter routing rather than pinned DeepInfra/Cohere; pinned OpenCode tool-call execution on `1214` was confirmed separately via live smoke run.
+  - *Formal override:* the automated K9.3 decision rule returned `KEEP_BASELINE`. Promoting `c17c-ow` is an explicit operator override grounded in lower 16k truncation risk and latency while preserving cross-family separation and retaining `c17a-ow` intact.
+- **Endpoint Pricing Verified 2026-12-16 (OpenRouter public catalog):**
+  - `deepseek/deepseek-v4.1-flash-1214`: DeepInfra fp8 `$0.098/$0.294` per 1M input/output tokens (`cache_read` `$0.00294`); Cohere fp8 `$0.10/$0.50` per 1M tokens.
+  - `moonshotai/kimi-k3.1-pro`: Fireworks lists multiple endpoints spanning `$1.00/$5.00` to `$2.50/$12.50` per 1M tokens (primary endpoint reported 33% uptime at probe time; DeepInfra acts as ordered fallback); budget planning therefore applies a 1.25×–2× margin over spot pricing.
+- **Rollback:** `python3 -B tools/profile_switch.py c17a-ow` followed by `host/install.sh --profile c17a-ow --sync-config` restores `c17a-ow` atomically (1 mandate header line + 1 `FREEZE.md` hash row).

@@ -1,0 +1,47 @@
+{
+  "schema": "df.profile/1",
+  "name": "c17c-ow",
+  "description": "100% open-weight API stack (V1.3.7 P1): Kimi K3.1 Pro on lead/builder/craft + DeepSeek V4.1 Flash 1214 on verifier (operator override over c17a-ow; see ADR-009 \u00a77)",
+  "seats": {
+    "lead-architect": {
+      "provider": "openrouter",
+      "model": "moonshotai/kimi-k3.1-pro",
+      "effort": "default",
+      "routing": "open-weight",
+      "order": [
+        "Fireworks",
+        "DeepInfra"
+      ]
+    },
+    "core-builder": {
+      "provider": "openrouter",
+      "model": "moonshotai/kimi-k3.1-pro",
+      "effort": "default",
+      "routing": "open-weight",
+      "order": [
+        "Fireworks",
+        "DeepInfra"
+      ]
+    },
+    "gate-verifier": {
+      "provider": "openrouter",
+      "model": "deepseek/deepseek-v4.1-flash-1214",
+      "effort": "default",
+      "routing": "open-weight",
+      "order": [
+        "DeepInfra",
+        "Cohere"
+      ]
+    },
+    "craft-reviewer": {
+      "provider": "openrouter",
+      "model": "moonshotai/kimi-k3.1-pro",
+      "effort": "default",
+      "routing": "open-weight",
+      "order": [
+        "Fireworks",
+        "DeepInfra"
+      ]
+    }
+  }
+}
