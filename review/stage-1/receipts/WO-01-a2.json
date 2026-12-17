@@ -1,0 +1,251 @@
+{
+  "attempt": 2,
+  "commit_sha": "b6b3d6319f13a9e238f2d03ace38f6596710dae4",
+  "exit_codes": {
+    "airgap_boot": 0,
+    "diff_audit": 0,
+    "docker_build": 0,
+    "isolated_suite": 1,
+    "mutation_smoke": null,
+    "sla_probe": null,
+    "static_scan": 0
+  },
+  "gate_sha256": "bf97ece56e630c472cabfdc565954e1241a954c13af0cc5721f43a9d40e7c2ad",
+  "hmac": null,
+  "key": "S1/WO-01/A2/VERIFY",
+  "metrics": {
+    "durations_s": {
+      "airgap_boot": 1.955,
+      "diff_audit": 0.14,
+      "docker_build": 0.758,
+      "isolated_suite": 6.483,
+      "static_scan": 0.019
+    },
+    "failing_ids": [
+      "verification.stage-1.test_wo01::test_req09_day_validation_stale_time_and_high_water",
+      "verification.stage-1.test_wo01::test_req11_version_syntax_and_numeric_ordering",
+      "verification.stage-1.test_wo01::test_req19_bearer_auth_required_exact_statuses",
+      "verification.stage-1.test_wo01::test_req22_issue_tokens_each_kind_exact_fields",
+      "verification.stage-1.test_wo01::test_req25_release_create_duplicate_and_boundaries",
+      "verification.stage-1.test_wo01::test_req26_advisory_create_bounds_unreleased_duplicate",
+      "verification.stage-1.test_wo01::test_req27_flag_exploited_and_get_advisory",
+      "verification.stage-1.test_wo01::test_req28_scans_replace_validate_duplicates_unknown_release",
+      "verification.stage-1.test_wo01::test_req30_deployment_changes_fields_validation_roles",
+      "verification.stage-1.test_wo01::test_req36_plan_shape_slots_bounds_repeat_day"
+    ],
+    "failing_reqs": [
+      "REQ-09",
+      "REQ-11",
+      "REQ-19",
+      "REQ-22",
+      "REQ-25",
+      "REQ-26",
+      "REQ-27",
+      "REQ-28",
+      "REQ-30",
+      "REQ-36"
+    ],
+    "failing_tests_by_req": {
+      "REQ-09": [
+        "verification/stage-1/test_wo01.py::test_req09_day_validation_stale_time_and_high_water"
+      ],
+      "REQ-11": [
+        "verification/stage-1/test_wo01.py::test_req11_version_syntax_and_numeric_ordering"
+      ],
+      "REQ-19": [
+        "verification/stage-1/test_wo01.py::test_req19_bearer_auth_required_exact_statuses"
+      ],
+      "REQ-22": [
+        "verification/stage-1/test_wo01.py::test_req22_issue_tokens_each_kind_exact_fields"
+      ],
+      "REQ-25": [
+        "verification/stage-1/test_wo01.py::test_req25_release_create_duplicate_and_boundaries"
+      ],
+      "REQ-26": [
+        "verification/stage-1/test_wo01.py::test_req26_advisory_create_bounds_unreleased_duplicate"
+      ],
+      "REQ-27": [
+        "verification/stage-1/test_wo01.py::test_req27_flag_exploited_and_get_advisory"
+      ],
+      "REQ-28": [
+        "verification/stage-1/test_wo01.py::test_req28_scans_replace_validate_duplicates_unknown_release"
+      ],
+      "REQ-30": [
+        "verification/stage-1/test_wo01.py::test_req30_deployment_changes_fields_validation_roles"
+      ],
+      "REQ-36": [
+        "verification/stage-1/test_wo01.py::test_req36_plan_shape_slots_bounds_repeat_day"
+      ]
+    },
+    "mutant_details": {},
+    "mutants": {},
+    "mutation": "ok",
+    "organizer_checks_ok": true,
+    "requests_by_failing_test": {
+      "verification.stage-1.test_wo01::test_req09_day_validation_stale_time_and_high_water": 2,
+      "verification.stage-1.test_wo01::test_req11_version_syntax_and_numeric_ordering": 2,
+      "verification.stage-1.test_wo01::test_req19_bearer_auth_required_exact_statuses": 6,
+      "verification.stage-1.test_wo01::test_req22_issue_tokens_each_kind_exact_fields": 2,
+      "verification.stage-1.test_wo01::test_req25_release_create_duplicate_and_boundaries": 2,
+      "verification.stage-1.test_wo01::test_req26_advisory_create_bounds_unreleased_duplicate": 2,
+      "verification.stage-1.test_wo01::test_req27_flag_exploited_and_get_advisory": 2,
+      "verification.stage-1.test_wo01::test_req28_scans_replace_validate_duplicates_unknown_release": 2,
+      "verification.stage-1.test_wo01::test_req30_deployment_changes_fields_validation_roles": 2,
+      "verification.stage-1.test_wo01::test_req36_plan_shape_slots_bounds_repeat_day": 2
+    },
+    "requests_seen": 42,
+    "sla": {
+      "concurrency": 50,
+      "flaky_first": false,
+      "limit_s": 1.0,
+      "paths": [
+        "/exposures",
+        "/summary"
+      ],
+      "runs": [],
+      "skip_reason": "suite_failed",
+      "source": "state",
+      "status": "SKIPPED"
+    },
+    "structured_failures": [
+      {
+        "exc_class": "AssertionError",
+        "excerpt": "verification/stage-1/test_wo01.py:152: in test_req19_bearer_auth_required_exact_statuses\n    assert r.status_code \u003d\u003d 403\nE   assert 401 \u003d\u003d 403\nE    +  where 401 \u003d <Response [401]>.status_code",
+        "has_test_frame": true,
+        "kind": "failure",
+        "message": "assert 401 \u003d\u003d 403\n +  where 401 \u003d <Response [401]>.status_code",
+        "nodeid": "verification.stage-1.test_wo01::test_req19_bearer_auth_required_exact_statuses",
+        "test_frames": [
+          "verification/stage-1/test_wo01.py:152"
+        ]
+      },
+      {
+        "exc_class": "AssertionError",
+        "excerpt": "verification/stage-1/test_wo01.py:184: in test_req09_day_validation_stale_time_and_high_water\n    assert r.status_code \u003d\u003d 422\nE   assert 401 \u003d\u003d 422\nE    +  where 401 \u003d <Response [401]>.status_code",
+        "has_test_frame": true,
+        "kind": "failure",
+        "message": "assert 401 \u003d\u003d 422\n +  where 401 \u003d <Response [401]>.status_code",
+        "nodeid": "verification.stage-1.test_wo01::test_req09_day_validation_stale_time_and_high_water",
+        "test_frames": [
+          "verification/stage-1/test_wo01.py:184"
+        ]
+      },
+      {
+        "exc_class": "AssertionError",
+        "excerpt": "verification/stage-1/test_wo01.py:245: in test_req11_version_syntax_and_numeric_ordering\n    assert r.status_code \u003d\u003d 201\nE   assert 401 \u003d\u003d 201\nE    +  where 401 \u003d <Response [401]>.status_code",
+        "has_test_frame": true,
+        "kind": "failure",
+        "message": "assert 401 \u003d\u003d 201\n +  where 401 \u003d <Response [401]>.status_code",
+        "nodeid": "verification.stage-1.test_wo01::test_req11_version_syntax_and_numeric_ordering",
+        "test_frames": [
+          "verification/stage-1/test_wo01.py:245"
+        ]
+      },
+      {
+        "exc_class": "AssertionError",
+        "excerpt": "verification/stage-1/test_wo01.py:274: in test_req22_issue_tokens_each_kind_exact_fields\n    assert r.status_code \u003d\u003d 200\nE   assert 401 \u003d\u003d 200\nE    +  where 401 \u003d <Response [401]>.status_code",
+        "has_test_frame": true,
+        "kind": "failure",
+        "message": "assert 401 \u003d\u003d 200\n +  where 401 \u003d <Response [401]>.status_code",
+        "nodeid": "verification.stage-1.test_wo01::test_req22_issue_tokens_each_kind_exact_fields",
+        "test_frames": [
+          "verification/stage-1/test_wo01.py:274"
+        ]
+      },
+      {
+        "exc_class": "AssertionError",
+        "excerpt": "verification/stage-1/test_wo01.py:302: in test_req25_release_create_duplicate_and_boundaries\n    assert r.status_code \u003d\u003d 201\nE   assert 401 \u003d\u003d 201\nE    +  where 401 \u003d <Response [401]>.status_code",
+        "has_test_frame": true,
+        "kind": "failure",
+        "message": "assert 401 \u003d\u003d 201\n +  where 401 \u003d <Response [401]>.status_code",
+        "nodeid": "verification.stage-1.test_wo01::test_req25_release_create_duplicate_and_boundaries",
+        "test_frames": [
+          "verification/stage-1/test_wo01.py:302"
+        ]
+      },
+      {
+        "exc_class": "AssertionError",
+        "excerpt": "verification/stage-1/test_wo01.py:337: in test_req26_advisory_create_bounds_unreleased_duplicate\n    assert r.status_code \u003d\u003d 201\nE   assert 401 \u003d\u003d 201\nE    +  where 401 \u003d <Response [401]>.status_code",
+        "has_test_frame": true,
+        "kind": "failure",
+        "message": "assert 401 \u003d\u003d 201\n +  where 401 \u003d <Response [401]>.status_code",
+        "nodeid": "verification.stage-1.test_wo01::test_req26_advisory_create_bounds_unreleased_duplicate",
+        "test_frames": [
+          "verification/stage-1/test_wo01.py:337"
+        ]
+      },
+      {
+        "exc_class": "AssertionError",
+        "excerpt": "verification/stage-1/test_wo01.py:405: in test_req27_flag_exploited_and_get_advisory\n    assert r.status_code \u003d\u003d 201\nE   assert 401 \u003d\u003d 201\nE    +  where 401 \u003d <Response [401]>.status_code",
+        "has_test_frame": true,
+        "kind": "failure",
+        "message": "assert 401 \u003d\u003d 201\n +  where 401 \u003d <Response [401]>.status_code",
+        "nodeid": "verification.stage-1.test_wo01::test_req27_flag_exploited_and_get_advisory",
+        "test_frames": [
+          "verification/stage-1/test_wo01.py:405"
+        ]
+      },
+      {
+        "exc_class": "AssertionError",
+        "excerpt": ", \"version\": \"1.0.0\", \"day\": 0}).status_code \u003d\u003d 201\nE   AssertionError: assert 401 \u003d\u003d 201\nE    +  where 401 \u003d <Response [401]>.status_code\nE    +    where <Response [401]> \u003d post(<df_req._TimedSession object at 0x7c09178e78c0>, 'http://sut:8080', '/releases', 'feed-1', {'day': 0, 'package': 'libz', 'version': '1.0.0'})",
+        "has_test_frame": true,
+        "kind": "failure",
+        "message": "AssertionError: assert 401 \u003d\u003d 201\n +  where 401 \u003d <Response [401]>.status_code\n +    where <Response [401]> \u003d post(<df_req._TimedSession object at 0x7c09178e78c0>, 'http://sut:8080', '/releases', 'feed-1', {'day': 0, 'package': 'libz', 'version': '1.0.0'})",
+        "nodeid": "verification.stage-1.test_wo01::test_req28_scans_replace_validate_duplicates_unknown_release",
+        "test_frames": [
+          "verification/stage-1/test_wo01.py:441"
+        ]
+      },
+      {
+        "exc_class": "AssertionError",
+        "excerpt": "verification/stage-1/test_wo01.py:491: in test_req30_deployment_changes_fields_validation_roles\n    assert r.status_code \u003d\u003d 200\nE   assert 401 \u003d\u003d 200\nE    +  where 401 \u003d <Response [401]>.status_code",
+        "has_test_frame": true,
+        "kind": "failure",
+        "message": "assert 401 \u003d\u003d 200\n +  where 401 \u003d <Response [401]>.status_code",
+        "nodeid": "verification.stage-1.test_wo01::test_req30_deployment_changes_fields_validation_roles",
+        "test_frames": [
+          "verification/stage-1/test_wo01.py:491"
+        ]
+      },
+      {
+        "exc_class": "AssertionError",
+        "excerpt": "verification/stage-1/test_wo01.py:541: in test_req36_plan_shape_slots_bounds_repeat_day\n    assert r.status_code \u003d\u003d 201\nE   assert 401 \u003d\u003d 201\nE    +  where 401 \u003d <Response [401]>.status_code",
+        "has_test_frame": true,
+        "kind": "failure",
+        "message": "assert 401 \u003d\u003d 201\n +  where 401 \u003d <Response [401]>.status_code",
+        "nodeid": "verification.stage-1.test_wo01::test_req36_plan_shape_slots_bounds_repeat_day",
+        "test_frames": [
+          "verification/stage-1/test_wo01.py:541"
+        ]
+      }
+    ],
+    "tests_failed": 10,
+    "tests_total": 12
+  },
+  "reason": "NONE",
+  "route": "REPAIR",
+  "run_id": "gate-9374b4d720-t1",
+  "schema": "df.receipt/1.2",
+  "scope": [
+    "REQ-09",
+    "REQ-11",
+    "REQ-14",
+    "REQ-17",
+    "REQ-19",
+    "REQ-22",
+    "REQ-25",
+    "REQ-26",
+    "REQ-27",
+    "REQ-28",
+    "REQ-30",
+    "REQ-36"
+  ],
+  "scope_hash": "966c28b1122324b6",
+  "signature": "61b1c5b2f98738ce",
+  "stage": 1,
+  "tests_sha256": "11c881795138a326ff02496ca2cbdeffea84aefc0e8de35755d09ceb2fd04ae4",
+  "tests_source": "HEAD",
+  "tree_sha": "b11f96ddef55c23837e542c4c06e1adfc2f3712f",
+  "verdict": "REJECT",
+  "work_order": "WO-01"
+}
