@@ -7,9 +7,9 @@ from urllib.parse import parse_qs, urlsplit
 from errors import ApiError, not_found, validation
 from exposures import view as exposure_view
 from state import State
-from validation import (idempotency_key, parse_body, validate_advisory, validate_change,
-                        validate_exploited, validate_plan, validate_release, validate_reset,
-                        validate_scan, validate_token_request)
+from validation import (idempotency_key, identifier, parse_body, validate_advisory,
+                        validate_change, validate_exploited, validate_plan, validate_release,
+                        validate_reset, validate_scan, validate_token_request)
 
 
 class API:
@@ -43,22 +43,43 @@ class API:
 
     def _exposures(self, caller: dict, target: str):
         query = parse_qs(urlsplit(target).query, keep_blank_values=True)
+        for name in ("deployment_id", "limit", "after"):
+            if len(query.get(name, ())) > 1:
+                raise validation(f"{name} must appear once")
         selected = query.get("deployment_id")
-        if selected is not None and len(selected) != 1:
-            raise validation("deployment_id must appear once")
         deployment_id = selected[0] if selected else None
+        limit = 100
+        if "limit" in query:
+            text = query["limit"][0]
+            if not re.fullmatch(r"[0-9]+", text):
+                raise validation("limit must be an integer from 1 to 500")
+            try:
+                limit = int(text)
+            except ValueError as exc:
+                raise validation("limit must be an integer from 1 to 500") from exc
+            if not 1 <= limit <= 500:
+                raise validation("limit must be an integer from 1 to 500")
+        after = None
+        if "after" in query:
+            parts = query["after"][0].split("/")
+            if len(parts) != 2:
+                raise validation("after must contain a deployment id and advisory id")
+            after = (identifier(parts[0], "deployment_id"),
+                     identifier(parts[1], "advisory_id"))
         with self.state.lock:
             if deployment_id is not None:
                 deployment = self.state.require_deployment(deployment_id)
                 if caller["kind"] == "team" and deployment["team_id"] != caller["team_id"]:
                     raise not_found("deployment not found")
-            rows = [exposure_view(self.state, row) for row in self.state.exposures.values()
-                    if (deployment_id is None or row["deployment_id"] == deployment_id)
+            rows = [row for key, row in self.state.exposures.items()
+                    if (deployment_id is None or key[0] == deployment_id)
                     and (caller["kind"] == "ops" or
-                         self.state.deployments[row["deployment_id"]]["team_id"] ==
-                         caller["team_id"])]
+                         self.state.deployments[key[0]]["team_id"] == caller["team_id"])
+                    and (after is None or key > after)]
             rows.sort(key=lambda row: (row["deployment_id"], row["advisory_id"]))
-            return 200, {"exposures": rows, "has_more": False}
+            page = rows[:limit]
+            return 200, {"exposures": [exposure_view(self.state, row) for row in page],
+                         "has_more": len(rows) > limit}
 
     def dispatch(self, method: str, target: str, headers, raw: bytes):
         path = urlsplit(target).path
