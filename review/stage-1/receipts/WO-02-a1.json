@@ -1,0 +1,217 @@
+{
+  "attempt": 1,
+  "commit_sha": "5a4b2dbe31089fa54b146d8c893230f34a0e7b96",
+  "exit_codes": {
+    "airgap_boot": 0,
+    "diff_audit": 0,
+    "docker_build": 0,
+    "isolated_suite": 1,
+    "mutation_smoke": null,
+    "sla_probe": null,
+    "static_scan": 0
+  },
+  "gate_sha256": "bf97ece56e630c472cabfdc565954e1241a954c13af0cc5721f43a9d40e7c2ad",
+  "hmac": null,
+  "key": "S1/WO-02/A1/VERIFY",
+  "metrics": {
+    "durations_s": {
+      "airgap_boot": 2.301,
+      "diff_audit": 0.163,
+      "docker_build": 0.875,
+      "isolated_suite": 11.576,
+      "static_scan": 0.023
+    },
+    "failing_ids": [
+      "verification.stage-1.test_wo01::test_req36_plan_shape_slots_bounds_repeat_day",
+      "verification.stage-1.test_wo02::test_req02_installed_is_latest_scan_only",
+      "verification.stage-1.test_wo02::test_req03_exposure_iff_package_version_inside_range",
+      "verification.stage-1.test_wo02::test_req08_state_survives_abrupt_restart",
+      "verification.stage-1.test_wo02::test_req12_range_boundaries_and_invalid_ranges",
+      "verification.stage-1.test_wo02::test_req13_name_id_grammars_and_string_ordering",
+      "verification.stage-1.test_wo02::test_req16_validation_order_first_failure_wins"
+    ],
+    "failing_reqs": [
+      "REQ-02",
+      "REQ-03",
+      "REQ-08",
+      "REQ-12",
+      "REQ-13",
+      "REQ-16",
+      "REQ-36"
+    ],
+    "failing_tests_by_req": {
+      "REQ-02": [
+        "verification/stage-1/test_wo02.py::test_req02_installed_is_latest_scan_only"
+      ],
+      "REQ-03": [
+        "verification/stage-1/test_wo02.py::test_req03_exposure_iff_package_version_inside_range"
+      ],
+      "REQ-08": [
+        "verification/stage-1/test_wo02.py::test_req08_state_survives_abrupt_restart"
+      ],
+      "REQ-12": [
+        "verification/stage-1/test_wo02.py::test_req12_range_boundaries_and_invalid_ranges"
+      ],
+      "REQ-13": [
+        "verification/stage-1/test_wo02.py::test_req13_name_id_grammars_and_string_ordering"
+      ],
+      "REQ-16": [
+        "verification/stage-1/test_wo02.py::test_req16_validation_order_first_failure_wins"
+      ],
+      "REQ-36": [
+        "verification/stage-1/test_wo01.py::test_req36_plan_shape_slots_bounds_repeat_day"
+      ]
+    },
+    "mutant_details": {},
+    "mutants": {},
+    "mutation": "ok",
+    "organizer_checks_ok": true,
+    "requests_by_failing_test": {
+      "verification.stage-1.test_wo01::test_req36_plan_shape_slots_bounds_repeat_day": 5,
+      "verification.stage-1.test_wo02::test_req02_installed_is_latest_scan_only": 8,
+      "verification.stage-1.test_wo02::test_req03_exposure_iff_package_version_inside_range": 40,
+      "verification.stage-1.test_wo02::test_req08_state_survives_abrupt_restart": 11,
+      "verification.stage-1.test_wo02::test_req12_range_boundaries_and_invalid_ranges": 31,
+      "verification.stage-1.test_wo02::test_req13_name_id_grammars_and_string_ordering": 46,
+      "verification.stage-1.test_wo02::test_req16_validation_order_first_failure_wins": 19
+    },
+    "requests_seen": 263,
+    "sla": {
+      "concurrency": 50,
+      "flaky_first": false,
+      "limit_s": 1.0,
+      "paths": [
+        "/exposures",
+        "/summary"
+      ],
+      "runs": [],
+      "skip_reason": "suite_failed",
+      "source": "state",
+      "status": "SKIPPED"
+    },
+    "structured_failures": [
+      {
+        "exc_class": "AssertionError",
+        "excerpt": "verification/stage-1/test_wo01.py:576: in test_req36_plan_shape_slots_bounds_repeat_day\n    assert err_code(repeat) \u003d\u003d \"already_planned\"\nE   AssertionError: assert 'stale_time' \u003d\u003d 'already_planned'\nE     \nE     - already_planned\nE     + stale_time",
+        "has_test_frame": true,
+        "kind": "failure",
+        "message": "AssertionError: assert 'stale_time' \u003d\u003d 'already_planned'\n  \n  - already_planned\n  + stale_time",
+        "nodeid": "verification.stage-1.test_wo01::test_req36_plan_shape_slots_bounds_repeat_day",
+        "test_frames": [
+          "verification/stage-1/test_wo01.py:576"
+        ]
+      },
+      {
+        "exc_class": "AssertionError",
+        "excerpt": "ification/stage-1/test_wo02.py:121: in test_req02_installed_is_latest_scan_only\n    exp \u003d open_exposures(http, base_url)\n          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\nverification/stage-1/test_wo02.py:78: in open_exposures\n    assert r.status_code \u003d\u003d 200\nE   assert 404 \u003d\u003d 200\nE    +  where 404 \u003d <Response [404]>.status_code",
+        "has_test_frame": true,
+        "kind": "failure",
+        "message": "assert 404 \u003d\u003d 200\n +  where 404 \u003d <Response [404]>.status_code",
+        "nodeid": "verification.stage-1.test_wo02::test_req02_installed_is_latest_scan_only",
+        "test_frames": [
+          "verification/stage-1/test_wo02.py:121",
+          "verification/stage-1/test_wo02.py:78"
+        ]
+      },
+      {
+        "exc_class": "AssertionError",
+        "excerpt": "02.py:188: in test_req03_exposure_iff_package_version_inside_range\n    exp \u003d open_exposures(http, base_url)[\"exposures\"]\n          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\nverification/stage-1/test_wo02.py:78: in open_exposures\n    assert r.status_code \u003d\u003d 200\nE   assert 404 \u003d\u003d 200\nE    +  where 404 \u003d <Response [404]>.status_code",
+        "has_test_frame": true,
+        "kind": "failure",
+        "message": "assert 404 \u003d\u003d 200\n +  where 404 \u003d <Response [404]>.status_code",
+        "nodeid": "verification.stage-1.test_wo02::test_req03_exposure_iff_package_version_inside_range",
+        "test_frames": [
+          "verification/stage-1/test_wo02.py:188",
+          "verification/stage-1/test_wo02.py:78"
+        ]
+      },
+      {
+        "exc_class": "AssertionError",
+        "excerpt": "ification/stage-1/test_wo02.py:286: in test_req08_state_survives_abrupt_restart\n    exp \u003d open_exposures(http, base_url)\n          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\nverification/stage-1/test_wo02.py:78: in open_exposures\n    assert r.status_code \u003d\u003d 200\nE   assert 404 \u003d\u003d 200\nE    +  where 404 \u003d <Response [404]>.status_code",
+        "has_test_frame": true,
+        "kind": "failure",
+        "message": "assert 404 \u003d\u003d 200\n +  where 404 \u003d <Response [404]>.status_code",
+        "nodeid": "verification.stage-1.test_wo02::test_req08_state_survives_abrupt_restart",
+        "test_frames": [
+          "verification/stage-1/test_wo02.py:286",
+          "verification/stage-1/test_wo02.py:78"
+        ]
+      },
+      {
+        "exc_class": "AssertionError",
+        "excerpt": "est_wo02.py:364: in test_req12_range_boundaries_and_invalid_ranges\n    exp \u003d open_exposures(http, base_url)[\"exposures\"]\n          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\nverification/stage-1/test_wo02.py:78: in open_exposures\n    assert r.status_code \u003d\u003d 200\nE   assert 404 \u003d\u003d 200\nE    +  where 404 \u003d <Response [404]>.status_code",
+        "has_test_frame": true,
+        "kind": "failure",
+        "message": "assert 404 \u003d\u003d 200\n +  where 404 \u003d <Response [404]>.status_code",
+        "nodeid": "verification.stage-1.test_wo02::test_req12_range_boundaries_and_invalid_ranges",
+        "test_frames": [
+          "verification/stage-1/test_wo02.py:364",
+          "verification/stage-1/test_wo02.py:78"
+        ]
+      },
+      {
+        "exc_class": "AssertionError",
+        "excerpt": "st_wo02.py:453: in test_req13_name_id_grammars_and_string_ordering\n    exp \u003d open_exposures(http, base_url)[\"exposures\"]\n          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\nverification/stage-1/test_wo02.py:78: in open_exposures\n    assert r.status_code \u003d\u003d 200\nE   assert 404 \u003d\u003d 200\nE    +  where 404 \u003d <Response [404]>.status_code",
+        "has_test_frame": true,
+        "kind": "failure",
+        "message": "assert 404 \u003d\u003d 200\n +  where 404 \u003d <Response [404]>.status_code",
+        "nodeid": "verification.stage-1.test_wo02::test_req13_name_id_grammars_and_string_ordering",
+        "test_frames": [
+          "verification/stage-1/test_wo02.py:453",
+          "verification/stage-1/test_wo02.py:78"
+        ]
+      },
+      {
+        "exc_class": "AssertionError",
+        "excerpt": "verification/stage-1/test_wo02.py:581: in test_req16_validation_order_first_failure_wins\n    assert err_code(plan_stale_vs_dup) \u003d\u003d \"stale_time\"\nE   AssertionError: assert 'already_planned' \u003d\u003d 'stale_time'\nE     \nE     - stale_time\nE     + already_planned",
+        "has_test_frame": true,
+        "kind": "failure",
+        "message": "AssertionError: assert 'already_planned' \u003d\u003d 'stale_time'\n  \n  - stale_time\n  + already_planned",
+        "nodeid": "verification.stage-1.test_wo02::test_req16_validation_order_first_failure_wins",
+        "test_frames": [
+          "verification/stage-1/test_wo02.py:581"
+        ]
+      }
+    ],
+    "tests_failed": 7,
+    "tests_total": 24
+  },
+  "reason": "NONE",
+  "route": "REPAIR",
+  "run_id": "gate-affc221917-t1",
+  "schema": "df.receipt/1.2",
+  "scope": [
+    "REQ-09",
+    "REQ-11",
+    "REQ-14",
+    "REQ-17",
+    "REQ-19",
+    "REQ-22",
+    "REQ-25",
+    "REQ-26",
+    "REQ-27",
+    "REQ-28",
+    "REQ-30",
+    "REQ-36",
+    "REQ-01",
+    "REQ-02",
+    "REQ-03",
+    "REQ-07",
+    "REQ-08",
+    "REQ-10",
+    "REQ-12",
+    "REQ-13",
+    "REQ-15",
+    "REQ-16",
+    "REQ-23",
+    "REQ-24"
+  ],
+  "scope_hash": "480d0bf1ed36c4f6",
+  "signature": "25326e3eb41f9c34",
+  "stage": 1,
+  "tests_sha256": "23b89b6e2de3aff72960b26cdd6ed5eb8290d5e02f404ebda06b8d56d859d871",
+  "tests_source": "HEAD",
+  "tree_sha": "6419ea5fe7eb4ade8d05a67896093a05122eda52",
+  "verdict": "REJECT",
+  "work_order": "WO-02"
+}
