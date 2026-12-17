@@ -132,6 +132,34 @@ class ServiceTests(unittest.TestCase):
         self.assertEqual(answer["deployment"]["criticality"], 5)
         self.assertEqual(answer["deployment"]["windows"], [1])
 
+    def test_summary_permissions_counts_and_risk(self):
+        empty = {"day": 0, "open_exposures": 0, "overdue": 0,
+                 "exploited_open": 0, "risk": 0}
+        self.assertEqual(self.call("GET", "/summary", self.ops), (200, empty))
+        for token in (self.feed, self.scanner, self.team):
+            status, body = self.call("GET", "/summary", token)
+            self.assertEqual((status, body["error"]["code"]), (403, "forbidden"))
+        self.assertEqual(self.call("POST", "/releases", self.feed,
+                                   {"package": "libz", "version": "1.0.0", "day": 0})[0], 201)
+        self.assertEqual(self.call("POST", "/advisories", self.feed, {
+            "advisory_id": "A1", "package": "libz",
+            "ranges": [{"introduced": "1.0.0", "fixed": "1.2.0"}],
+            "severity": 75, "likelihood": 120, "day": 0,
+        })[0], 201)
+        self.assertEqual(self.call("POST", "/deployments/d1/scans", self.scanner,
+                                   {"day": 4, "packages": [{"package": "libz",
+                                                            "version": "1.0.0"}]})[0], 200)
+        self.assertEqual(self.call("GET", "/summary", self.ops)[1],
+                         {**empty, "day": 4, "open_exposures": 1, "risk": 225})
+        self.assertEqual(self.call("POST", "/advisories/A1/exploited", self.feed,
+                                   {"day": 5})[0], 200)
+        self.assertEqual(self.call("POST", "/deployments/d1/changes", self.ops,
+                                   {"day": 35, "criticality": 5})[0], 200)
+        self.assertEqual(self.call("GET", "/summary", self.ops)[1], {
+            "day": 35, "open_exposures": 1, "overdue": 1,
+            "exploited_open": 1, "risk": 18750,
+        })
+
     def test_reset_replaces_state_and_keeps_listed_tokens_active(self):
         self.call("POST", "/releases", self.feed,
                   {"package": "libz", "version": "1.0.0", "day": 0})

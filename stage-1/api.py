@@ -108,6 +108,10 @@ class API:
             if caller["kind"] not in ("ops", "team"):
                 raise ApiError(403, "forbidden", "caller is not allowed to make this request")
             return self._exposures(caller, target)
+        if method == "GET" and path == "/summary":
+            self._allow(caller, "ops")
+            with self.state.lock:
+                return 200, self.state.summary()
         match = re.fullmatch(r"/advisories/([^/]+)/exploited", path)
         if method == "POST" and match:
             self._allow(caller, "feed")

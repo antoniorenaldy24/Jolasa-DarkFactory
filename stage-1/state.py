@@ -241,3 +241,19 @@ class State:
             self.plans[row["day"]] = row
             self._committed(body["day"])
             return 201, {"plan": row}
+
+    def summary(self) -> dict:
+        """Return aggregate open-exposure counts and risk at the highest accepted day."""
+        overdue = exploited_open = risk = 0
+        for row in self.exposures.values():
+            advisory = self.advisories[row["advisory_id"]]
+            is_overdue = self.high_day > row["fix_by"]
+            is_exploited = (advisory["exploited_day"] is not None
+                            and advisory["exploited_day"] <= self.high_day)
+            overdue += is_overdue
+            exploited_open += is_exploited
+            deployment = self.deployments[row["deployment_id"]]
+            risk += (self.criticality_at(deployment, self.high_day) * advisory["severity"]
+                     * (10 if is_exploited else 1) * (5 if is_overdue else 1))
+        return {"day": self.high_day, "open_exposures": len(self.exposures),
+                "overdue": overdue, "exploited_open": exploited_open, "risk": risk}
