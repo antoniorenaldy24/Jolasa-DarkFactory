@@ -111,7 +111,7 @@ class PlanTests(unittest.TestCase):
             {"deployment_id": "d2", "package": "libz", "version": "1.1.0"},
         ])
 
-    def test_same_day_window_upgrade_is_not_omitted_when_still_exposed(self):
+    def test_same_day_window_upgrade_requires_a_closing_target(self):
         self.install([("d1", [0]), ("d2", [1]), ("d3", [0, 2])])
         for version in ("0.9.0", "1.0.0", "1.5.0", "2.0.0", "2.5.0"):
             self.release("liba", version)
@@ -126,10 +126,9 @@ class PlanTests(unittest.TestCase):
         plan = self.plan(7, 10)
         self.assertEqual(plan["upgrades"], [
             {"deployment_id": "d1", "package": "liba", "version": "2.0.0"},
-            {"deployment_id": "d3", "package": "libd", "version": "1.1.0"},
         ])
 
-    def test_spare_slots_use_newer_targets_and_later_prefer_closing_targets(self):
+    def test_spare_slots_do_not_use_nonclosing_targets(self):
         self.install([("d1", list(range(7)))])
         for name in ("liba", "libz"):
             self.release(name, "1.0.0")
@@ -137,13 +136,26 @@ class PlanTests(unittest.TestCase):
         self.advisory("A1", "liba", "2.0.0")
         self.advisory("A2", "libz", "1.1.0")
         self.scan("d1", (("liba", "1.0.0"), ("libz", "1.0.0")))
-        self.assertEqual(self.plan(0, 5)["upgrades"], [
-            {"deployment_id": "d1", "package": "liba", "version": "1.1.0"},
-        ])
+        self.assertEqual(self.plan(0, 5)["upgrades"], [])
 
         self.release("liba", "2.0.0", day=1)
         self.assertEqual(self.plan(1, 5)["upgrades"], [
             {"deployment_id": "d1", "package": "liba", "version": "2.0.0"},
+        ])
+
+    def test_newer_versions_still_inside_ranges_do_not_consume_slots(self):
+        self.install([("d1", [0]), ("d2", [0])])
+        for name, versions in (("libz", ("1.0.0", "2.0.0")),
+                               ("inside", ("1.0.0", "1.5.0"))):
+            for release_version in versions:
+                self.release(name, release_version)
+        self.advisory("A1", "libz", "2.0.0")
+        self.advisory("A2", "inside", "2.0.0")
+        self.scan("d1", (("libz", "1.0.0"), ("inside", "1.0.0")))
+        self.scan("d2", (("inside", "1.0.0"),))
+
+        self.assertEqual(self.plan(7, 10)["upgrades"], [
+            {"deployment_id": "d1", "package": "libz", "version": "2.0.0"},
         ])
 
     def test_plan_changes_nothing_until_scan_and_closes_only_outside_ranges(self):
