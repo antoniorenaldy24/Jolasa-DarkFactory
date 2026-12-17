@@ -97,7 +97,7 @@ class RiskTests(unittest.TestCase):
         self.assertEqual(self.summary()["risk"], 7560)
         self.plan(30, 0)
         self.assertEqual(self.summary(), {
-            "day": 30, "open_exposures": 4, "overdue": 2, "exploited_open": 2, "risk": 7560,
+            "day": 30, "open_exposures": 4, "overdue": 0, "exploited_open": 2, "risk": 7560,
         })
         self.plan(31, 0)
         self.assertEqual(self.summary(), {
@@ -111,7 +111,7 @@ class RiskTests(unittest.TestCase):
                 self.assertEqual(exposure_weight(self.state, exposure, day), weight)
                 self.assertIsInstance(exposure_weight(self.state, exposure, day), int)
 
-    def test_summary_counts_every_due_exposure_on_its_fix_by_day(self):
+    def test_summary_counts_only_exposures_strictly_past_fix_by(self):
         replacement = copy.deepcopy(self.reset)
         replacement["deployments"] = [
             {"deployment_id": "d1", "team_id": "t1", "criticality": 2,
@@ -138,22 +138,27 @@ class RiskTests(unittest.TestCase):
         for day in (8, 9, 91):
             self.scan("d1", day=day)
         self.assertEqual(self.summary(), {
-            "day": 91, "open_exposures": 4, "overdue": 4,
+            "day": 91, "open_exposures": 4, "overdue": 2,
             "exploited_open": 2, "risk": 35350,
         })
 
-    def test_backfilled_plan_does_not_rewind_highest_accepted_day(self):
+    def test_stale_and_duplicate_plans_preserve_state_across_restart(self):
         self.release("1.0.0")
         self.release("1.2.0")
         self.advisory("A1", 100)
         self.scan()
         status, _ = self.call("POST", "/advisories/A1/exploited", "feed", {"day": 2})
         self.assertEqual(status, 200)
-        self.assertEqual(self.plan(0, 0), {"day": 0, "slots": 0, "upgrades": []})
+        status, answer = self.call("POST", "/plans", "ops", {"day": 0, "slots": 0})
+        self.assertEqual((status, answer["error"]["code"]), (409, "stale_time"))
+        self.assertNotIn(0, self.state.plans)
         self.state.close()
         self.state = State(Store(f"{self.temp.name}/service.db"))
         self.api = API(self.state)
         self.assertEqual(self.summary()["day"], 2)
+        self.assertEqual(self.plan(2, 0), {"day": 2, "slots": 0, "upgrades": []})
+        status, answer = self.call("POST", "/plans", "ops", {"day": 2, "slots": 0})
+        self.assertEqual((status, answer["error"]["code"]), (409, "already_planned"))
 
     def test_multi_day_loss_uses_exposures_after_each_carried_out_plan(self):
         replacement = copy.deepcopy(self.reset)

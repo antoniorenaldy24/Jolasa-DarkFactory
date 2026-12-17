@@ -232,12 +232,12 @@ class State:
 
     def plan(self, body: dict) -> tuple[int, dict]:
         with self.lock:
+            self._stale(body["day"])
             if body["day"] in self.plans:
-                self._stale(body["day"])
                 raise conflict("already_planned", "a plan already exists for this day")
             row = {"day": body["day"], "slots": body["slots"],
                    "upgrades": make_plan(self, body["day"], body["slots"])}
-            self.store.mutate(max(self.high_day, body["day"]), plans=[row])
+            self.store.mutate(body["day"], plans=[row])
             self.plans[row["day"]] = row
             self._committed(body["day"])
             return 201, {"plan": row}
@@ -247,7 +247,7 @@ class State:
         overdue = exploited_open = risk = 0
         for row in self.exposures.values():
             advisory = self.advisories[row["advisory_id"]]
-            is_overdue = self.high_day >= row["fix_by"]
+            is_overdue = self.high_day > row["fix_by"]
             is_exploited = (advisory["exploited_day"] is not None
                             and advisory["exploited_day"] <= self.high_day)
             overdue += is_overdue
