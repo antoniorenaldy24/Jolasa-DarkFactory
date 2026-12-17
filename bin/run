@@ -72,6 +72,7 @@ ALLOW = [(["bin/turn", "begin"], None, 120, False), (["bin/turn", "commit"], Non
          (["bin/release-check"], {"craft-reviewer"}, 2500, True),
          (["bin/score-lab"], {"core-builder", "craft-reviewer"}, 300, True),
          (["bin/bench"], {"core-builder", "craft-reviewer"}, 4800, True)]
+LONG_JOBS = {"bin/bench"}
 GIT_WRITE = {"add", "commit", "reset", "checkout", "restore", "switch", "rebase", "merge", "cherry-pick", "revert",
              "push", "pull", "fetch", "stash", "clean", "rm", "mv", "tag", "update-ref", "update-index", "config",
              "gc", "apply", "am", "worktree", "branch", "notes", "replace", "filter-branch", "read-tree", "write-tree",
@@ -1133,18 +1134,40 @@ def job_identity(words):
     return hashlib.sha256("\0".join([SEAT, key, head, fp, *words]).encode()).hexdigest()[:16]
 
 
-def job(words, timeout, banner=""):
+def _mark_turn_deferred():
+    tp = os.path.join(STATE, "turn", f"{SEAT}.json")
+    td = read_json(tp)
+    if isinstance(td, dict):
+        td["deferred"] = True
+        write_json(tp, td)
+
+
+def _emit_defer(jid, key):
+    outbox.bump(SEAT, "defers", key)
+    write_json(os.path.join(STATE, "defer", f"{SEAT}.json"), {"jid": jid, "since": time.time(), "key": key})
+    _mark_turn_deferred()
+    # OUTCOME must stay the first line: no banner here (re-audit M5.2)
+    out(f"OUTCOME: NO_REPLY\nDEFERRED job={jid} — the adapter re-delivers this message when the job ends", 0)
+
+
+def job(words, timeout, count_new_job=True):
     jid = job_identity(words)
     jd = os.path.join(STATE, "jobs", jid)
     meta_p = os.path.join(jd, "meta.json")
     cur_p = os.path.join(STATE, "jobs", f"current-{SEAT}.json")
     meta = read_json(meta_p)
-    if meta is None or meta.get("delivered"):
+    is_reattach = (meta is not None and not meta.get("delivered"))
+    # V1.3.7 P4 (K-P4-6): count only new job starts, never RUNNING/DEFERRED re-attach polls.
+    banner = procs.count_call(SEAT, REPO) if (count_new_job and not is_reattach) else ""
+    if not is_reattach:
         cur = read_json(cur_p)                     # a different job of this seat still running: stop it
         if cur and cur.get("jid") != jid:
-            m = read_json(os.path.join(STATE, "jobs", cur["jid"], "meta.json"))
+            old_meta_p = os.path.join(STATE, "jobs", cur["jid"], "meta.json")
+            m = read_json(old_meta_p)
             child = (read_json(os.path.join(STATE, "jobs", cur["jid"], "child.json"), {}) or {}).get("pgid")
             if m and not m.get("done"):
+                m.update(done=True, lost=True, rc=137)
+                write_json(old_meta_p, m)
                 for g in (child, m.get("pgid")):
                     if g:
                         kill_group(g)
@@ -1167,11 +1190,11 @@ def job(words, timeout, banner=""):
             m = read_json(meta_p, meta)
             if not m.get("done"):
                 child = (read_json(os.path.join(jd, "child.json"), {}) or {}).get("pgid")
+                m.update(done=True, rc=124 if time.time() > m["deadline"] else 137, lost=True)
+                write_json(meta_p, m)
                 for g in (child, m["pgid"]):
                     if g:
                         kill_group(g)
-                m.update(done=True, rc=124 if time.time() > m["deadline"] else 137, lost=True)
-                write_json(meta_p, m)
         if m.get("done"):                          # done is checked BEFORE any budget decision
             try:
                 os.unlink(os.path.join(STATE, "defer", f"{SEAT}.json"))
@@ -1183,22 +1206,26 @@ def job(words, timeout, banner=""):
             note = "  (job process lost)" if m.get("lost") else ""
             out(f"{banner}EXIT: {m['rc']}  JOB: {jid}{note}  LOG: {jd}/log\n" + truncate(text), m["rc"])
         left_turn = _budget() - 60 - (time.time() - began)
-        if left_turn <= 0:
+        # V1.3.7 P4 (K-P4-7b): trigger DEFER while left_turn <= POLL + 60 so OpenCode never times out first.
+        if left_turn <= POLL + 60:
             key = (read_json(os.path.join(STATE, "turn", f"{SEAT}.json"), {}) or {}).get("key", "")
             d_cap = _defer_cap()
             if outbox.count(SEAT, "defers", key) >= d_cap:  # bounded by trusted config defer_cap
                 child = (read_json(os.path.join(jd, "child.json"), {}) or {}).get("pgid")
+                m.update(done=True, rc=124, delivered=True, lost=True)
+                write_json(meta_p, m)
                 for g in (child, m.get("pgid")):
                     if g:
                         kill_group(g)
-                m.update(done=True, rc=124, delivered=True, lost=True)
-                write_json(meta_p, m)
                 out(f"EXIT: 124  JOB: {jid}  the job outlived {d_cap} turn budgets — commit BLOCKED/ESCALATE (NO_PROGRESS) now.", 124)
-            outbox.bump(SEAT, "defers", key)
-            write_json(os.path.join(STATE, "defer", f"{SEAT}.json"), {"jid": jid, "since": time.time(), "key": key})
-            # OUTCOME must stay the first line: no banner here (re-audit M5.2)
-            out(f"OUTCOME: NO_REPLY\nDEFERRED job={jid} — the adapter re-delivers this message when the job ends", 0)
+            _emit_defer(jid, key)
         if time.time() - t0 >= POLL:
+            # V1.3.7 P4 (K-P4-7c): early-DEFER long jobs (bench) after 1st poll while defers < cap - 1.
+            if words and words[0] in LONG_JOBS:
+                t_id = (read_json(os.path.join(STATE, "turn", f"{SEAT}.json"), {}) or {}).get("key", "")
+                d_cap = _defer_cap()
+                if d_cap >= 2 and outbox.count(SEAT, "defers", t_id) < d_cap - 1:
+                    _emit_defer(jid, t_id)
             out(f"{banner}RUNNING job={jid} — run the same command again to keep waiting", 75)
         time.sleep(0.2)
 
@@ -1210,6 +1237,7 @@ def main(argv):
         out(f"REFUSED: {exc}", 3)
     if argv and argv[0] == "__job":
         jd, timeout, words = argv[1], int(argv[2]), argv[4:]
+        os.environ["DF_JOB_META"] = os.path.join(jd, "meta.json")
         def started(pid):                          # separate file: never races the parent's meta write
             write_json(os.path.join(jd, "child.json"), {"pgid": pid})
         rc = run(words, False, timeout, os.path.join(jd, "log"), record=False, on_start=started)
@@ -1219,7 +1247,10 @@ def main(argv):
                 break
             time.sleep(0.1)
         m = m or {}
-        m.update(done=True, rc=rc)
+        if m.get("lost"):
+            m["done"] = True
+        else:
+            m.update(done=True, rc=rc)
         write_json(os.path.join(jd, "meta.json"), m)
         return
     rid, tmo, words, pipeline = parse(argv)
@@ -1228,10 +1259,10 @@ def main(argv):
     if entry:
         words, limit, is_job = entry
         timeout = min(tmo or limit, limit)
-        if words[:1] != ["bin/turn"]:
-            banner = procs.count_call(SEAT, REPO)
         if is_job:
-            job(words, timeout, banner)
+            job(words, timeout, count_new_job=(words[:1] != ["bin/turn"]))
+        elif words[:1] != ["bin/turn"]:
+            banner = procs.count_call(SEAT, REPO)
     else:
         why = check_deny(words, pipeline)
         if why:

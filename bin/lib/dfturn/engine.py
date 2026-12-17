@@ -431,7 +431,11 @@ def _format_work(case: str, stage: int, wo: str, attempt: int, task: str, next_c
     trunc_note = (
         f"\n...[truncated; read full specification in plan/stage-{stage}/dispatch.md]"
         if case == "DISPATCH"
-        else "\n...[truncated; inspect file path]"
+        else (
+            f"\n...[truncated; full REQ list is in the handoff message and plan/stage-{stage}/ledger.md]"
+            if case in ("BUILD", "REPAIR")
+            else "\n...[truncated; inspect file path]"
+        )
     )
     if len(task) > max_task:
         task = task[: max(200, max_task - len(trunc_note))] + trunc_note
@@ -721,6 +725,8 @@ def _commit_event(
         note=note,
         candidate_sha=message_commit_sha,
     )
+    if seat in SEATS:
+        procs.kill_seat_job(seat)
     sha = gitops.commit(
         repo=repo,
         author=seat,
@@ -749,6 +755,22 @@ def _commit_event(
 
 
 def _record_turn(seat: str, data: dict) -> None:
+    # V1.3.7 P4 (K-P4-7a): keep OpenCode turn start timestamp stable on same-turn begin re-calls.
+    if data.get("mode") == "WORK":
+        prev = read_json(_turn_path(seat), {}) or {}
+        if (
+            prev.get("mode") == "WORK"
+            and not prev.get("deferred")
+            and prev.get("key") == data.get("key")
+            and prev.get("message_id") == data.get("message_id")
+            and isinstance(prev.get("began"), (int, float))
+            and not isinstance(prev.get("began"), bool)
+        ):
+            data = dict(data)
+            data["began"] = prev["began"]
+        else:
+            data = dict(data)
+            data.pop("deferred", None)
     write_json(_turn_path(seat), data)
 
 
@@ -1305,7 +1327,7 @@ def _commit_has_file(repo: str, ref: str, rel: str) -> bool:
 
 
 def _bench_receipt_state(stage: int, target_tree: str | None) -> tuple[str, str | None, float | None]:
-    rec = bench.load_master_receipt(state_dir(), stage)
+    rec = bench.load_receipt_for_tree(state_dir(), stage, target_tree)
     if rec is None:
         return "absent", None, None
     cur_mat = bench.current_materials_sha(state_dir(), stage)
@@ -1324,6 +1346,27 @@ def _bench_receipt_state(stage: int, target_tree: str | None) -> tuple[str, str 
     if st_val == "PASS" and not ok_v:
         return "fresh", "INVALID_OUTPUT", None
     return "fresh", st_val, (float(raw_v) if ok_v else None)
+
+
+def _is_corrective_polish(repo: str, stage: int) -> bool:
+    """V1.3.7 P4 (K-P4-3c): True when pre-polish release-check was non-PASS or OVERSHOOT."""
+    rec = None
+    raw_head = _read_head_file(repo, f"review/stage-{stage}/release-check.json")
+    if raw_head:
+        try:
+            doc = json.loads(raw_head)
+            if isinstance(doc, dict):
+                rec = doc
+        except ValueError:
+            rec = None
+    if rec is None:
+        rec = releasegate.load_master_receipt(state_dir(), stage)
+    if not isinstance(rec, dict) or rec.get("official") is False:
+        return False
+    status = str(rec.get("status") or "").upper()
+    if bool(rec.get("overshoot")):
+        return True
+    return bool(status) and status not in ("PASS", "UNAVAILABLE")
 
 
 def _enter_craft_or_close(
@@ -1690,12 +1733,18 @@ def _handle_auto_lead(repo: str, st: dict, events: list[dict], hdr: dict) -> tup
             if isinstance(score_doc, dict) and score_doc.get("best_value") is not None:
                 pol_tree = _git_tree_sha(repo, builder_sha, f"stage-{n}")
                 p_st, p_status, p_val = _bench_receipt_state(n, pol_tree)
-                if not (p_st == "fresh" and p_status == "PASS" and p_val is not None and p_val >= float(score_doc["best_value"])):
+                corrective = _is_corrective_polish(repo, n)
+                fresh_pass = (p_st == "fresh" and p_status == "PASS" and p_val is not None)
+                ok_score = fresh_pass if corrective else (fresh_pass and p_val >= float(score_doc["best_value"]))
+                if not ok_score:
                     st_abort = json.loads(json.dumps(st))
                     st_abort["last_accepted_sha"] = score_doc["best_sha"]
                     return _abort_polish_and_close_stage(
                         repo, st_abort, in_key, in_tag, "polish bench regression or stale receipt"
                     )
+                score_doc["best_sha"] = builder_sha
+                score_doc["best_tree"] = pol_tree
+                score_doc["best_value"] = p_val
             if _craft_review_enabled():
                 return _gated_close_stage(
                     repo,
@@ -1927,8 +1976,21 @@ def _build_task_block(repo: str, case: str, stage: int, st: dict | None, wo: str
         src = extra.get("dispatch_source") or None
         src_line = (f"Dispatch source: SPEC_FILE {os.path.basename(src['path'])} ({src['bytes']} B, sha256 {src['sha256'][:12]}), "
                     f"materialized by bin/turn as {disp_rel}\n") if src else ""
+        fragile_line = ""
         prior_line = ""
         if stage > 1:                                    # V1.3.4 T10: id lineage across stages
+            from dfturn import testlint as _tl
+            prior_py: dict[str, str] = {}
+            for ps in range(1, stage):
+                for rel_p, blob in _read_head_tree_files(repo, f"verification/stage-{ps}/").items():
+                    if rel_p.endswith(".py"):
+                        prior_py[rel_p] = blob.decode("utf-8", errors="replace")
+            fragile_reqs = _tl.fragile_record_reqs(prior_py)
+            if fragile_reqs:
+                fragile_line = (
+                    f"Prior-stage whole-object assert REQs ({len(fragile_reqs)}): {', '.join(fragile_reqs)} — "
+                    "if this stage adds new fields to those structures, mark each affected REQ as CHANGED so its prior test is rewritten.\n"
+                )
             live, seen = _prior_live_reqs(repo, stage)
             ids = compress_req_ids(live)
             if len(ids) > 600:
@@ -1956,10 +2018,10 @@ def _build_task_block(repo: str, case: str, stage: int, st: dict | None, wo: str
             "  WO-<xx> | REQ-<xx>[, REQ-<yy>] | <goal> | <done-when>\n"
             "WO-01 rule: put the state-setup hooks and the create calls that later checks use for setup in WO-01, so every WO's tests can run against the WO-01 build."
         )
-        task = (f"{src_line}Specification: {disp_rel} ({n_lines} lines), inlined in full below.\n"
+        task = (f"{src_line}{fragile_line}Specification: {disp_rel} ({n_lines} lines), inlined in full below.\n"
                 f"{rules}\nDispatch:\n{raw_body}")
         if not inline or len(task) > 3400:              # _format_work cuts DISPATCH tasks at 3500
-            head = (f"{src_line}Specification: {disp_rel} ({n_lines} lines). "
+            head = (f"{src_line}{fragile_line}Specification: {disp_rel} ({n_lines} lines). "
                     "It is NOT inlined: read all of it with the read tool, one range at a time, and append the rows "
                     "each range yields to ledger.md before reading the next (nothing is lost if the session rotates).\n"
                     "Read plan:\n")
@@ -2082,9 +2144,44 @@ def _build_task_block(repo: str, case: str, stage: int, st: dict | None, wo: str
             if assump_map
             else []
         )
+        mode_lines: list[str] = []
+        if wo == "WO-POLISH":
+            sc_pol = (st or {}).get("score") or {}
+            bv_pol = sc_pol.get("best_value") if isinstance(sc_pol, dict) else None
+            if isinstance(bv_pol, (int, float)) and not isinstance(bv_pol, bool):
+                mode_lines.append(
+                    f"Scored stage (best={float(bv_pol):g}): after final edits, run "
+                    f"bin/run bench -- bin/bench {stage} and commit VERIFY only when the bench receipt is fresh for the working tree."
+                )
+            craft_md = (_read_head_file(repo, f"review/stage-{stage}/craft-review.md") or "").strip()
+            mode_lines.append(
+                f"POLISH MODE (bounded 1-cycle quality pass): apply the concrete UX/security/modularity improvements in "
+                f"review/stage-{stage}/craft-review.md while keeping ALL stage & BASELINE REQs 100% green:\n"
+                f"{craft_md[:1400]}"
+            )
+        if case == "REPAIR":
+            prev_verdict = f"review/stage-{stage}/{wo}-a{attempt - 1}.md"
+            mode_lines.append(f"Latest verdict: review/VERDICT.md (archive: {prev_verdict})")
+        if wo.startswith("WO-SCORE-"):
+            sc = (st or {}).get("score") or {}
+            tail = wo.split("-")[-1]
+            sk = sc.get("k") or (int(tail) if tail.isdigit() else 1)
+            scap = sc.get("cap") or dfcfg.cfg_int(_config(), "score_opt_cap")
+            bv_sc = sc.get("best_value") if isinstance(sc, dict) else None
+            best_note = (
+                f" Current best={float(bv_sc):g} (recorded for HEAD; edit before running bench)."
+                if isinstance(bv_sc, (int, float)) and not isinstance(bv_sc, bool)
+                else ""
+            )
+            mode_lines.append(
+                f"SCORE MODE (WO-SCORE-{sk} of {scap}): improve the bench value for SCORE_OBJECTIVE without breaking any target REQ; "
+                f"run bin/run bench -- bin/bench {stage} before committing VERIFY; do not edit stage-{stage}/bench/; "
+                f"if no further gain is realistic, commit --action BLOCKED --reason NO_PROGRESS. Higher bench value is better.{best_note}"
+            )
         lines = [
             f"Work dir: stage-{stage}/",
             f"INTERFACE: {st.get('interface')}   HEALTH: {st.get('health')}",
+            *mode_lines,
             f"Constraints:\n{constraints_text}",
             *assump_lines,
             "Dockerfile note: if using a multi-stage Dockerfile with an `AS test` stage, place `AS test` BEFORE the final runtime stage (the final stage must run the service via CMD/ENTRYPOINT).",
@@ -2119,26 +2216,6 @@ def _build_task_block(repo: str, case: str, stage: int, st: dict | None, wo: str
             f"Allowlisted base images:\n{base_imgs}",
             "Target REQs:\n" + "\n".join(target_rows),
         ]
-        if wo == "WO-POLISH":
-            craft_md = (_read_head_file(repo, f"review/stage-{stage}/craft-review.md") or "").strip()
-            lines.append(
-                f"POLISH MODE (bounded 1-cycle quality pass): apply the concrete UX/security/modularity improvements in "
-                f"review/stage-{stage}/craft-review.md while keeping ALL stage & BASELINE REQs 100% green:\n"
-                f"{craft_md[:1400]}"
-            )
-        if case == "REPAIR":
-            prev_verdict = f"review/stage-{stage}/{wo}-a{attempt - 1}.md"
-            lines.append(f"Latest verdict: review/VERDICT.md (archive: {prev_verdict})")
-        if wo.startswith("WO-SCORE-"):
-            sc = (st or {}).get("score") or {}
-            tail = wo.split("-")[-1]
-            sk = sc.get("k") or (int(tail) if tail.isdigit() else 1)
-            scap = sc.get("cap") or dfcfg.cfg_int(_config(), "score_opt_cap")
-            lines.append(
-                f"SCORE MODE (WO-SCORE-{sk} of {scap}): improve the bench value for SCORE_OBJECTIVE without breaking any target REQ; "
-                f"run bin/run bench -- bin/bench {stage} before committing VERIFY; do not edit stage-{stage}/bench/; "
-                f"if no further gain is realistic, commit --action BLOCKED --reason NO_PROGRESS. Higher bench value is better."
-            )
         return "\n".join(lines), "bin/run commit -- bin/turn commit --action VERIFY"
 
     if case == "VERIFY":
@@ -2478,18 +2555,11 @@ def _cmd_begin_impl() -> tuple[str, int]:
                 outbox.set_slot(seat, dkey, "NO_REPLY")
                 _record_turn(seat, {"seat": seat, "key": dkey, "mode": "NO_REPLY", "message_id": msg_id, "began": time.time()})
                 return _format_no_reply(f"already opened stage {next_n} ({dkey})"), 0
-            cur_slot = outbox.get_slot(seat)
-            if (
-                cur_slot
-                and cur_slot.get("key") == dkey
-                and cur_slot.get("mode") == "WORK_PENDING"
-                and prev_turn.get("key") == dkey
-                and prev_turn.get("queue_opened")
+            is_reopen = (
+                prev_turn.get("key") == dkey
+                and bool(prev_turn.get("queue_opened"))
                 and prev_turn.get("mode") == "WORK"
-            ):
-                outbox.set_slot(seat, dkey, "NO_REPLY")
-                _record_turn(seat, {"seat": seat, "key": dkey, "mode": "NO_REPLY", "message_id": msg_id, "began": time.time()})
-                return _format_no_reply(f"already opened stage {next_n} ({dkey})"), 0
+            )
             prev_st = stages.get(next_n - 1)
             q_list = list((prev_st or {}).get("spec_queue") or [])
             if not prev_st or prev_st.get("status") not in ("DONE", "BLOCKED") or not q_list or q_list[0].get("stage") != next_n:
@@ -2537,8 +2607,12 @@ def _cmd_begin_impl() -> tuple[str, int]:
                 _materialize_evaluator(next_n, eval_text)
             dtag = inbox.dispatch_tag(dispatch_raw)
             disp_path = inbox.save_dispatch(next_n, dispatch_raw)
-            stage_init_sha = gitops.stage_init(repo, next_n) if next_n > 1 else None
-            if prev_turn.get("key") != dkey:
+            stage_init_sha = (
+                prev_turn.get("stage_init_sha")
+                if is_reopen and prev_turn.get("stage_init_sha")
+                else (gitops.stage_init(repo, next_n) if next_n > 1 else None)
+            )
+            if not is_reopen and prev_turn.get("key") != dkey:
                 _reset_seat_work(repo, seat, next_n)
             disp_text = _dispatch_text(dispatch_raw, exact=True)
             _write_repo_file(repo, f"plan/stage-{next_n}/dispatch.md", disp_text)
@@ -2573,7 +2647,11 @@ def _cmd_begin_impl() -> tuple[str, int]:
                 "spec_queue": q_list[1:],
                 "queue_run": True,
                 "queue_opened": True,
-                "stage_opened_at": round(time.time(), 3),
+                "stage_opened_at": (
+                    prev_turn.get("stage_opened_at")
+                    if is_reopen and prev_turn.get("stage_opened_at") is not None
+                    else round(time.time(), 3)
+                ),
                 "stage_init_sha": stage_init_sha,
                 "message_id": msg_id,
                 "began": time.time(),
@@ -3408,12 +3486,14 @@ def cmd_commit(argv: list[str]) -> tuple[str, int]:
                 listed = [rid for rid in parsed_ledger["req_order"] if parsed_ledger["reqs"][rid]["status"] in ("NEW", "CHANGED")]
             cur_changed = {rid for rid in parsed_ledger["req_order"] if parsed_ledger["reqs"][rid]["status"] == "CHANGED"}
             cur_baseline = {rid for rid in parsed_ledger["req_order"] if parsed_ledger["reqs"][rid]["status"] == "BASELINE"}
+            from dfturn import testlint as _tl
             ast_errs = _check_verifier_test_ast(
                 wt_py,
                 interface=str(st.get("interface") or ""),
                 changed_reqs=cur_changed,
                 baseline_reqs=cur_baseline,
             )
+            ast_errs.extend(_tl.find_whole_record_equality_errors(wt_py))
             if ast_errs:
                 raise RefusedError("; ".join(ast_errs))
 
@@ -3535,6 +3615,15 @@ def cmd_commit(argv: list[str]) -> tuple[str, int]:
             stamp = os.path.join(state_dir(), "preflight", f"{tree}.ok")
             if not os.path.isfile(stamp):
                 raise RefusedError(f"missing preflight stamp for tree {tree[:12]} — run bin/run pre -- bin/preflight")
+            if wo == "WO-POLISH":
+                sc_pol = (st or {}).get("score")
+                if isinstance(sc_pol, dict) and sc_pol.get("best_value") is not None:
+                    p_st, _, _ = _bench_receipt_state(n, tree)
+                    if p_st != "fresh":
+                        raise RefusedError(
+                            f"missing fresh bench receipt for polish tree {tree[:12]} — "
+                            f"run bin/run bench -- bin/bench {n} before committing VERIFY"
+                        )
             wt_summary = _worktree_stage_summary(repo, n)
             _, target, text = _commit_event(
                 repo, seat, key, in_tag, n, wo, k, "VERIFY", "NONE",

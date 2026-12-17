@@ -246,7 +246,7 @@ def _check_commit_range_paths(repo: str, stage: int, base_sha: str | None, candi
         "lead-architect": (f"plan/stage-{stage}/", "plan/frozen"),
         "core-builder": (f"stage-{stage}/",),
         "gate-verifier": (f"verification/stage-{stage}/", "review/"),
-        "craft-reviewer": (f"review/stage-{stage}/craft-review.md",),
+        "craft-reviewer": (f"review/stage-{stage}/craft-review.md", f"review/stage-{stage}/release-check.json"),
         "factory-bot": (f"stage-{stage}/",),
     }
     for sha in shas:

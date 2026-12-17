@@ -221,17 +221,67 @@ def _export_verified_materials(repo: str, stage: int, st_mat: dict | None, mat_d
     return materials.digest(actual_shas) == exp_digest
 
 
-def _write_receipt(state: str, stage: int, rec: dict) -> None:
-    raw = json.dumps(rec, indent=2, sort_keys=True) + "\n"
-    safe = secretscan.safe_json_text(raw)
-    master_dir = os.path.join(state, "receipts")
-    os.makedirs(master_dir, exist_ok=True)
-    master_path = os.path.join(master_dir, f"{stage}-bench.json")
-    tmp = f"{master_path}.{os.getpid()}.tmp"
-    with open(tmp, "wb") as f:
-        f.write(safe.encode("utf-8"))
-    os.chmod(tmp, 0o600)
-    os.replace(tmp, master_path)
+def _job_is_lost() -> bool:
+    meta_p = os.environ.get("DF_JOB_META", "").strip()
+    if not meta_p:
+        return False
+    raw = safeio.read_regular(meta_p, limit=65536)
+    if raw is None:
+        return False
+    try:
+        doc = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        return False
+    return isinstance(doc, dict) and bool(doc.get("lost"))
+
+
+def _atomic_write_json(path: str, doc: dict) -> bool:
+    if _job_is_lost():
+        return False
+    raw = json.dumps(doc, indent=2, sort_keys=True) + "\n"
+    safe = secretscan.safe_json_text(raw).encode("utf-8")
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = f"{path}.{os.getpid()}.tmp"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        os.fchmod(fd, 0o600)
+        os.write(fd, safe)
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+    if _job_is_lost():
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        return False
+    os.replace(tmp, path)
+    return True
+
+
+def _write_receipt(state: str, stage: int, rec: dict) -> bool:
+    if _job_is_lost():
+        return False
+    tree_p = bench.tree_receipt_path(state, stage, rec.get("stage_tree"))
+    if tree_p is not None:
+        if not _atomic_write_json(tree_p, rec):
+            return False
+    master_path = os.path.join(state, "receipts", f"{stage}-bench.json")
+    return _atomic_write_json(master_path, rec)
+
+
+def _write_baseline_cache(state: str, stage: int, bhash: str, baseline_value: float, per_seed: list | None = None) -> None:
+    doc: dict = {
+        "schema": "df.bench.baseline/1",
+        "stage": stage,
+        "key": bhash,
+        "baseline_value": baseline_value,
+    }
+    if isinstance(per_seed, list):
+        psb = {str(it["seed"]): it["baseline_value"] for it in per_seed if isinstance(it, dict) and "seed" in it and "baseline_value" in it}
+        if psb:
+            doc["per_seed_baseline"] = psb
+    _atomic_write_json(bench.baseline_cache_path(state, stage, bhash), doc)
 
 
 def _emit_and_finish(
@@ -248,6 +298,10 @@ def _emit_and_finish(
     started: float,
     t0: float,
     diag_text: str = "",
+    baseline_env: list[list[str]] | None = None,
+    runner_image_id: str | None = None,
+    cached: bool = False,
+    baseline_cached: bool = False,
 ) -> int:
     rec = {
         "schema": "df.bench/1",
@@ -266,8 +320,19 @@ def _emit_and_finish(
         "started": round(started, 3),
         "duration_s": round(time.monotonic() - t0, 3),
     }
+    if baseline_env is not None:
+        rec["baseline_env"] = baseline_env
+    if runner_image_id:
+        rec["runner_image_id"] = runner_image_id
+    if cached:
+        rec["cached"] = True
+    if baseline_cached:
+        rec["baseline_cached"] = True
     _write_receipt(state, stage, rec)
-    out_lines = [bench.summary_line(status, norm)]
+    summary = bench.summary_line(status, norm)
+    if cached:
+        summary = f"{summary} (cached)"
+    out_lines = [summary]
     if reason:
         out_lines.append(f"BENCH_REASON: {reason}")
     if diag_text:
@@ -387,14 +452,18 @@ def main(argv: list[str]) -> int:
             materials_sha=materials_sha, seeds_sha=seeds_sha,
             norm=None, started=started, t0=t0,
         )
+    runner_image_id = ""
     try:
         r_img = subprocess.run(
-            ["docker", "image", "inspect", runner_image],
+            ["docker", "image", "inspect", "--format", "{{.Id}}", runner_image],
             env=_scrubbed_env(),
             capture_output=True,
+            text=True,
             timeout=15,
         )
         has_runner = r_img.returncode == 0
+        if has_runner:
+            runner_image_id = (r_img.stdout or "").strip()
     except (OSError, subprocess.SubprocessError):
         has_runner = False
     if not has_runner:
@@ -424,6 +493,59 @@ def main(argv: list[str]) -> int:
             norm=None, started=started, t0=t0,
         )
 
+    # V1.3.7 P4 (K-P4-5a): content-addressed per-tree cache hit (0 Docker containers)
+    canon_benv = bench.canon_baseline_env(baseline_env)
+    bhash = (
+        bench.baseline_cache_key(
+            stage=stage,
+            baseline_env=canon_benv,
+            bench_tree=bench_tree,
+            materials_sha256=materials_sha,
+            seeds_sha256=seeds_sha,
+            runner_image_id=runner_image_id,
+        )
+        if canon_benv
+        else None
+    )
+    hit = bench.cache_match(
+        bench.load_tree_receipt(state, stage, stage_tree),
+        stage=stage,
+        stage_tree=stage_tree,
+        bench_tree=bench_tree,
+        materials_sha256=materials_sha,
+        seeds_sha256=seeds_sha,
+        baseline_env=canon_benv,
+        runner_image_id=runner_image_id,
+        allow_legacy=False,
+    )
+    if hit is None:
+        hit = bench.cache_match(
+            bench.load_master_receipt(state, stage),
+            stage=stage,
+            stage_tree=stage_tree,
+            bench_tree=bench_tree,
+            materials_sha256=materials_sha,
+            seeds_sha256=seeds_sha,
+            baseline_env=canon_benv,
+            runner_image_id=runner_image_id,
+            allow_legacy=True,
+        )
+    if hit is not None:
+        c_status, c_norm = hit
+        if bhash and c_status == "PASS" and c_norm.get("baseline_value") is not None:
+            _write_baseline_cache(state, stage, bhash, float(c_norm["baseline_value"]))
+        return _emit_and_finish(
+            state, stage, status=c_status, reason=None,
+            stage_tree=stage_tree, bench_tree=bench_tree,
+            materials_sha=materials_sha, seeds_sha=seeds_sha,
+            norm=c_norm, started=started, t0=t0,
+            baseline_env=canon_benv, runner_image_id=runner_image_id, cached=True,
+        )
+
+    # V1.3.7 P4 (K-P4-5b): optional baseline value cache across trees of same stage
+    cached_base = bench.load_baseline_cache(state, stage, bhash) if bhash else None
+    run_baseline = bool(canon_benv) and cached_base is None
+
     bid = f"{stage}-{os.getpid()}-{int(time.time() * 1000) % 100000}"
     net_name = f"df-bench-{bid}"
     tmp_run = tempfile.mkdtemp(prefix=f"df-bench-s{stage}-")
@@ -450,6 +572,7 @@ def main(argv: list[str]) -> int:
     norm: dict | None = None
     diag_text = ""
     docker_started = False
+    interrupted = False
 
     try:
         # Export stage-N tree to isolated build/bench dir
@@ -552,7 +675,7 @@ def main(argv: list[str]) -> int:
             reason = "candidate container failed to start"
             raise StopIteration()
 
-        if baseline_env:
+        if run_baseline:
             base_cmd = [
                 "docker", "run", "-d",
                 "--name", f"df-bench-{bid}-base",
@@ -578,7 +701,7 @@ def main(argv: list[str]) -> int:
 
         # Readiness probe via health_probe.py on stdin (K18a.8 step 6)
         probe_py = open(os.path.join(_HERE, "lib", "health_probe.py"), "rb").read()
-        aliases = ["cand", "baseline"] if baseline_env else ["cand"]
+        aliases = ["cand", "baseline"] if run_baseline else ["cand"]
         strict = cfg.get("health_require_status_ok") is True
         for alias in aliases:
             p_cmd = [
@@ -629,7 +752,7 @@ def main(argv: list[str]) -> int:
             "-v", f"{out_dir}:/out:rw",
             "-e", "TARGET_BASE_URL=http://cand:8080",
         ]
-        if baseline_env:
+        if run_baseline:
             runner_cmd += ["-e", "BASELINE_BASE_URL=http://baseline:8080"]
         runner_cmd += [
             "-e", "MATERIALS_DIR=/materials",
@@ -679,17 +802,29 @@ def main(argv: list[str]) -> int:
             reason = "missing or non-regular score.json"
             raise StopIteration()
 
-        ok, res = bench.validate(raw_score, seeds, baseline=bool(baseline_env))
+        ok, res = bench.validate(raw_score, seeds, baseline=run_baseline)
         if not ok or not isinstance(res, dict):
             status = "INVALID_OUTPUT"
             reason = str(res)
             raise StopIteration()
         norm = res
+        if cached_base is not None:
+            bv_c = float(cached_base["baseline_value"])
+            norm["baseline_value"] = bv_c
+            psb = cached_base.get("per_seed_baseline")
+            if isinstance(psb, dict) and isinstance(norm.get("per_seed"), list):
+                for it in norm["per_seed"]:
+                    sv = psb.get(str(it.get("seed")))
+                    if sv is not None:
+                        it["baseline_value"] = float(sv)
+        elif run_baseline and bhash and bench.status_for(ok, norm) == "PASS" and norm.get("baseline_value") is not None:
+            _write_baseline_cache(state, stage, bhash, float(norm["baseline_value"]), norm.get("per_seed"))
         status = bench.status_for(ok, norm)
         reason = None
     except StopIteration:
         pass
     except _Interrupted as exc:
+        interrupted = True
         status = "ERROR"
         reason = f"interrupted by signal {exc.signum}"
     except Exception as exc:
@@ -703,11 +838,15 @@ def main(argv: list[str]) -> int:
             _sweep_bench(bid, net_name)
         shutil.rmtree(tmp_run, ignore_errors=True)
 
+    if interrupted or _job_is_lost():
+        return 137
     return _emit_and_finish(
         state, stage, status=status, reason=reason,
         stage_tree=stage_tree, bench_tree=bench_tree,
         materials_sha=materials_sha, seeds_sha=seeds_sha,
         norm=norm, started=started, t0=t0, diag_text=diag_text,
+        baseline_env=canon_benv, runner_image_id=runner_image_id,
+        baseline_cached=(cached_base is not None),
     )
 
 

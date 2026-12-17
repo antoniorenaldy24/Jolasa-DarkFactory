@@ -524,11 +524,18 @@ def test_t6_05_crash_recovery_startup_sweep_and_duplicate_trigger_idempotent(tmp
         asyncio.run(ad.startup_sweep())
 
     assert ad.model_turns == ["S2/PLAN/A1/DISPATCH"]
-    # Duplicate trigger for stage 2 MUST yield NO_REPLY 'already opened'
+    # K-P4-1 / K-P4-10 (INV-Q1): same-turn re-call before DISPATCH commit MUST be idempotent WORK
     wake_line = f"Queue: next stage-2 from SPEC_FILE stage-2.md ({q2['bytes']} B) — opening now"
     inbox.write_inbox("lead-architect", "lead-architect", "queue-stage-2", wake_line)
-    out2, rc2 = engine.cmd_begin()
-    assert rc2 == 0 and "OUTCOME: NO_REPLY" in out2 and "already opened" in out2, out2
+    out_re1, rc_re1 = engine.cmd_begin()
+    assert rc_re1 == 0 and "OUTCOME: WORK" in out_re1 and "STAGE: 2" in out_re1, out_re1
+    out_re2, rc_re2 = engine.cmd_begin()
+    assert rc_re2 == 0 and out_re2 == out_re1, out_re2
+    # K-P4-10 (INV-Q2): real duplicate AFTER stage 2 DISPATCH is committed (stage 2 in HEAD) -> NO_REPLY
+    _seed_closed_stage(repo, state, 2, "OPEN", [], dispatch_author="@alice")
+    inbox.write_inbox("lead-architect", "lead-architect", "queue-stage-2", wake_line)
+    out_dup, rc_dup = engine.cmd_begin()
+    assert rc_dup == 0 and "OUTCOME: NO_REPLY" in out_dup and "already opened" in out_dup, out_dup
 
 
 # ---------------------------------------------------------------------------

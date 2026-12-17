@@ -40,6 +40,7 @@ CTRL_RX = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")
 SEED_MIN = 100_000_000
 SEED_MAX = 999_999_999
 SEEDS_LEN = (3, 16)
+TREE_HEX_RX = re.compile(r"^[0-9a-f]{40}$")
 
 
 def _sig6(x: float) -> float:
@@ -292,6 +293,32 @@ def ensure_seeds(state_dir: str, stage: int, count: int) -> tuple[list[int], str
         return existing
 
 
+def tree_receipt_path(state_dir: str, stage: int, stage_tree: str | None) -> str | None:
+    if not isinstance(stage_tree, str) or not TREE_HEX_RX.fullmatch(stage_tree):
+        return None
+    return os.path.join(state_dir, "receipts", "bench", f"{stage}-{stage_tree}.json")
+
+
+def load_tree_receipt(state_dir: str, stage: int, stage_tree: str | None) -> dict | None:
+    p = tree_receipt_path(state_dir, stage, stage_tree)
+    if p is None:
+        return None
+    raw = safeio.read_regular(p, limit=256 * 1024)
+    if raw is None:
+        return None
+    try:
+        doc = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        return None
+    if not isinstance(doc, dict) or doc.get("schema") != "df.bench/1":
+        return None
+    if isinstance(doc.get("stage"), bool) or doc.get("stage") != stage:
+        return None
+    if doc.get("stage_tree") != stage_tree:
+        return None
+    return doc
+
+
 def load_master_receipt(state_dir: str, stage: int) -> dict | None:
     raw = safeio.read_regular(os.path.join(state_dir, "receipts", f"{stage}-bench.json"), limit=256 * 1024)
     if raw is None:
@@ -301,6 +328,120 @@ def load_master_receipt(state_dir: str, stage: int) -> dict | None:
     except (UnicodeDecodeError, ValueError):
         return None
     return doc if isinstance(doc, dict) and doc.get("schema") == "df.bench/1" else None
+
+
+def load_receipt_for_tree(state_dir: str, stage: int, stage_tree: str | None) -> dict | None:
+    """V1.3.7 P4 (K-P4-5c): read per-tree receipt first; fallback to master only if per-tree is absent."""
+    rec = load_tree_receipt(state_dir, stage, stage_tree)
+    if rec is not None:
+        return rec
+    return load_master_receipt(state_dir, stage)
+
+
+def canon_baseline_env(baseline_env: list | tuple | None) -> list[list[str]]:
+    return [[str(k), str(v)] for k, v in (baseline_env or [])]
+
+
+def baseline_cache_key(
+    *,
+    stage: int,
+    baseline_env: list[list[str]],
+    bench_tree: str | None,
+    materials_sha256: str | None,
+    seeds_sha256: str | None,
+    runner_image_id: str | None,
+) -> str:
+    payload = json.dumps(
+        {
+            "schema": "df.bench.baseline/1",
+            "stage": int(stage),
+            "baseline_env": baseline_env,
+            "bench_tree": bench_tree,
+            "materials_sha256": materials_sha256,
+            "seeds_sha256": seeds_sha256,
+            "runner_image_id": runner_image_id,
+        },
+        sort_keys=True,
+        separators=(",", ":"),
+    ).encode("utf-8")
+    return hashlib.sha256(payload).hexdigest()
+
+
+def baseline_cache_path(state_dir: str, stage: int, bkey: str) -> str:
+    return os.path.join(state_dir, "receipts", "bench", f"baseline-s{stage}-{bkey[:16]}.json")
+
+
+def load_baseline_cache(state_dir: str, stage: int, bkey: str) -> dict | None:
+    raw = safeio.read_regular(baseline_cache_path(state_dir, stage, bkey), limit=65536)
+    if raw is None:
+        return None
+    try:
+        doc = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        return None
+    if not isinstance(doc, dict) or doc.get("schema") != "df.bench.baseline/1":
+        return None
+    if isinstance(doc.get("stage"), bool) or doc.get("stage") != stage:
+        return None
+    if doc.get("key") != bkey or not _num(doc.get("baseline_value")):
+        return None
+    return doc
+
+
+def cache_match(
+    rec: dict | None,
+    *,
+    stage: int,
+    stage_tree: str | None,
+    bench_tree: str | None,
+    materials_sha256: str | None,
+    seeds_sha256: str | None,
+    baseline_env: list[list[str]],
+    runner_image_id: str | None,
+    allow_legacy: bool = False,
+) -> tuple[str, dict] | None:
+    """V1.3.7 P4 (K-P4-5a): strict content-addressed cache lookup over all deterministic bench inputs."""
+    if not isinstance(rec, dict) or rec.get("schema") != "df.bench/1":
+        return None
+    if isinstance(rec.get("stage"), bool) or rec.get("stage") != stage:
+        return None
+    if not stage_tree or rec.get("stage_tree") != stage_tree:
+        return None
+    if not bench_tree or rec.get("bench_tree") != bench_tree:
+        return None
+    if rec.get("materials_sha256") != materials_sha256:
+        return None
+    if not seeds_sha256 or rec.get("seeds_sha256") != seeds_sha256:
+        return None
+    status = str(rec.get("status") or "")
+    if status not in ("PASS", "FAIL"):
+        return None
+    if not (_num(rec.get("value")) and _count(rec.get("broken")) and _count(rec.get("late")) and _count(rec.get("seeds")) and rec["seeds"] >= 1):
+        return None
+    if "baseline_env" in rec:
+        if rec.get("baseline_env") != baseline_env:
+            return None
+    elif allow_legacy:
+        if bool(rec.get("baseline_value") is not None) != bool(baseline_env):
+            return None
+    else:
+        return None
+    if "runner_image_id" in rec:
+        if not runner_image_id or rec.get("runner_image_id") != runner_image_id:
+            return None
+    elif not allow_legacy:
+        return None
+    if baseline_env and not _num(rec.get("baseline_value")):
+        return None
+    norm = {
+        "value": _sig6(float(rec["value"])),
+        "broken": int(rec["broken"]),
+        "late": int(rec["late"]),
+        "seeds": int(rec["seeds"]),
+    }
+    if rec.get("baseline_value") is not None and _num(rec.get("baseline_value")):
+        norm["baseline_value"] = _sig6(float(rec["baseline_value"]))
+    return status, norm
 
 
 def current_materials_sha(state_dir: str, stage: int) -> str | None:
@@ -337,9 +478,9 @@ def is_receipt_fresh(
 
 
 def handoff_line(repo: str, state_dir: str, stage: int) -> str | None:
-    """K18a.11: `Bench: <summary_line without 'BENCH: '>` if fresh master receipt exists, else None."""
-    rec = load_master_receipt(state_dir, stage)
+    """K18a.11 + P4 K-P4-5c: `Bench: <summary>` if fresh per-tree/master receipt exists, else None."""
     cur_tree = releasegate.stage_tree_sha(repo, stage)
+    rec = load_receipt_for_tree(state_dir, stage, cur_tree)
     cur_mat = current_materials_sha(state_dir, stage)
     cur_seeds = current_seeds_sha(state_dir, stage)
     if not is_receipt_fresh(rec, stage_tree=cur_tree, materials_sha256=cur_mat, seeds_sha256=cur_seeds):

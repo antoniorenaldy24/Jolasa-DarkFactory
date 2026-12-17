@@ -595,6 +595,13 @@ def build_handoff(
             lines.append(f"Work order: {wo_map[wo]}")
         elif wo == "WO-POLISH":
             lines.append("Work order: WO-POLISH (bounded craft polish cycle)")
+            sc_pol = st.get("score") if isinstance(st, dict) else None
+            bv_pol = sc_pol.get("best_value") if isinstance(sc_pol, dict) else None
+            if isinstance(bv_pol, (int, float)) and not isinstance(bv_pol, bool):
+                lines.append(
+                    f"Scored stage (best={float(bv_pol):g}): after final edits, run "
+                    f"bin/run bench -- bin/bench {stage} and commit VERIFY only when the bench receipt is fresh for the working tree."
+                )
         elif wo.startswith("WO-SCORE-"):
             lines.append(f"Work order: {wo} (bounded score optimization iteration)")
         targets, keep = _wo_target_and_keep_reqs(ledger, st, wo)
@@ -727,6 +734,20 @@ def build_handoff(
         b_line = bench.handoff_line(repo, state_dir(), stage)
         if b_line:
             lines.append(b_line)
+        from dfturn import testlint as _tl
+        prior_py: dict[str, str] = {}
+        for ps in range(1, stage + 1):
+            for rel_p in _git_tree_files(repo, sha, f"verification/stage-{ps}/", cap=200):
+                if rel_p.endswith(".py"):
+                    src_p = _git_show_file(repo, sha, rel_p)
+                    if src_p is not None:
+                        prior_py[rel_p] = src_p
+        fragile_reqs = _tl.fragile_record_reqs(prior_py)
+        if fragile_reqs:
+            lines.append(
+                f"Prior-stage whole-object assert REQs ({len(fragile_reqs)}): {', '.join(fragile_reqs)} — "
+                "if the next stage adds new fields to those structures, mark each affected REQ as CHANGED so its prior test is rewritten."
+            )
         report_md = _git_show_file(repo, sha, f"plan/stage-{stage}/report.md")
         if report_md and report_md.strip():
             lines.append("Stage report:")
