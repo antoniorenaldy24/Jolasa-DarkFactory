@@ -15,23 +15,29 @@
       "tree": "b11f96ddef55c23837e542c4c06e1adfc2f3712f",
       "tests": "11c881795138a326ff02496ca2cbdeffea84aefc0e8de35755d09ceb2fd04ae4",
       "scope": "966c28b1122324b6"
+    },
+    {
+      "tree": "46999471072a3cd98ff9bb6615838eb99fef89cd",
+      "tests": "11c881795138a326ff02496ca2cbdeffea84aefc0e8de35755d09ceb2fd04ae4",
+      "scope": "966c28b1122324b6"
     }
   ],
   "signatures": {
     "WO-01": {
-      "k": 2,
-      "sig": "61b1c5b2f98738ce",
-      "n_failed": 10
+      "k": 3,
+      "sig": "1acf0783d57ed6fe",
+      "n_failed": 1
     },
     "lineage:WO-01": {
-      "k": 2,
-      "sig": "61b1c5b2f98738ce",
-      "n_failed": 10,
+      "k": 3,
+      "sig": "1acf0783d57ed6fe",
+      "n_failed": 1,
       "wo": "WO-01"
     }
   },
   "verdicts": [
     "review/stage-1/WO-01-a1.md",
-    "review/stage-1/WO-01-a2.md"
+    "review/stage-1/WO-01-a2.md",
+    "review/stage-1/WO-01-a3.md"
   ]
 }
