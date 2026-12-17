@@ -83,6 +83,17 @@ class ExposureTests(unittest.TestCase):
         self.assertEqual([row["package"] for row in answer["packages"]], ["liba", "libz"])
         self.assertEqual(answer["last_scan_day"], 4)
 
+    def test_only_scanner_may_report_scans(self):
+        body = {"day": 2, "packages": []}
+        for role in ("feed", "ops", "team1", "team2"):
+            with self.subTest(role=role):
+                status, answer = self.call("POST", "/deployments/d1/scans", role, body)
+                self.assertEqual((status, answer["error"]["code"]), (403, "forbidden"))
+        self.assertEqual(self.state.high_day, 0)
+        self.assertIsNone(self.call("GET", "/deployments/d1", "ops")[1]
+                          ["deployment"]["last_scan_day"])
+        self.assertEqual(self.call("POST", "/deployments/d1/scans", "scanner", body)[0], 200)
+
     def test_exposure_lifecycle_fields_and_immutable_fix_by(self):
         for value in ("1.0.0", "1.1.0", "1.2.0"):
             self.assertEqual(self.release(value)[0], 201)
