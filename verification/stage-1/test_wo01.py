@@ -103,20 +103,33 @@ def test_req17_reset_replaces_state_and_invalid_preserves(http, base_url):
     assert kept.status_code == 200
     assert kept.json()["advisory"]["advisory_id"] == "KEEP1"
 
-    fresh = base_reset()
-    fresh["feed_token"] = "feed-9"
-    fresh["teams"] = [{"team_id": "t9", "token": "team-9"}]
-    fresh["deployments"] = [{"deployment_id": "d9", "team_id": "t9", "criticality": 1, "windows": [0]}]
+    fresh = {
+        "teams": [{"team_id": "t9", "token": "team-9"}],
+        "deployments": [{"deployment_id": "d9", "team_id": "t9", "criticality": 1, "windows": [0]}],
+        "feed_token": "feed-9",
+        "scanner_token": "scan-9",
+        "ops_token": "ops-9",
+    }
     r = reset(http, base_url, fresh)
     assert r.status_code == 204
     assert r.content == b""
     old_feed = post(http, base_url, "/releases", "feed-1", {"package": "libz", "version": "1.0.0", "day": 0})
     assert old_feed.status_code == 401
     assert err_code(old_feed) == "unauthenticated"
+    old_ops = get(http, base_url, "/advisories/KEEP1", "ops-1")
+    assert old_ops.status_code == 401
+    assert err_code(old_ops) == "unauthenticated"
+    old_team = get(http, base_url, "/deployments/d1", "team-1")
+    assert old_team.status_code == 401
+    assert err_code(old_team) == "unauthenticated"
     new_feed = post(http, base_url, "/releases", "feed-9", {"package": "libz", "version": "1.0.0", "day": 0})
     assert new_feed.status_code == 201
-    gone = get(http, base_url, "/advisories/KEEP1", "ops-1")
-    assert gone.status_code == 401
+    gone = get(http, base_url, "/advisories/KEEP1", "ops-9")
+    assert gone.status_code == 404
+    assert err_code(gone) == "not_found"
+    new_team = get(http, base_url, "/deployments/d9", "team-9")
+    assert new_team.status_code == 200
+    assert new_team.json()["deployment"]["deployment_id"] == "d9"
 
 
 @pytest.mark.req("REQ-19")
