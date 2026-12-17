@@ -5,6 +5,7 @@ import re
 from urllib.parse import urlsplit
 
 from errors import ApiError, not_found
+from exposures import view as exposure_view
 from state import State
 from validation import (idempotency_key, parse_body, validate_advisory, validate_change,
                         validate_exploited, validate_plan, validate_release, validate_reset,
@@ -63,6 +64,15 @@ class API:
             self._allow(caller, "feed")
             return self._mutation(caller, path, headers, raw, validate_advisory,
                                   self.state.advisory)
+        if method == "GET" and path == "/exposures":
+            if caller["kind"] not in ("ops", "team"):
+                raise ApiError(403, "forbidden", "caller is not allowed to make this request")
+            with self.state.lock:
+                rows = [exposure_view(self.state, row) for row in self.state.exposures.values()
+                        if caller["kind"] == "ops" or
+                        self.state.deployments[row["deployment_id"]]["team_id"] == caller["team_id"]]
+                rows.sort(key=lambda row: (row["deployment_id"], row["advisory_id"]))
+                return 200, {"exposures": rows, "has_more": False}
         match = re.fullmatch(r"/advisories/([^/]+)/exploited", path)
         if method == "POST" and match:
             self._allow(caller, "feed")

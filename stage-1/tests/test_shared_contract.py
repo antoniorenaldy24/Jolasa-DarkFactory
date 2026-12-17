@@ -80,6 +80,14 @@ class SharedContractTests(unittest.TestCase):
             self.assertEqual(self.release(value)[0], 201)
         self.assertEqual(self.advisory()[0], 201)
         self.assertEqual(self.scan("1.0.0")[0], 200)
+        status, answer = self.call("GET", "/exposures", self.ops)
+        self.assertEqual(status, 200)
+        self.assertEqual(answer["has_more"], False)
+        self.assertEqual(answer["exposures"], [{
+            "deployment_id": "d1", "advisory_id": "A1", "package": "libz",
+            "version": "1.0.0", "opened_day": 0, "fix_by": 30,
+            "exploited": False, "overdue": False,
+        }])
         key = ("d1", "A1")
         opened = self.state.exposures[key]
         self.assertEqual((opened["version"], opened["opened_day"]), ("1.0.0", 0))
@@ -88,8 +96,12 @@ class SharedContractTests(unittest.TestCase):
         self.assertEqual(self.state.exposures[key]["opened_day"], 0)
         self.assertEqual(self.scan("1.2.0", 2)[0], 200)
         self.assertNotIn(key, self.state.exposures)
+        self.assertEqual(self.call("GET", "/exposures", self.ops)[1],
+                         {"exposures": [], "has_more": False})
         self.assertEqual(self.scan("1.0.0", 3)[0], 200)
         self.assertEqual(self.state.exposures[key]["opened_day"], 3)
+        reopened = self.call("GET", "/exposures", self.team)[1]["exposures"]
+        self.assertEqual([(row["opened_day"], row["fix_by"]) for row in reopened], [(3, 33)])
         status, answer = self.call("POST", "/plans", self.ops, {"day": 7, "slots": 1})
         self.assertEqual(status, 201)
         self.assertEqual(self.call("GET", "/deployments/d1", self.ops)[1]["deployment"]["packages"],
@@ -171,6 +183,8 @@ class SharedContractTests(unittest.TestCase):
         self.assertEqual(first[0], 201)
         self.assertEqual(self.call("POST", "/plans", self.ops,
                                    {"day": huge, "slots": 0})[0], 201)
+        self.assertEqual(self.advisory(day=huge)[0], 201)
+        self.assertEqual(self.scan(day=huge)[0], 200)
         self.state.close()
         self.state = State(Store(self.path))
         self.api = API(self.state)
@@ -180,6 +194,10 @@ class SharedContractTests(unittest.TestCase):
         self.assertEqual((status, answer["error"]["code"]), (409, "already_planned"))
         snapshot = copy.deepcopy(self.state.releases)
         self.assertEqual(snapshot["libz"]["1.0.0"]["day"], huge)
+        status, answer = self.call("GET", "/exposures", self.ops)
+        self.assertEqual(status, 200)
+        self.assertEqual([(row["opened_day"], row["fix_by"], row["overdue"])
+                          for row in answer["exposures"]], [(huge, huge + 30, False)])
 
 
 if __name__ == "__main__":
