@@ -1,0 +1,120 @@
+{
+  "attempt": 1,
+  "commit_sha": "de00caca7317bb58fba77c9add1219a4f633b504",
+  "exit_codes": {
+    "airgap_boot": 0,
+    "diff_audit": 0,
+    "docker_build": 0,
+    "isolated_suite": 1,
+    "mutation_smoke": null,
+    "sla_probe": null,
+    "static_scan": 0
+  },
+  "gate_sha256": "bf97ece56e630c472cabfdc565954e1241a954c13af0cc5721f43a9d40e7c2ad",
+  "hmac": null,
+  "key": "S1/WO-03.r1a/A1/VERIFY",
+  "metrics": {
+    "durations_s": {
+      "airgap_boot": 2.188,
+      "diff_audit": 0.189,
+      "docker_build": 0.293,
+      "isolated_suite": 12.978,
+      "static_scan": 0.022
+    },
+    "failing_ids": [
+      "verification.stage-1.test_wo03::test_req20_role_permission_matrix"
+    ],
+    "failing_reqs": [
+      "REQ-20"
+    ],
+    "failing_tests_by_req": {
+      "REQ-20": [
+        "verification/stage-1/test_wo03.py::test_req20_role_permission_matrix"
+      ]
+    },
+    "mutant_details": {},
+    "mutants": {},
+    "mutation": "ok",
+    "organizer_checks_ok": true,
+    "requests_by_failing_test": {
+      "verification.stage-1.test_wo03::test_req20_role_permission_matrix": 17
+    },
+    "requests_seen": 326,
+    "sla": {
+      "concurrency": 50,
+      "flaky_first": false,
+      "limit_s": 1.0,
+      "paths": [
+        "/exposures",
+        "/summary"
+      ],
+      "runs": [],
+      "skip_reason": "suite_failed",
+      "source": "state",
+      "status": "SKIPPED"
+    },
+    "structured_failures": [
+      {
+        "exc_class": "AssertionError",
+        "excerpt": "verification/stage-1/test_wo03.py:257: in test_req20_role_permission_matrix\n    assert r.status_code \u003d\u003d 403, (method, path)\nE   AssertionError: ('GET', '/summary')\nE   assert 404 \u003d\u003d 403\nE    +  where 404 \u003d <Response [404]>.status_code",
+        "has_test_frame": true,
+        "kind": "failure",
+        "message": "AssertionError: ('GET', '/summary')\nassert 404 \u003d\u003d 403\n +  where 404 \u003d <Response [404]>.status_code",
+        "nodeid": "verification.stage-1.test_wo03::test_req20_role_permission_matrix",
+        "test_frames": [
+          "verification/stage-1/test_wo03.py:257"
+        ]
+      }
+    ],
+    "tests_failed": 1,
+    "tests_total": 34
+  },
+  "reason": "NONE",
+  "route": "REPAIR",
+  "run_id": "gate-b939fbc4e7-t1",
+  "schema": "df.receipt/1.2",
+  "scope": [
+    "REQ-09",
+    "REQ-11",
+    "REQ-14",
+    "REQ-17",
+    "REQ-19",
+    "REQ-22",
+    "REQ-25",
+    "REQ-26",
+    "REQ-27",
+    "REQ-28",
+    "REQ-30",
+    "REQ-36",
+    "REQ-01",
+    "REQ-02",
+    "REQ-03",
+    "REQ-07",
+    "REQ-08",
+    "REQ-10",
+    "REQ-12",
+    "REQ-13",
+    "REQ-15",
+    "REQ-16",
+    "REQ-23",
+    "REQ-24",
+    "REQ-06",
+    "REQ-18",
+    "REQ-20",
+    "REQ-21",
+    "REQ-29",
+    "REQ-31",
+    "REQ-32",
+    "REQ-33",
+    "REQ-34",
+    "REQ-35"
+  ],
+  "scope_hash": "023a8ca3f61f64b1",
+  "signature": "3311a6805ead1b71",
+  "stage": 1,
+  "tests_sha256": "a191679a718dd45668c5b4e04ed71871a68fe5468859b467fc64fec8944f0b4d",
+  "tests_source": "HEAD",
+  "tree_sha": "2cd48bf70f477fe24e54f378e1b5c162abd089bf",
+  "verdict": "REJECT",
+  "work_order": "WO-03.r1a"
+}
