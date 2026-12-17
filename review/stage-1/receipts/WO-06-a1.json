@@ -1,0 +1,146 @@
+{
+  "attempt": 1,
+  "commit_sha": "b351ca56ac20c8e3205a1c1b6bd1abf1528f9c3f",
+  "exit_codes": {
+    "airgap_boot": 0,
+    "diff_audit": 0,
+    "docker_build": 0,
+    "isolated_suite": 1,
+    "mutation_smoke": null,
+    "sla_probe": null,
+    "static_scan": 0
+  },
+  "gate_sha256": "bf97ece56e630c472cabfdc565954e1241a954c13af0cc5721f43a9d40e7c2ad",
+  "hmac": null,
+  "key": "S1/WO-06/A1/VERIFY",
+  "metrics": {
+    "durations_s": {
+      "airgap_boot": 2.03,
+      "diff_audit": 0.166,
+      "docker_build": 0.269,
+      "isolated_suite": 15.137,
+      "static_scan": 0.022
+    },
+    "failing_ids": [
+      "verification.stage-1.test_wo06::test_req41_idempotency_key_required_on_every_mutation",
+      "verification.stage-1.test_wo06::test_req42_replay_refusals_scope_rotation_and_reuse"
+    ],
+    "failing_reqs": [
+      "REQ-41",
+      "REQ-42"
+    ],
+    "failing_tests_by_req": {
+      "REQ-41": [
+        "verification/stage-1/test_wo06.py::test_req41_idempotency_key_required_on_every_mutation"
+      ],
+      "REQ-42": [
+        "verification/stage-1/test_wo06.py::test_req42_replay_refusals_scope_rotation_and_reuse"
+      ]
+    },
+    "mutant_details": {},
+    "mutants": {},
+    "mutation": "ok",
+    "organizer_checks_ok": true,
+    "requests_by_failing_test": {
+      "verification.stage-1.test_wo06::test_req41_idempotency_key_required_on_every_mutation": 41,
+      "verification.stage-1.test_wo06::test_req42_replay_refusals_scope_rotation_and_reuse": 22
+    },
+    "requests_seen": 94,
+    "sla": {
+      "concurrency": 50,
+      "flaky_first": false,
+      "limit_s": 1.0,
+      "paths": [
+        "/exposures",
+        "/summary"
+      ],
+      "runs": [],
+      "skip_reason": "suite_failed",
+      "source": "state",
+      "status": "SKIPPED"
+    },
+    "structured_failures": [
+      {
+        "exc_class": "AssertionError",
+        "excerpt": "_on_every_mutation\n    assert advisory(http, base_url, \"A1\", \"libz\", 0, k\u003d\"a\").status_code \u003d\u003d 201\nE   AssertionError: assert 409 \u003d\u003d 201\nE    +  where 409 \u003d <Response [409]>.status_code\nE    +    where <Response [409]> \u003d advisory(<df_req._TimedSession object at 0x7e6a9a343350>, 'http://sut:8080', 'A1', 'libz', 0, k\u003d'a')",
+        "has_test_frame": true,
+        "kind": "failure",
+        "message": "AssertionError: assert 409 \u003d\u003d 201\n +  where 409 \u003d <Response [409]>.status_code\n +    where <Response [409]> \u003d advisory(<df_req._TimedSession object at 0x7e6a9a343350>, 'http://sut:8080', 'A1', 'libz', 0, k\u003d'a')",
+        "nodeid": "verification.stage-1.test_wo06::test_req41_idempotency_key_required_on_every_mutation",
+        "test_frames": [
+          "verification/stage-1/test_wo06.py:146"
+        ]
+      },
+      {
+        "exc_class": "AssertionError",
+        "excerpt": "verification/stage-1/test_wo06.py:224: in test_req42_replay_refusals_scope_rotation_and_reuse\n    assert r1.status_code \u003d\u003d 201\nE   assert 401 \u003d\u003d 201\nE    +  where 401 \u003d <Response [401]>.status_code",
+        "has_test_frame": true,
+        "kind": "failure",
+        "message": "assert 401 \u003d\u003d 201\n +  where 401 \u003d <Response [401]>.status_code",
+        "nodeid": "verification.stage-1.test_wo06::test_req42_replay_refusals_scope_rotation_and_reuse",
+        "test_frames": [
+          "verification/stage-1/test_wo06.py:224"
+        ]
+      }
+    ],
+    "tests_failed": 2,
+    "tests_total": 43
+  },
+  "reason": "NONE",
+  "route": "REPAIR",
+  "run_id": "gate-91ec057ea7-t1",
+  "schema": "df.receipt/1.2",
+  "scope": [
+    "REQ-09",
+    "REQ-11",
+    "REQ-14",
+    "REQ-17",
+    "REQ-19",
+    "REQ-22",
+    "REQ-25",
+    "REQ-26",
+    "REQ-27",
+    "REQ-28",
+    "REQ-30",
+    "REQ-36",
+    "REQ-01",
+    "REQ-02",
+    "REQ-03",
+    "REQ-07",
+    "REQ-08",
+    "REQ-10",
+    "REQ-12",
+    "REQ-13",
+    "REQ-15",
+    "REQ-16",
+    "REQ-23",
+    "REQ-24",
+    "REQ-06",
+    "REQ-18",
+    "REQ-20",
+    "REQ-21",
+    "REQ-29",
+    "REQ-31",
+    "REQ-32",
+    "REQ-33",
+    "REQ-34",
+    "REQ-35",
+    "REQ-04",
+    "REQ-05",
+    "REQ-37",
+    "REQ-38",
+    "REQ-39",
+    "REQ-40",
+    "REQ-41",
+    "REQ-42",
+    "REQ-43"
+  ],
+  "scope_hash": "32e69ffc6b7ea0c9",
+  "signature": "37a02f8b23a11222",
+  "stage": 1,
+  "tests_sha256": "3a373736285cfa44519239c790f2d343421df69c370c25925a4ba74802584e07",
+  "tests_source": "HEAD",
+  "tree_sha": "0309be6d9be4aa6cc06556b1110e8e1469ac6022",
+  "verdict": "REJECT",
+  "work_order": "WO-06"
+}
