@@ -1,35 +1,21 @@
 ---
 stage: 1
-work_order: WO-02
+work_order: WO-02.r1a
 attempt: 1
-commit_sha: 5a4b2dbe31089fa54b146d8c893230f34a0e7b96
+commit_sha: 9af3c91a0da93d05e3e873f3660d8bc48741de80
 verdict: REJECT
 route: REPAIR
 reason: NONE
-tests_sha256: 23b89b6e2de3aff72960b26cdd6ed5eb8290d5e02f404ebda06b8d56d859d871
+tests_sha256: 7a65f466aa826857cffa809f22198f700b0bfe23c8cbd592421b4cba40226027
 exit_codes: {"airgap_boot": 0, "diff_audit": 0, "docker_build": 0, "isolated_suite": 1, "mutation_smoke": null, "sla_probe": null, "static_scan": 0}
-metrics: {"durations_s": {"airgap_boot": 2.301, "diff_audit": 0.163, "docker_build": 0.875, "isolated_suite": 11.576, "static_scan": 0.023}, "failing_reqs": ["REQ-02", "REQ-03", "REQ-08", "REQ-12", "REQ-13", "REQ-16", "REQ-36"], "mutant_details": {}, "mutants": {}, "mutation": "ok", "organizer_checks_ok": true, "requests_seen": 263, "tests_failed": 7, "tests_total": 24}
-receipt: review/stage-1/receipts/WO-02-a1.json
+metrics: {"durations_s": {"airgap_boot": 2.125, "diff_audit": 0.178, "docker_build": 0.855, "isolated_suite": 11.039, "static_scan": 0.023}, "failing_reqs": ["REQ-03", "REQ-12", "REQ-24"], "mutant_details": {}, "mutants": {}, "mutation": "ok", "organizer_checks_ok": true, "requests_seen": 292, "tests_failed": 3, "tests_total": 24}
+receipt: review/stage-1/receipts/WO-02.r1a-a1.json
 ---
 
 ## DEFECTS
 
-1. REQ-02, REQ-03, REQ-08, REQ-12, REQ-13 — `GET /exposures` returns 404 for an authenticated ops caller.
-   Repro: reset(base_reset); POST /releases libz 1.0.0 day 0; POST /advisories ADV libz [1.0.0,1.1.0) day 0; POST /deployments/d1/scans day 1 [libz 1.0.0] -> 200; GET /exposures Bearer ops-1.
-   Expected: 200 `{"exposures":[...]}`.
-   Actual: 404.
-   Output: `test_wo02.py:78: assert r.status_code == 200` / `assert 404 == 200` (test_req02, test_req03, test_req08, test_req12, test_req13 all fail at open_exposures).
+1. REQ-03 — Repro: publish an advisory with a bounded range and scan a deployment at a version outside that range, then read exposure results. Expected: no exposure for the outside-range version. Actual: the version is reported exposed. Evidence: `test_req03_exposure_iff_package_version_inside_range` (test_wo02.py:220): `assert not True + where True = any(<generator ...>)`.
 
-2. REQ-36 — Repeat plan for a day older than the highest accepted day returns stale_time where the test expects already_planned.
-   Repro: reset; POST /plans day 7 slots 12 -> 201; day 8 slots 0 -> 201; day 9 slots 1000 -> 201; POST /plans day 7 slots 3.
-   Expected: 409 already_planned (test_req36).
-   Actual: 409 stale_time.
-   Output: `assert err_code(repeat) == "already_planned"` / `- already_planned` / `+ stale_time`
+2. REQ-12 — Repro: publish an advisory with `introduced`/`fixed` and scan deployments at boundary versions, then read exposures. Expected: boundary versions inside the range, including `('d1','A1')`, are exposed. Actual: `('d1','A1')` absent from `{('d2','A1'), ('d5','A2'), ('d7','A3')}`. Evidence: `test_req12_range_boundaries_and_invalid_ranges` (test_wo02.py:366): `AssertionError: assert ('d1', 'A1') in {('d2', 'A1'), ('d5', 'A2'), ('d7', 'A3')}`.
 
-3. REQ-16 — Repeat plan for the highest accepted day returns already_planned where the test expects stale_time.
-   Repro: reset; POST /releases libz 1.0.0 day 0; POST /advisories A1 day 0; POST /releases tick 1.0.0 day 10 -> 201; POST /plans day 10 slots 0 -> 201; POST /plans day 10 slots 1.
-   Expected: 409 stale_time (test_req16).
-   Actual: 409 already_planned.
-   Output: `test_wo02.py:581: assert err_code(plan_stale_vs_dup) == "stale_time"` / `- stale_time` / `+ already_planned`
-
-Note: defects 2 and 3 are mutually exclusive under REQ-09/REQ-16 (stale_time is lower-than-high-water; already_planned is state); the two test expectations appear inverted.
+3. REQ-24 — Repro: issue a token, rotate it, then authenticate a request with the old token. Expected: old token rejected (test expects `404`). Actual: old token still accepted with HTTP `200`. Evidence: `test_req24_rotation_invalidates_old_and_new_acts` (test_wo02.py:686): `assert 200 == 404 + where 200 = <Response [200]>.status_code`.
