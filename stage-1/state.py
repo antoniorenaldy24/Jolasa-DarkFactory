@@ -210,8 +210,8 @@ class State:
                 answer = {"role": kind, "day": body["day"]}
             if body["token"] in self.token_history:
                 raise conflict("token_taken", "token has already been used")
-            old = next((value for value, row in self.callers.items()
-                        if row["caller_id"] == caller_id), None)
+            old = [value for value, row in self.callers.items()
+                   if row["caller_id"] == caller_id]
             new = {"token": body["token"], "caller_id": caller_id, "kind": kind,
                    "team_id": team_id}
             teams = []
@@ -219,9 +219,9 @@ class State:
                 team = {**self.teams[team_id], "token": body["token"]}
                 teams.append(team)
             self.store.mutate(body["day"], teams=teams, callers=[new],
-                              remove_callers=[old] if old else [], history=[body["token"]])
-            if old:
-                self.callers.pop(old, None)
+                              remove_callers=old, history=[body["token"]])
+            for value in old:
+                self.callers.pop(value, None)
             self.callers[body["token"]] = {"caller_id": caller_id, "kind": kind,
                                            "team_id": team_id}
             self.token_history.add(body["token"])

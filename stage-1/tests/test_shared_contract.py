@@ -109,6 +109,25 @@ class SharedContractTests(unittest.TestCase):
         self.assertEqual(self.scan(None, 8)[0], 200)
         self.assertEqual(self.state.exposures, {})
 
+    def test_exposure_range_boundaries_and_open_ranges(self):
+        cases = [
+            ({"introduced": "1.0.0", "fixed": "1.2.0"}, [False, True, True, False]),
+            ({"introduced": None, "fixed": "1.2.0"}, [True, True, True, False]),
+            ({"introduced": "1.0.0", "fixed": None}, [False, True, True, True]),
+        ]
+        versions = ["0.9.0", "1.0.0", "1.1.0", "1.2.0"]
+        for bounds, expected in cases:
+            with self.subTest(bounds=bounds):
+                self.assertEqual(self.call("POST", "/_test/reset", body=self.reset)[0], 204)
+                for value in versions:
+                    self.assertEqual(self.release(value)[0], 201)
+                self.assertEqual(self.advisory(ranges=[bounds])[0], 201)
+                for day, (value, exposed) in enumerate(zip(versions, expected)):
+                    self.assertEqual(self.scan(value, day)[0], 200)
+                    status, answer = self.call("GET", "/exposures", self.ops)
+                    self.assertEqual(status, 200)
+                    self.assertEqual(bool(answer["exposures"]), exposed)
+
     def test_validation_order_and_exact_error_envelope(self):
         status, body = self.call("POST", "/releases", raw=b"{", omit_key=True)
         self.assertEqual((status, body["error"]["code"]), (401, "unauthenticated"))
@@ -163,6 +182,18 @@ class SharedContractTests(unittest.TestCase):
         status, answer = self.call("POST", "/tokens", self.ops,
                                    {"role": "feed", "token": self.team, "day": 1})
         self.assertEqual((status, answer["error"]["code"]), (409, "token_taken"))
+
+    def test_repeated_rotation_invalidates_every_old_token(self):
+        first, second = uuid.uuid4().hex, uuid.uuid4().hex
+        for day, value in ((2, first), (3, second)):
+            status, _ = self.call("POST", "/tokens", self.ops,
+                                  {"role": "feed", "token": value, "day": day})
+            self.assertEqual(status, 200)
+        release = {"package": "libz", "version": "1.0.0", "day": 4}
+        for old in (self.feed, first):
+            status, answer = self.call("POST", "/releases", old, release)
+            self.assertEqual((status, answer["error"]["code"]), (401, "unauthenticated"))
+        self.assertEqual(self.call("POST", "/releases", second, release)[0], 201)
 
     def test_windows_use_plan_day_modulo_seven(self):
         self.release("1.0.0")

@@ -229,6 +229,12 @@ def validate_token_request(body: dict) -> dict:
 
 
 def inside(value: str, ranges: list[dict]) -> bool:
+    """Membership is inclusive at introduced and exclusive at fixed."""
     at = version(value)
-    return any((row["introduced"] is None or at >= version(row["introduced"])) and
-               (row["fixed"] is None or at < version(row["fixed"])) for row in ranges)
+    for row in ranges:
+        if row["introduced"] is not None and at < version(row["introduced"]):
+            continue
+        if row["fixed"] is not None and at >= version(row["fixed"]):
+            continue
+        return True
+    return False
