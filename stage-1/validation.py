@@ -89,6 +89,12 @@ def token(value) -> str:
     return value
 
 
+def idempotency_key(value) -> str:
+    if not isinstance(value, str) or not 1 <= len(value) <= 200:
+        raise validation("Idempotency-Key must contain 1 to 200 characters")
+    return value
+
+
 def validate_reset(body: dict) -> dict:
     fields(body, {"teams", "deployments", "feed_token", "scanner_token", "ops_token"},
            {"teams", "deployments", "feed_token", "scanner_token", "ops_token"})

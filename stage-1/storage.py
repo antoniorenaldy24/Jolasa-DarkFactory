@@ -24,12 +24,27 @@ CREATE TABLE IF NOT EXISTS exposures (
     deployment_id TEXT NOT NULL, advisory_id TEXT NOT NULL, data TEXT NOT NULL,
     PRIMARY KEY (deployment_id, advisory_id)
 );
-CREATE TABLE IF NOT EXISTS plans (day INTEGER PRIMARY KEY, data TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS plans (day TEXT PRIMARY KEY, data TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS idempotency (
+    caller_id TEXT NOT NULL, key TEXT NOT NULL, path TEXT NOT NULL,
+    body TEXT NOT NULL, status INTEGER NOT NULL, response TEXT NOT NULL,
+    PRIMARY KEY (caller_id, key)
+);
 """
 
 
 def dump(value) -> str:
     return json.dumps(value, separators=(",", ":"), ensure_ascii=False)
+
+
+def encode_day(value: int) -> str:
+    """Keep arbitrarily large days exact even in SQLite's integer-typed columns."""
+    return f"d{value}"
+
+
+def decode_day(value) -> int:
+    text = str(value)
+    return int(text[1:] if text.startswith("d") else text)
 
 
 class Store:
@@ -44,6 +59,14 @@ class Store:
         self.db.execute("PRAGMA synchronous=FULL")
         self.db.execute("PRAGMA busy_timeout=5000")
         self.db.executescript(SCHEMA)
+        day_type = next(row[2] for row in self.db.execute("PRAGMA table_info(plans)")
+                        if row[1] == "day")
+        if day_type.upper() != "TEXT":
+            with self.db:
+                self.db.execute("ALTER TABLE plans RENAME TO plans_legacy")
+                self.db.execute("CREATE TABLE plans (day TEXT PRIMARY KEY, data TEXT NOT NULL)")
+                self.db.execute("INSERT INTO plans SELECT 'd' || day, data FROM plans_legacy")
+                self.db.execute("DROP TABLE plans_legacy")
         self.db.commit()
 
     def close(self) -> None:
@@ -54,7 +77,7 @@ class Store:
         if row is None:
             return {"high_day": 0, "teams": [], "deployments": [], "callers": [],
                     "token_history": [], "releases": [], "advisories": [],
-                    "exposures": [], "plans": []}
+                    "exposures": [], "plans": [], "idempotency": []}
         return {
             "high_day": int(row[0]),
             "teams": [{"team_id": r[0], "token": r[1]} for r in
@@ -65,19 +88,23 @@ class Store:
                         for r in self.db.execute(
                             "SELECT token, caller_id, kind, team_id FROM callers")],
             "token_history": [r[0] for r in self.db.execute("SELECT token FROM token_history")],
-            "releases": [{"package": r[0], "version": r[1], "day": r[2]} for r in
+            "releases": [{"package": r[0], "version": r[1], "day": decode_day(r[2])} for r in
                          self.db.execute("SELECT package, version, day FROM releases")],
             "advisories": [json.loads(r[0]) for r in
                            self.db.execute("SELECT data FROM advisories")],
             "exposures": [json.loads(r[0]) for r in
                           self.db.execute("SELECT data FROM exposures")],
             "plans": [json.loads(r[0]) for r in self.db.execute("SELECT data FROM plans")],
+            "idempotency": [{"caller_id": r[0], "key": r[1], "path": r[2], "body": r[3],
+                             "status": r[4], "response": json.loads(r[5])} for r in
+                            self.db.execute("SELECT caller_id, key, path, body, status, response "
+                                            "FROM idempotency")],
         }
 
     def reset(self, data: dict) -> None:
         with self.db:
             for table in ("teams", "deployments", "callers", "token_history", "releases",
-                          "advisories", "exposures", "plans", "meta"):
+                          "advisories", "exposures", "plans", "idempotency", "meta"):
                 self.db.execute(f"DELETE FROM {table}")
             self.db.executemany("INSERT INTO teams VALUES (?, ?)",
                                 [(r["team_id"], r["token"]) for r in data["teams"]])
@@ -88,6 +115,9 @@ class Store:
                                  for r in data["callers"]])
             self.db.executemany("INSERT INTO token_history VALUES (?)",
                                 [(value,) for value in data["token_history"]])
+            self.db.executemany("INSERT INTO idempotency VALUES (?, ?, ?, ?, ?, ?)",
+                                [(r["caller_id"], r["key"], r["path"], r["body"], r["status"],
+                                  dump(r["response"])) for r in data.get("idempotency", [])])
             self.db.execute("INSERT INTO meta VALUES ('high_day', '0')")
 
     def mutate(self, high_day: int, *, teams=(), deployments=(), releases=(), advisories=(),
@@ -102,7 +132,8 @@ class Store:
             self.db.executemany("INSERT OR REPLACE INTO deployments VALUES (?, ?)",
                                 [(r["deployment_id"], dump(r)) for r in deployments])
             self.db.executemany("INSERT OR REPLACE INTO releases VALUES (?, ?, ?)",
-                                [(r["package"], r["version"], r["day"]) for r in releases])
+                                [(r["package"], r["version"], encode_day(r["day"]))
+                                 for r in releases])
             self.db.executemany("INSERT OR REPLACE INTO advisories VALUES (?, ?)",
                                 [(r["advisory_id"], dump(r)) for r in advisories])
             self.db.executemany("INSERT OR REPLACE INTO exposures VALUES (?, ?, ?)",
@@ -111,7 +142,7 @@ class Store:
             self.db.executemany("DELETE FROM exposures WHERE deployment_id=? AND advisory_id=?",
                                 list(remove_exposures))
             self.db.executemany("INSERT OR REPLACE INTO plans VALUES (?, ?)",
-                                [(r["day"], dump(r)) for r in plans])
+                                [(encode_day(r["day"]), dump(r)) for r in plans])
             self.db.executemany("DELETE FROM callers WHERE token=?",
                                 [(value,) for value in remove_callers])
             self.db.executemany("INSERT OR REPLACE INTO callers VALUES (?, ?, ?, ?)",
@@ -119,6 +150,13 @@ class Store:
                                  for r in callers])
             self.db.executemany("INSERT OR IGNORE INTO token_history VALUES (?)",
                                 [(value,) for value in history])
+
+    def save_response(self, row: dict) -> None:
+        """Persist a completed idempotent response before it is acknowledged."""
+        with self.db:
+            self.db.execute("INSERT INTO idempotency VALUES (?, ?, ?, ?, ?, ?)",
+                            (row["caller_id"], row["key"], row["path"], row["body"],
+                             row["status"], dump(row["response"])))
 
     def export(self) -> dict:
         """A service-owned snapshot, useful to the later state-transfer work order."""
@@ -135,7 +173,7 @@ class Store:
             self.db.execute("UPDATE meta SET value=? WHERE key='high_day'",
                             (str(clean["high_day"]),))
             self.db.executemany("INSERT OR REPLACE INTO releases VALUES (?, ?, ?)",
-                                [(r["package"], r["version"], r["day"])
+                                [(r["package"], r["version"], encode_day(r["day"]))
                                  for r in clean["releases"]])
             self.db.executemany("INSERT OR REPLACE INTO advisories VALUES (?, ?)",
                                 [(r["advisory_id"], dump(r)) for r in clean["advisories"]])
@@ -143,7 +181,7 @@ class Store:
                                 [(r["deployment_id"], r["advisory_id"], dump(r))
                                  for r in clean["exposures"]])
             self.db.executemany("INSERT OR REPLACE INTO plans VALUES (?, ?)",
-                                [(r["day"], dump(r)) for r in clean["plans"]])
+                                [(encode_day(r["day"]), dump(r)) for r in clean["plans"]])
 
 
 def default_path() -> str:

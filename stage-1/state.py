@@ -1,9 +1,11 @@
 """In-memory domain state with durable, row-level commits."""
 from __future__ import annotations
 
+import copy
+import json
 import threading
 
-from errors import conflict, not_found
+from errors import ApiError, conflict, not_found
 from exposures import advisory_changes, scan_changes
 from planner import make_plan
 from storage import Store
@@ -32,6 +34,8 @@ class State:
         self.exposures = {(row["deployment_id"], row["advisory_id"]): row
                           for row in data["exposures"]}
         self.plans = {row["day"]: row for row in data["plans"]}
+        self.idempotency = {(row["caller_id"], row["key"]): row
+                            for row in data.get("idempotency", [])}
 
     def close(self) -> None:
         self.store.close()
@@ -50,15 +54,38 @@ class State:
             for row in body["teams"]:
                 callers.append({"token": row["token"], "caller_id": f"team:{row['team_id']}",
                                 "kind": "team", "team_id": row["team_id"]})
-            history = set(self.token_history) | {row["token"] for row in callers}
+            history = {row["token"] for row in callers}
             data = {"high_day": 0, "teams": body["teams"], "deployments": deployments,
                     "callers": callers, "token_history": sorted(history),
-                    "releases": [], "advisories": [], "exposures": [], "plans": []}
+                    "releases": [], "advisories": [], "exposures": [], "plans": [],
+                    "idempotency": []}
             self.store.reset(data)
             self._install(data)
 
     def caller(self, token: str):
         return self.callers.get(token)
+
+    def invoke(self, caller: dict, path: str, source: dict, key: str, operation):
+        """Run a mutation once per caller/key and durably replay its completed response."""
+        with self.lock:
+            caller_id = caller["caller_id"]
+            fingerprint = json.dumps(source, sort_keys=True, separators=(",", ":"),
+                                     ensure_ascii=False, allow_nan=False)
+            previous = self.idempotency.get((caller_id, key))
+            if previous is not None:
+                if previous["path"] != path or previous["body"] != fingerprint:
+                    raise conflict("idempotency_key_reuse",
+                                   "idempotency key was used for a different request")
+                return previous["status"], copy.deepcopy(previous["response"])
+            try:
+                status, response = operation()
+            except ApiError as error:
+                status, response = error.status, error.body()
+            row = {"caller_id": caller_id, "key": key, "path": path, "body": fingerprint,
+                   "status": status, "response": copy.deepcopy(response)}
+            self.store.save_response(row)
+            self.idempotency[(caller_id, key)] = row
+            return status, response
 
     def require_deployment(self, deployment_id: str) -> dict:
         row = self.deployments.get(deployment_id)
@@ -205,9 +232,9 @@ class State:
 
     def plan(self, body: dict) -> tuple[int, dict]:
         with self.lock:
+            self._stale(body["day"])
             if body["day"] in self.plans:
                 raise conflict("already_planned", "a plan already exists for this day")
-            self._stale(body["day"])
             row = {"day": body["day"], "slots": body["slots"],
                    "upgrades": make_plan(self, body["day"], body["slots"])}
             self.store.mutate(body["day"], plans=[row])

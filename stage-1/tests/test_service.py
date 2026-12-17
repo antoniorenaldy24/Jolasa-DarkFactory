@@ -30,7 +30,7 @@ class ServiceTests(unittest.TestCase):
         self.temp.cleanup()
 
     def call(self, method, path, token=None, body=None):
-        headers = {}
+        headers = {"Idempotency-Key": uuid.uuid4().hex}
         if token is not None:
             headers["Authorization"] = f"Bearer {token}"
         raw = b"" if body is None else __import__("json").dumps(body).encode()
@@ -172,12 +172,12 @@ class ServiceTests(unittest.TestCase):
         status, body = self.call("POST", "/tokens", self.team, {})
         self.assertEqual((status, body["error"]["code"]), (403, "forbidden"))
 
-    def test_repeat_plan_wins_over_stale_time(self):
+    def test_stale_time_wins_over_repeat_plan_state(self):
         for value, slots in ((7, 12), (8, 0), (9, 1000)):
             status, _ = self.call("POST", "/plans", self.ops, {"day": value, "slots": slots})
             self.assertEqual(status, 201)
         status, body = self.call("POST", "/plans", self.ops, {"day": 7, "slots": 3})
-        self.assertEqual((status, body["error"]["code"]), (409, "already_planned"))
+        self.assertEqual((status, body["error"]["code"]), (409, "stale_time"))
 
     def test_token_rotation_response_does_not_repeat_token(self):
         new = uuid.uuid4().hex

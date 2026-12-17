@@ -6,9 +6,9 @@ from urllib.parse import urlsplit
 
 from errors import ApiError, not_found
 from state import State
-from validation import (parse_body, validate_advisory, validate_change, validate_exploited,
-                        validate_plan, validate_release, validate_reset, validate_scan,
-                        validate_token_request)
+from validation import (idempotency_key, parse_body, validate_advisory, validate_change,
+                        validate_exploited, validate_plan, validate_release, validate_reset,
+                        validate_scan, validate_token_request)
 
 
 class API:
@@ -33,6 +33,13 @@ class API:
         if caller["kind"] != kind:
             raise ApiError(403, "forbidden", "caller is not allowed to make this request")
 
+    def _mutation(self, caller: dict, path: str, headers, raw: bytes, validate, action):
+        # Body validation and key syntax precede replay lookup; state checks happen in action.
+        source = parse_body(raw)
+        body = validate(source)
+        key = idempotency_key(headers.get("Idempotency-Key"))
+        return self.state.invoke(caller, path, source, key, lambda: action(body))
+
     def dispatch(self, method: str, target: str, headers, raw: bytes):
         path = urlsplit(target).path
         if method == "GET" and path == "/health":
@@ -46,21 +53,23 @@ class API:
         caller = self._caller(headers)
         if method == "POST" and path == "/tokens":
             self._allow(caller, "ops")
-            body = validate_token_request(parse_body(raw))
-            return self.state.rotate(body)
+            return self._mutation(caller, path, headers, raw, validate_token_request,
+                                  self.state.rotate)
         if method == "POST" and path == "/releases":
             self._allow(caller, "feed")
-            return self.state.release(validate_release(parse_body(raw)))
+            return self._mutation(caller, path, headers, raw, validate_release,
+                                  self.state.release)
         if method == "POST" and path == "/advisories":
             self._allow(caller, "feed")
-            return self.state.advisory(validate_advisory(parse_body(raw)))
+            return self._mutation(caller, path, headers, raw, validate_advisory,
+                                  self.state.advisory)
         match = re.fullmatch(r"/advisories/([^/]+)/exploited", path)
         if method == "POST" and match:
             self._allow(caller, "feed")
             with self.state.lock:
                 self.state.require_advisory(match.group(1))
-                body = validate_exploited(parse_body(raw))
-                return self.state.exploited(match.group(1), body)
+                return self._mutation(caller, path, headers, raw, validate_exploited,
+                                      lambda body: self.state.exploited(match.group(1), body))
         match = re.fullmatch(r"/advisories/([^/]+)", path)
         if method == "GET" and match:
             self._allow(caller, "ops")
@@ -71,15 +80,15 @@ class API:
             self._allow(caller, "scanner")
             with self.state.lock:
                 self.state.require_deployment(match.group(1))
-                body = validate_scan(parse_body(raw))
-                return self.state.scan(match.group(1), body)
+                return self._mutation(caller, path, headers, raw, validate_scan,
+                                      lambda body: self.state.scan(match.group(1), body))
         match = re.fullmatch(r"/deployments/([^/]+)/changes", path)
         if method == "POST" and match:
             self._allow(caller, "ops")
             with self.state.lock:
                 self.state.require_deployment(match.group(1))
-                body = validate_change(parse_body(raw))
-                return self.state.change(match.group(1), body)
+                return self._mutation(caller, path, headers, raw, validate_change,
+                                      lambda body: self.state.change(match.group(1), body))
         match = re.fullmatch(r"/deployments/([^/]+)", path)
         if method == "GET" and match:
             if caller["kind"] not in ("ops", "team"):
@@ -91,5 +100,5 @@ class API:
                 return 200, {"deployment": self.state.deployment_view(row)}
         if method == "POST" and path == "/plans":
             self._allow(caller, "ops")
-            return self.state.plan(validate_plan(parse_body(raw)))
+            return self._mutation(caller, path, headers, raw, validate_plan, self.state.plan)
         raise not_found()
