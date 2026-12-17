@@ -1,0 +1,185 @@
+{
+  "schema": "df.plan/1.2",
+  "stage": 1,
+  "status": "OPEN",
+  "dispatch_author": "@antoniorenaldy24",
+  "dispatch_tag": "Dd2b71706",
+  "interface": "http",
+  "health": "/health",
+  "request_limit": 1.0,
+  "concurrency_limit": 50,
+  "sla_probe_paths": [
+    "/exposures",
+    "/summary"
+  ],
+  "ui_paths": [],
+  "current": "TESTS",
+  "n_wo_initial": 8,
+  "icap": 8,
+  "interventions": 0,
+  "baseline_reqs": [],
+  "changed_reqs": [],
+  "removed_reqs": [],
+  "clarified_reqs": [],
+  "retest_reqs": [],
+  "last_accepted_sha": null,
+  "stage_init_sha": null,
+  "dispatch_message_id": "7531d419-f796-45c5-bb02-092b42f9e4ab",
+  "stage_opened_at": 1797530751.437,
+  "craft_review": "PENDING",
+  "wo_order": [
+    "WO-01",
+    "WO-02",
+    "WO-03",
+    "WO-04",
+    "WO-05",
+    "WO-06",
+    "WO-07",
+    "WO-08"
+  ],
+  "wo": {
+    "WO-01": {
+      "reqs": [
+        "REQ-09",
+        "REQ-11",
+        "REQ-14",
+        "REQ-17",
+        "REQ-19",
+        "REQ-22",
+        "REQ-25",
+        "REQ-26",
+        "REQ-27",
+        "REQ-28",
+        "REQ-30",
+        "REQ-36"
+      ],
+      "status": "PENDING",
+      "restore": "last_accepted",
+      "accepted_sha": null,
+      "parent": null
+    },
+    "WO-02": {
+      "reqs": [
+        "REQ-01",
+        "REQ-02",
+        "REQ-03",
+        "REQ-07",
+        "REQ-08",
+        "REQ-10",
+        "REQ-12",
+        "REQ-13",
+        "REQ-15",
+        "REQ-16",
+        "REQ-23",
+        "REQ-24"
+      ],
+      "status": "PENDING",
+      "restore": "last_accepted",
+      "accepted_sha": null,
+      "parent": null
+    },
+    "WO-03": {
+      "reqs": [
+        "REQ-06",
+        "REQ-18",
+        "REQ-20",
+        "REQ-21",
+        "REQ-29",
+        "REQ-31",
+        "REQ-32",
+        "REQ-33",
+        "REQ-34",
+        "REQ-35"
+      ],
+      "status": "PENDING",
+      "restore": "last_accepted",
+      "accepted_sha": null,
+      "parent": null
+    },
+    "WO-04": {
+      "reqs": [
+        "REQ-04",
+        "REQ-05",
+        "REQ-37"
+      ],
+      "status": "PENDING",
+      "restore": "last_accepted",
+      "accepted_sha": null,
+      "parent": null
+    },
+    "WO-05": {
+      "reqs": [
+        "REQ-38",
+        "REQ-39",
+        "REQ-40"
+      ],
+      "status": "PENDING",
+      "restore": "last_accepted",
+      "accepted_sha": null,
+      "parent": null
+    },
+    "WO-06": {
+      "reqs": [
+        "REQ-41",
+        "REQ-42",
+        "REQ-43"
+      ],
+      "status": "PENDING",
+      "restore": "last_accepted",
+      "accepted_sha": null,
+      "parent": null
+    },
+    "WO-07": {
+      "reqs": [
+        "REQ-44"
+      ],
+      "status": "PENDING",
+      "restore": "last_accepted",
+      "accepted_sha": null,
+      "parent": null
+    },
+    "WO-08": {
+      "reqs": [
+        "REQ-45"
+      ],
+      "status": "PENDING",
+      "restore": "last_accepted",
+      "accepted_sha": null,
+      "parent": null
+    }
+  },
+  "spec_queue": [
+    {
+      "stage": 2,
+      "path": "/home/wsl/kickoff/starfield-buildathon-2026/challenges/exposure/spec/stage-2.md",
+      "bytes": 10527,
+      "mtime_ns": 1797315074381405104,
+      "has_materials": true
+    },
+    {
+      "stage": 3,
+      "path": "/home/wsl/kickoff/starfield-buildathon-2026/challenges/exposure/spec/stage-3.md",
+      "bytes": 5327,
+      "mtime_ns": 1797315074381405104,
+      "has_materials": true
+    },
+    {
+      "stage": 4,
+      "path": "/home/wsl/kickoff/starfield-buildathon-2026/challenges/exposure/spec/stage-4.md",
+      "bytes": 5566,
+      "mtime_ns": 1797315074381405104,
+      "has_materials": true
+    }
+  ],
+  "queue_run": true,
+  "dispatch_source": {
+    "file": "stage-1.md",
+    "bytes": 14284,
+    "sha256": "9992e82e1b2b9389258788309124300a5dd0c2a404293cbca9ca3b0338485ad5",
+    "redacted": false
+  },
+  "materials": {
+    "files": 2,
+    "sha256": "d4caff16bb9f7b76014c7469a11d3678c7acbaed2305a2c6f5fd1270f30e0c4e"
+  }
+}
