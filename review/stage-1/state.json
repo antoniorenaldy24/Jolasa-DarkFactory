@@ -2,10 +2,30 @@
   "schema": "df.review/1.2",
   "stage": 1,
   "cap": 16,
-  "repairs_sent": 0,
+  "repairs_sent": 1,
   "tests_version": 1,
   "tests_sha256": "11c881795138a326ff02496ca2cbdeffea84aefc0e8de35755d09ceb2fd04ae4",
-  "rejected": [],
-  "signatures": {},
-  "verdicts": []
+  "rejected": [
+    {
+      "tree": "5c964e81d8185ddd83f1ff322259930e1b019c7d",
+      "tests": "11c881795138a326ff02496ca2cbdeffea84aefc0e8de35755d09ceb2fd04ae4",
+      "scope": "966c28b1122324b6"
+    }
+  ],
+  "signatures": {
+    "WO-01": {
+      "k": 1,
+      "sig": "211a875bf483bd59",
+      "n_failed": 2
+    },
+    "lineage:WO-01": {
+      "k": 1,
+      "sig": "211a875bf483bd59",
+      "n_failed": 2,
+      "wo": "WO-01"
+    }
+  },
+  "verdicts": [
+    "review/stage-1/WO-01-a1.md"
+  ]
 }

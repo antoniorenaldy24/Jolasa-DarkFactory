@@ -1,0 +1,115 @@
+{
+  "attempt": 1,
+  "commit_sha": "75a387ab39fe3a1c29895a400d478b55c7a2ce8b",
+  "exit_codes": {
+    "airgap_boot": 0,
+    "diff_audit": 0,
+    "docker_build": 0,
+    "isolated_suite": 1,
+    "mutation_smoke": null,
+    "sla_probe": null,
+    "static_scan": 0
+  },
+  "gate_sha256": "bf97ece56e630c472cabfdc565954e1241a954c13af0cc5721f43a9d40e7c2ad",
+  "hmac": null,
+  "key": "S1/WO-01/A1/VERIFY",
+  "metrics": {
+    "durations_s": {
+      "airgap_boot": 2.048,
+      "diff_audit": 0.144,
+      "docker_build": 0.77,
+      "isolated_suite": 6.732,
+      "static_scan": 0.022
+    },
+    "failing_ids": [
+      "verification.stage-1.test_wo01::test_req17_reset_replaces_state_and_invalid_preserves",
+      "verification.stage-1.test_wo01::test_req36_plan_shape_slots_bounds_repeat_day"
+    ],
+    "failing_reqs": [
+      "REQ-17",
+      "REQ-36"
+    ],
+    "failing_tests_by_req": {
+      "REQ-17": [
+        "verification/stage-1/test_wo01.py::test_req17_reset_replaces_state_and_invalid_preserves"
+      ],
+      "REQ-36": [
+        "verification/stage-1/test_wo01.py::test_req36_plan_shape_slots_bounds_repeat_day"
+      ]
+    },
+    "mutant_details": {},
+    "mutants": {},
+    "mutation": "ok",
+    "organizer_checks_ok": true,
+    "requests_by_failing_test": {
+      "verification.stage-1.test_wo01::test_req17_reset_replaces_state_and_invalid_preserves": 15,
+      "verification.stage-1.test_wo01::test_req36_plan_shape_slots_bounds_repeat_day": 5
+    },
+    "requests_seen": 177,
+    "sla": {
+      "concurrency": 50,
+      "flaky_first": false,
+      "limit_s": 1.0,
+      "paths": [
+        "/exposures",
+        "/summary"
+      ],
+      "runs": [],
+      "skip_reason": "suite_failed",
+      "source": "state",
+      "status": "SKIPPED"
+    },
+    "structured_failures": [
+      {
+        "exc_class": "AssertionError",
+        "excerpt": "verification/stage-1/test_wo01.py:119: in test_req17_reset_replaces_state_and_invalid_preserves\n    assert gone.status_code \u003d\u003d 401\nE   assert 404 \u003d\u003d 401\nE    +  where 404 \u003d <Response [404]>.status_code",
+        "has_test_frame": true,
+        "kind": "failure",
+        "message": "assert 404 \u003d\u003d 401\n +  where 404 \u003d <Response [404]>.status_code",
+        "nodeid": "verification.stage-1.test_wo01::test_req17_reset_replaces_state_and_invalid_preserves",
+        "test_frames": [
+          "verification/stage-1/test_wo01.py:119"
+        ]
+      },
+      {
+        "exc_class": "AssertionError",
+        "excerpt": "verification/stage-1/test_wo01.py:563: in test_req36_plan_shape_slots_bounds_repeat_day\n    assert err_code(repeat) \u003d\u003d \"already_planned\"\nE   AssertionError: assert 'stale_time' \u003d\u003d 'already_planned'\nE     \nE     - already_planned\nE     + stale_time",
+        "has_test_frame": true,
+        "kind": "failure",
+        "message": "AssertionError: assert 'stale_time' \u003d\u003d 'already_planned'\n  \n  - already_planned\n  + stale_time",
+        "nodeid": "verification.stage-1.test_wo01::test_req36_plan_shape_slots_bounds_repeat_day",
+        "test_frames": [
+          "verification/stage-1/test_wo01.py:563"
+        ]
+      }
+    ],
+    "tests_failed": 2,
+    "tests_total": 12
+  },
+  "reason": "NONE",
+  "route": "REPAIR",
+  "run_id": "gate-ec26e98e4a-t1",
+  "schema": "df.receipt/1.2",
+  "scope": [
+    "REQ-09",
+    "REQ-11",
+    "REQ-14",
+    "REQ-17",
+    "REQ-19",
+    "REQ-22",
+    "REQ-25",
+    "REQ-26",
+    "REQ-27",
+    "REQ-28",
+    "REQ-30",
+    "REQ-36"
+  ],
+  "scope_hash": "966c28b1122324b6",
+  "signature": "211a875bf483bd59",
+  "stage": 1,
+  "tests_sha256": "11c881795138a326ff02496ca2cbdeffea84aefc0e8de35755d09ceb2fd04ae4",
+  "tests_source": "HEAD",
+  "tree_sha": "5c964e81d8185ddd83f1ff322259930e1b019c7d",
+  "verdict": "REJECT",
+  "work_order": "WO-01"
+}
