@@ -13,15 +13,17 @@
     "/summary"
   ],
   "ui_paths": [],
-  "current": "WO-01",
+  "current": "TESTS.r1",
   "n_wo_initial": 8,
   "icap": 8,
-  "interventions": 0,
+  "interventions": 1,
   "baseline_reqs": [],
   "changed_reqs": [],
   "removed_reqs": [],
   "clarified_reqs": [],
-  "retest_reqs": [],
+  "retest_reqs": [
+    "REQ-17"
+  ],
   "last_accepted_sha": null,
   "stage_init_sha": null,
   "dispatch_message_id": "7531d419-f796-45c5-bb02-092b42f9e4ab",
@@ -29,6 +31,7 @@
   "craft_review": "PENDING",
   "wo_order": [
     "WO-01",
+    "WO-01.r1a",
     "WO-02",
     "WO-03",
     "WO-04",
@@ -53,7 +56,7 @@
         "REQ-30",
         "REQ-36"
       ],
-      "status": "IN_PROGRESS",
+      "status": "SUPERSEDED",
       "restore": "last_accepted",
       "accepted_sha": null,
       "parent": null
@@ -146,6 +149,26 @@
       "restore": "last_accepted",
       "accepted_sha": null,
       "parent": null
+    },
+    "WO-01.r1a": {
+      "reqs": [
+        "REQ-09",
+        "REQ-11",
+        "REQ-14",
+        "REQ-17",
+        "REQ-19",
+        "REQ-22",
+        "REQ-25",
+        "REQ-26",
+        "REQ-27",
+        "REQ-28",
+        "REQ-30",
+        "REQ-36"
+      ],
+      "status": "PENDING",
+      "restore": "keep",
+      "accepted_sha": null,
+      "parent": "WO-01"
     }
   },
   "spec_queue": [
