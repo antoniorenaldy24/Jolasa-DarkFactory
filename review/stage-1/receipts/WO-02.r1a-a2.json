@@ -1,0 +1,144 @@
+{
+  "attempt": 2,
+  "commit_sha": "6fff228e40247ced43a878274db2c4374469fd93",
+  "exit_codes": {
+    "airgap_boot": 0,
+    "diff_audit": 0,
+    "docker_build": 0,
+    "isolated_suite": 1,
+    "mutation_smoke": null,
+    "sla_probe": null,
+    "static_scan": 0
+  },
+  "gate_sha256": "bf97ece56e630c472cabfdc565954e1241a954c13af0cc5721f43a9d40e7c2ad",
+  "hmac": null,
+  "key": "S1/WO-02.r1a/A2/VERIFY",
+  "metrics": {
+    "durations_s": {
+      "airgap_boot": 2.175,
+      "diff_audit": 0.191,
+      "docker_build": 0.862,
+      "isolated_suite": 11.57,
+      "static_scan": 0.02
+    },
+    "failing_ids": [
+      "verification.stage-1.test_wo02::test_req03_exposure_iff_package_version_inside_range",
+      "verification.stage-1.test_wo02::test_req12_range_boundaries_and_invalid_ranges",
+      "verification.stage-1.test_wo02::test_req24_rotation_invalidates_old_and_new_acts"
+    ],
+    "failing_reqs": [
+      "REQ-03",
+      "REQ-12",
+      "REQ-24"
+    ],
+    "failing_tests_by_req": {
+      "REQ-03": [
+        "verification/stage-1/test_wo02.py::test_req03_exposure_iff_package_version_inside_range"
+      ],
+      "REQ-12": [
+        "verification/stage-1/test_wo02.py::test_req12_range_boundaries_and_invalid_ranges"
+      ],
+      "REQ-24": [
+        "verification/stage-1/test_wo02.py::test_req24_rotation_invalidates_old_and_new_acts"
+      ]
+    },
+    "mutant_details": {},
+    "mutants": {},
+    "mutation": "ok",
+    "organizer_checks_ok": true,
+    "requests_by_failing_test": {
+      "verification.stage-1.test_wo02::test_req03_exposure_iff_package_version_inside_range": 56,
+      "verification.stage-1.test_wo02::test_req12_range_boundaries_and_invalid_ranges": 31,
+      "verification.stage-1.test_wo02::test_req24_rotation_invalidates_old_and_new_acts": 15
+    },
+    "requests_seen": 292,
+    "sla": {
+      "concurrency": 50,
+      "flaky_first": false,
+      "limit_s": 1.0,
+      "paths": [
+        "/exposures",
+        "/summary"
+      ],
+      "runs": [],
+      "skip_reason": "suite_failed",
+      "source": "state",
+      "status": "SKIPPED"
+    },
+    "structured_failures": [
+      {
+        "exc_class": "AssertionError",
+        "excerpt": "2.py:220: in test_req03_exposure_iff_package_version_inside_range\n    assert not any(e[\"deployment_id\"] \u003d\u003d \"dx\" for e in open_exposures(http, base_url)[\"exposures\"])\nE   assert not True\nE    +  where True \u003d any(<generator object test_req03_exposure_iff_package_version_inside_range.<locals>.<genexpr> at 0x7ef1b4b2fb90>)",
+        "has_test_frame": true,
+        "kind": "failure",
+        "message": "assert not True\n +  where True \u003d any(<generator object test_req03_exposure_iff_package_version_inside_range.<locals>.<genexpr> at 0x7ef1b4b2fb90>)",
+        "nodeid": "verification.stage-1.test_wo02::test_req03_exposure_iff_package_version_inside_range",
+        "test_frames": [
+          "verification/stage-1/test_wo02.py:220"
+        ]
+      },
+      {
+        "exc_class": "AssertionError",
+        "excerpt": "verification/stage-1/test_wo02.py:366: in test_req12_range_boundaries_and_invalid_ranges\n    assert (\"d1\", \"A1\") in pairs\nE   AssertionError: assert ('d1', 'A1') in {('d2', 'A1'), ('d5', 'A2'), ('d7', 'A3')}",
+        "has_test_frame": true,
+        "kind": "failure",
+        "message": "AssertionError: assert ('d1', 'A1') in {('d2', 'A1'), ('d5', 'A2'), ('d7', 'A3')}",
+        "nodeid": "verification.stage-1.test_wo02::test_req12_range_boundaries_and_invalid_ranges",
+        "test_frames": [
+          "verification/stage-1/test_wo02.py:366"
+        ]
+      },
+      {
+        "exc_class": "AssertionError",
+        "excerpt": "verification/stage-1/test_wo02.py:686: in test_req24_rotation_invalidates_old_and_new_acts\n    assert new_team_wrong.status_code \u003d\u003d 404\nE   assert 200 \u003d\u003d 404\nE    +  where 200 \u003d <Response [200]>.status_code",
+        "has_test_frame": true,
+        "kind": "failure",
+        "message": "assert 200 \u003d\u003d 404\n +  where 200 \u003d <Response [200]>.status_code",
+        "nodeid": "verification.stage-1.test_wo02::test_req24_rotation_invalidates_old_and_new_acts",
+        "test_frames": [
+          "verification/stage-1/test_wo02.py:686"
+        ]
+      }
+    ],
+    "tests_failed": 3,
+    "tests_total": 24
+  },
+  "reason": "SIGNATURE",
+  "route": "ESCALATE",
+  "run_id": "gate-2894599838-t1",
+  "schema": "df.receipt/1.2",
+  "scope": [
+    "REQ-09",
+    "REQ-11",
+    "REQ-14",
+    "REQ-17",
+    "REQ-19",
+    "REQ-22",
+    "REQ-25",
+    "REQ-26",
+    "REQ-27",
+    "REQ-28",
+    "REQ-30",
+    "REQ-36",
+    "REQ-01",
+    "REQ-02",
+    "REQ-03",
+    "REQ-07",
+    "REQ-08",
+    "REQ-10",
+    "REQ-12",
+    "REQ-13",
+    "REQ-15",
+    "REQ-16",
+    "REQ-23",
+    "REQ-24"
+  ],
+  "scope_hash": "480d0bf1ed36c4f6",
+  "signature": "4b9963dc55494a17",
+  "stage": 1,
+  "tests_sha256": "7a65f466aa826857cffa809f22198f700b0bfe23c8cbd592421b4cba40226027",
+  "tests_source": "HEAD",
+  "tree_sha": "c21039d0e09d3ced78c6741db1b0a8ec4da1aba0",
+  "verdict": "REJECT",
+  "work_order": "WO-02.r1a"
+}
