@@ -1,0 +1,144 @@
+{
+  "attempt": 1,
+  "commit_sha": "2ed35ef70c0ddb73371a24e1b7dd57b1628577d3",
+  "exit_codes": {
+    "airgap_boot": 0,
+    "diff_audit": 0,
+    "docker_build": 0,
+    "isolated_suite": 1,
+    "mutation_smoke": null,
+    "sla_probe": null,
+    "static_scan": 0
+  },
+  "gate_sha256": "bf97ece56e630c472cabfdc565954e1241a954c13af0cc5721f43a9d40e7c2ad",
+  "hmac": null,
+  "key": "S1/WO-05/A1/VERIFY",
+  "metrics": {
+    "durations_s": {
+      "airgap_boot": 1.811,
+      "diff_audit": 0.164,
+      "docker_build": 0.263,
+      "isolated_suite": 10.868,
+      "static_scan": 0.021
+    },
+    "failing_ids": [
+      "verification.stage-1.test_wo05::test_req39_summary_counts_and_risk_at_highest_day",
+      "verification.stage-1.test_wo05::test_req40_quarter_loss_sums_post_plan_daily_weights"
+    ],
+    "failing_reqs": [
+      "REQ-39",
+      "REQ-40"
+    ],
+    "failing_tests_by_req": {
+      "REQ-39": [
+        "verification/stage-1/test_wo05.py::test_req39_summary_counts_and_risk_at_highest_day"
+      ],
+      "REQ-40": [
+        "verification/stage-1/test_wo05.py::test_req40_quarter_loss_sums_post_plan_daily_weights"
+      ]
+    },
+    "mutant_details": {},
+    "mutants": {},
+    "mutation": "ok",
+    "organizer_checks_ok": true,
+    "requests_by_failing_test": {
+      "verification.stage-1.test_wo05::test_req39_summary_counts_and_risk_at_highest_day": 19,
+      "verification.stage-1.test_wo05::test_req40_quarter_loss_sums_post_plan_daily_weights": 27
+    },
+    "requests_seen": 83,
+    "sla": {
+      "concurrency": 50,
+      "flaky_first": false,
+      "limit_s": 1.0,
+      "paths": [
+        "/exposures",
+        "/summary"
+      ],
+      "runs": [],
+      "skip_reason": "suite_failed",
+      "source": "state",
+      "status": "SKIPPED"
+    },
+    "structured_failures": [
+      {
+        "exc_class": "AssertionError",
+        "excerpt": "verification/stage-1/test_wo05.py:189: in test_req39_summary_counts_and_risk_at_highest_day\n    assert s[\"overdue\"] \u003d\u003d 4\nE   assert 2 \u003d\u003d 4",
+        "has_test_frame": true,
+        "kind": "failure",
+        "message": "assert 2 \u003d\u003d 4",
+        "nodeid": "verification.stage-1.test_wo05::test_req39_summary_counts_and_risk_at_highest_day",
+        "test_frames": [
+          "verification/stage-1/test_wo05.py:189"
+        ]
+      },
+      {
+        "exc_class": "AssertionError",
+        "excerpt": "verification/stage-1/test_wo05.py:254: in test_req40_quarter_loss_sums_post_plan_daily_weights\n    p \u003d plan(http, base_url, day, 0)\n        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^\nverification/stage-1/test_wo05.py:68: in plan\n    assert r.status_code \u003d\u003d 201\nE   assert 409 \u003d\u003d 201\nE    +  where 409 \u003d <Response [409]>.status_code",
+        "has_test_frame": true,
+        "kind": "failure",
+        "message": "assert 409 \u003d\u003d 201\n +  where 409 \u003d <Response [409]>.status_code",
+        "nodeid": "verification.stage-1.test_wo05::test_req40_quarter_loss_sums_post_plan_daily_weights",
+        "test_frames": [
+          "verification/stage-1/test_wo05.py:254",
+          "verification/stage-1/test_wo05.py:68"
+        ]
+      }
+    ],
+    "tests_failed": 2,
+    "tests_total": 40
+  },
+  "reason": "NONE",
+  "route": "REPAIR",
+  "run_id": "gate-813d7b8a63-t1",
+  "schema": "df.receipt/1.2",
+  "scope": [
+    "REQ-09",
+    "REQ-11",
+    "REQ-14",
+    "REQ-17",
+    "REQ-19",
+    "REQ-22",
+    "REQ-25",
+    "REQ-26",
+    "REQ-27",
+    "REQ-28",
+    "REQ-30",
+    "REQ-36",
+    "REQ-01",
+    "REQ-02",
+    "REQ-03",
+    "REQ-07",
+    "REQ-08",
+    "REQ-10",
+    "REQ-12",
+    "REQ-13",
+    "REQ-15",
+    "REQ-16",
+    "REQ-23",
+    "REQ-24",
+    "REQ-06",
+    "REQ-18",
+    "REQ-20",
+    "REQ-21",
+    "REQ-29",
+    "REQ-31",
+    "REQ-32",
+    "REQ-33",
+    "REQ-34",
+    "REQ-35",
+    "REQ-04",
+    "REQ-05",
+    "REQ-37",
+    "REQ-38",
+    "REQ-39",
+    "REQ-40"
+  ],
+  "scope_hash": "3520564cfe32bfaf",
+  "signature": "ecc6994f2669f6eb",
+  "stage": 1,
+  "tests_sha256": "92e59de9f2308bef06f1922fdd5ebca08f8435c100cc5947795054a0e3e95a4e",
+  "tests_source": "HEAD",
+  "tree_sha": "8272182bb51f1d3f46d7d8c9f02f45cda5596bc4",
+  "verdict": "REJECT",
+  "work_order": "WO-05"
+}
