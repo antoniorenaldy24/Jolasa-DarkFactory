@@ -1,17 +1,27 @@
 ---
 stage: 1
-work_order: WO-02.r2a
+work_order: WO-03
 attempt: 1
-commit_sha: c66d3124bc37012a4e2cb1304ff0aa0baf243d10
-verdict: ACCEPT
-route: ACCEPTED
+commit_sha: b0656320fa6480b2997b9c06368628f751d4bf22
+verdict: REJECT
+route: REPAIR
 reason: NONE
 tests_sha256: 6bd506f2e0e37deb53bbcc204ce7c72fcb353887d6a9ff6edb9ba73f6e1aaf7f
-exit_codes: {"airgap_boot": 0, "diff_audit": 0, "docker_build": 0, "isolated_suite": 0, "mutation_smoke": 0, "sla_probe": 0, "static_scan": 0}
-metrics: {"durations_s": {"airgap_boot": 2.208, "diff_audit": 0.214, "docker_build": 0.873, "isolated_suite": 14.804, "mutation_smoke": 7.653, "static_scan": 0.021}, "failing_reqs": [], "mutant_details": {"M1": {"duration_s": 6.366, "rc": 1, "status": "killed"}, "M2": {"duration_s": 7.65, "rc": 1, "status": "killed"}, "M3": {"duration_s": 6.522, "rc": 1, "status": "killed"}}, "mutants": {"M1": "killed", "M2": "killed", "M3": "killed"}, "mutation": "ok", "organizer_checks_ok": true, "requests_seen": 331, "tests_failed": 0, "tests_total": 24, "ui_audit": {"console_errors": 1, "external_requests": 0, "has_csp": false, "has_nosniff": false, "interactive_controls": 0, "is_html": false, "mobile_overflow_px": 0, "page_errors": 0, "status": 401, "unlabeled_inputs": 0}}
-receipt: review/stage-1/receipts/WO-02.r2a-a1.json
+exit_codes: {"airgap_boot": 0, "diff_audit": 0, "docker_build": 0, "isolated_suite": 1, "mutation_smoke": null, "sla_probe": null, "static_scan": 0}
+metrics: {"durations_s": {"airgap_boot": 2.199, "diff_audit": 0.163, "docker_build": 0.905, "isolated_suite": 13.024, "static_scan": 0.021}, "failing_reqs": ["REQ-20", "REQ-35"], "mutant_details": {}, "mutants": {}, "mutation": "ok", "organizer_checks_ok": true, "requests_seen": 325, "tests_failed": 2, "tests_total": 34}
+receipt: review/stage-1/receipts/WO-03-a1.json
 ---
 
 ## DEFECTS
 
-none
+1. REQ-20 — `GET /summary` as role `feed` returns `404` instead of `403 forbidden`.
+   Repro: reset state with a valid feed token, then `GET /summary` authenticated as `feed-1`.
+   Expected: `403` with error code `forbidden` (feed may only publish releases/advisories and flag exploited; summary is ops-only).
+   Actual: `404` (`AssertionError: ('GET', '/summary') assert 404 == 403`).
+   Output: `verification.stage-1.test_wo03::test_req20_role_permission_matrix (test_wo03.py:257): AssertionError: ('GET', '/summary') assert 404 == 403  +  where 404 = <Response [404]>.status_code`
+
+2. REQ-35 — `GET /exposures?deployment_id=d1` as `team-1` returns 100 items, test asserts 105.
+   Repro: reset with deployments d1 (team t1) and d2 (team t2), publish 105 advisories matching libz 1.0.0, scan both deployments on day 1, then `GET /exposures?deployment_id=d1` as `team-1` with no `limit`.
+   Expected per REQ-35: default `limit` is 100, so 100 items with `has_more: true` (the same test already asserts this default for ops); the failing assertion `len == 105` contradicts the REQ-35 default-limit rule. Service returns 100.
+   Actual: `len(...) == 100`; gate reports `AssertionError: assert 100 == 105`.
+   Output: `verification.stage-1.test_wo03::test_req35_exposure_filters_limits_cursor_and_errors (test_wo03.py:670): AssertionError: assert 100 == 105`
