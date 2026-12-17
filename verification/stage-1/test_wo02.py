@@ -158,18 +158,14 @@ def test_req02_installed_is_latest_scan_only(http, base_url):
 
 
 @pytest.mark.req("REQ-03")
-def test_req03_exposure_iff_package_version_inside_range(http, base_url):
+def test_req03_exposure_iff_latest_scan_contains_package_in_range(http, base_url):
     body = base_reset()
     body["deployments"] = [
-        {"deployment_id": "d1", "team_id": "t1", "criticality": 3, "windows": [0]},
-        {"deployment_id": "d2", "team_id": "t1", "criticality": 3, "windows": [0]},
-        {"deployment_id": "d3", "team_id": "t1", "criticality": 3, "windows": [0]},
-        {"deployment_id": "d4", "team_id": "t1", "criticality": 3, "windows": [0]},
-        {"deployment_id": "d5", "team_id": "t1", "criticality": 3, "windows": [0]},
-        {"deployment_id": "d6", "team_id": "t1", "criticality": 3, "windows": [0]},
+        {"deployment_id": f"d{i}", "team_id": "t1", "criticality": 3, "windows": [0]}
+        for i in range(1, 10)
     ]
     setup(http, base_url, body)
-    for p in ["p-closed", "p-intro", "p-fix", "p-multi"]:
+    for p in ["p-closed", "p-intro", "p-fix", "p-multi", "p-other"]:
         for v in ["0.9.0", "1.0.0", "1.0.5", "1.1.0", "1.2.0", "2.0.0", "3.0.0"]:
             assert release(http, base_url, p, v, 0).status_code == 201
     advisory(http, base_url, "A-CLOSED", "p-closed", [{"introduced": "1.0.0", "fixed": "2.0.0"}], 50, 0)
@@ -178,46 +174,64 @@ def test_req03_exposure_iff_package_version_inside_range(http, base_url):
     advisory(http, base_url, "A-MULTI", "p-multi",
              [{"introduced": "1.0.0", "fixed": "1.1.0"}, {"introduced": "2.0.0", "fixed": None}], 50, 0)
 
+    def pairs_now():
+        return {(e["deployment_id"], e["advisory_id"])
+                for e in open_exposures(http, base_url)["exposures"]}
+
+    # Day 1: open exposures for deployments whose latest scan holds the package in range.
     scan(http, base_url, "d1", 1, [("p-closed", "1.0.0")])
     scan(http, base_url, "d2", 1, [("p-closed", "2.0.0")])
     scan(http, base_url, "d3", 1, [("p-intro", "0.9.0")])
     scan(http, base_url, "d4", 1, [("p-intro", "1.0.0")])
     scan(http, base_url, "d5", 1, [("p-fix", "1.0.0")])
     scan(http, base_url, "d6", 1, [("p-multi", "1.1.0")])
+    scan(http, base_url, "d7", 1, [("p-closed", "1.2.0"), ("p-other", "1.0.0")])
+    scan(http, base_url, "d8", 1, [("p-closed", "1.0.0")])
+    scan(http, base_url, "d9", 1, [("p-closed", "1.0.0")])
 
-    exp = open_exposures(http, base_url)["exposures"]
-    pairs = {(e["deployment_id"], e["advisory_id"]): e for e in exp}
+    pairs = pairs_now()
     assert ("d1", "A-CLOSED") in pairs
     assert ("d2", "A-CLOSED") not in pairs
     assert ("d3", "A-INTRO") in pairs
     assert ("d4", "A-INTRO") not in pairs
     assert ("d5", "A-FIX") in pairs
     assert ("d6", "A-MULTI") not in pairs
+    assert ("d7", "A-CLOSED") in pairs
+    assert ("d8", "A-CLOSED") in pairs
+    assert ("d9", "A-CLOSED") in pairs
 
-    scan(http, base_url, "d1", 2, [("p-closed", "1.2.0")])
-    assert ("d1", "A-CLOSED") in {(e["deployment_id"], e["advisory_id"])
-                                  for e in open_exposures(http, base_url)["exposures"]}
-    scan(http, base_url, "d1", 3, [("p-closed", "2.0.0")])
-    assert ("d1", "A-CLOSED") not in {(e["deployment_id"], e["advisory_id"])
-                                      for e in open_exposures(http, base_url)["exposures"]}
-    scan(http, base_url, "d6", 4, [("p-multi", "1.0.5")])
-    assert ("d6", "A-MULTI") in {(e["deployment_id"], e["advisory_id"])
-                                 for e in open_exposures(http, base_url)["exposures"]}
-    scan(http, base_url, "d6", 5, [("p-multi", "2.0.0")])
-    assert ("d6", "A-MULTI") in {(e["deployment_id"], e["advisory_id"])
-                                 for e in open_exposures(http, base_url)["exposures"]}
-    scan(http, base_url, "d6", 6, [("p-multi", "3.0.0")])
-    assert ("d6", "A-MULTI") in {(e["deployment_id"], e["advisory_id"])
-                                 for e in open_exposures(http, base_url)["exposures"]}
+    # Day 2: a newer scan that keeps other packages but removes the advisory
+    # package closes the exposure; so does one moving outside every range.
+    scan(http, base_url, "d6", 2, [("p-multi", "1.0.5")])
+    scan(http, base_url, "d7", 2, [("p-other", "1.0.0")])
+    scan(http, base_url, "d8", 2, [])
+    scan(http, base_url, "d9", 2, [("p-closed", "2.0.0")])
+    assert ("d6", "A-MULTI") in pairs_now()
+    assert ("d7", "A-CLOSED") not in pairs_now()
+    assert ("d8", "A-CLOSED") not in pairs_now()
+    assert ("d9", "A-CLOSED") not in pairs_now()
 
-    other = base_reset()
-    other["deployments"] = [{"deployment_id": "dx", "team_id": "t1", "criticality": 3, "windows": [0]}]
-    setup(http, base_url, other)
-    release(http, base_url, "pkgx", "1.0.0", 0)
-    advisory(http, base_url, "A-OTHER", "pkgx", [{"introduced": "1.0.0", "fixed": "2.0.0"}], 50, 0)
-    scan(http, base_url, "dx", 1, [("pkgx", "1.0.0")])
-    scan(http, base_url, "dx", 2, [("pkgx", "2.0.0")])
-    assert not any(e["deployment_id"] == "dx" for e in open_exposures(http, base_url)["exposures"])
+    # An earlier in-range scan is stale and must not restore closed exposures.
+    stale_d7 = scan(http, base_url, "d7", 1, [("p-closed", "1.2.0"), ("p-other", "1.0.0")])
+    assert stale_d7.status_code == 409
+    assert err_code(stale_d7) == "stale_time"
+    stale_d9 = scan(http, base_url, "d9", 1, [("p-closed", "1.0.0")])
+    assert stale_d9.status_code == 409
+    assert err_code(stale_d9) == "stale_time"
+    assert ("d7", "A-CLOSED") not in pairs_now()
+    assert ("d9", "A-CLOSED") not in pairs_now()
+
+    # Multi-range: inside the second range keeps the exposure open.
+    scan(http, base_url, "d6", 3, [("p-multi", "2.0.0")])
+    assert ("d6", "A-MULTI") in pairs_now()
+    scan(http, base_url, "d6", 4, [("p-multi", "3.0.0")])
+    assert ("d6", "A-MULTI") in pairs_now()
+    scan(http, base_url, "d6", 5, [("p-multi", "0.9.0")])
+    assert ("d6", "A-MULTI") not in pairs_now()
+    stale_d6 = scan(http, base_url, "d6", 4, [("p-multi", "2.0.0")])
+    assert stale_d6.status_code == 409
+    assert err_code(stale_d6) == "stale_time"
+    assert ("d6", "A-MULTI") not in pairs_now()
 
 
 @pytest.mark.req("REQ-07")
@@ -333,7 +347,7 @@ def test_req10_windows_mod_seven_in_plans(http, base_url):
 
 
 @pytest.mark.req("REQ-12")
-def test_req12_range_boundaries_and_invalid_ranges(http, base_url):
+def test_req12_range_boundaries_invalid_ranges_and_latest_scan(http, base_url):
     body = base_reset()
     body["deployments"] = [
         {"deployment_id": "d1", "team_id": "t1", "criticality": 3, "windows": [0]},
@@ -352,6 +366,10 @@ def test_req12_range_boundaries_and_invalid_ranges(http, base_url):
     assert advisory(http, base_url, "A2", "pb", [{"introduced": None, "fixed": "2.0.0"}], 50, 0).status_code == 201
     assert advisory(http, base_url, "A3", "pc", [{"introduced": "1.5.0", "fixed": None}], 50, 0).status_code == 201
 
+    def pairs_now():
+        return {(e["deployment_id"], e["advisory_id"])
+                for e in open_exposures(http, base_url)["exposures"]}
+
     scan(http, base_url, "d1", 1, [("pa", "1.0.0")])
     scan(http, base_url, "d2", 1, [("pa", "1.5.0")])
     scan(http, base_url, "d3", 1, [("pa", "2.0.0")])
@@ -359,10 +377,8 @@ def test_req12_range_boundaries_and_invalid_ranges(http, base_url):
     scan(http, base_url, "d5", 1, [("pb", "0.0.0")])
     scan(http, base_url, "d6", 1, [("pb", "2.0.0")])
     scan(http, base_url, "d7", 1, [("pc", "1.5.0")])
-    scan(http, base_url, "d1", 2, [("pc", "1.0.0")])
 
-    exp = open_exposures(http, base_url)["exposures"]
-    pairs = {(e["deployment_id"], e["advisory_id"]) for e in exp}
+    pairs = pairs_now()
     assert ("d1", "A1") in pairs
     assert ("d2", "A1") in pairs
     assert ("d3", "A1") not in pairs
@@ -370,11 +386,19 @@ def test_req12_range_boundaries_and_invalid_ranges(http, base_url):
     assert ("d5", "A2") in pairs
     assert ("d6", "A2") not in pairs
     assert ("d7", "A3") in pairs
+
+    # A later scan without the target package closes its former in-range exposure.
+    scan(http, base_url, "d1", 2, [("pc", "1.0.0")])
+    pairs = pairs_now()
+    assert ("d1", "A1") not in pairs
     assert ("d1", "A3") not in pairs
 
+    # 9.9.9 is at/above introduced 1.5.0 with fixed null: still inside the range.
     scan(http, base_url, "d7", 3, [("pc", "9.9.9")])
-    assert ("d7", "A3") in {(e["deployment_id"], e["advisory_id"])
-                            for e in open_exposures(http, base_url)["exposures"]}
+    assert ("d7", "A3") in pairs_now()
+    # A later scan without the target package closes it.
+    scan(http, base_url, "d7", 4, [("pa", "0.0.0")])
+    assert ("d7", "A3") not in pairs_now()
 
     bad_ranges = [
         [{"introduced": "2.0.0", "fixed": "2.0.0"}],
@@ -386,11 +410,11 @@ def test_req12_range_boundaries_and_invalid_ranges(http, base_url):
         [{"introduced": "1.0.0", "fixed": "2.0.0", "extra": 1}],
     ]
     for i, ranges in enumerate(bad_ranges):
-        r = advisory(http, base_url, f"BAD{i}", "pa", ranges, 50, 3)
+        r = advisory(http, base_url, f"BAD{i}", "pa", ranges, 50, 5)
         assert r.status_code == 422
         assert err_code(r) == "validation_failed"
     ok = advisory(http, base_url, "GOODNUM", "pa",
-                  [{"introduced": "1.9.0", "fixed": "1.10.0"}], 50, 3)
+                  [{"introduced": "1.9.0", "fixed": "1.10.0"}], 50, 5)
     assert ok.status_code == 201
 
 
@@ -641,57 +665,101 @@ def test_req23_token_selection_unknown_team_and_reuse(http, base_url):
 
 
 @pytest.mark.req("REQ-24")
-def test_req24_rotation_invalidates_old_and_new_acts(http, base_url):
+def test_req24_rotation_invalidates_old_and_preserves_caller_and_team_boundary(http, base_url):
     setup(http, base_url)
-    release(http, base_url, "libz", "1.0.0", 0)
-    advisory(http, base_url, "A1", "libz", [{"introduced": "1.0.0", "fixed": "2.0.0"}], 50, 0)
+    assert release(http, base_url, "libz", "1.0.0", 0).status_code == 201
+    assert advisory(http, base_url, "A1", "libz",
+                    [{"introduced": "1.0.0", "fixed": "2.0.0"}], 50, 0).status_code == 201
+    assert scan(http, base_url, "d1", 1, [("libz", "1.0.0")]).status_code == 200
+    assert scan(http, base_url, "d2", 1, [("libz", "1.0.0")]).status_code == 200
+    pairs = {(e["deployment_id"], e["advisory_id"])
+             for e in open_exposures(http, base_url)["exposures"]}
+    assert {("d1", "A1"), ("d2", "A1")} <= pairs
 
-    rot_feed = post(http, base_url, "/tokens", "ops-1", {"role": "feed", "token": "feed-2", "day": 0})
+    rot_feed = post(http, base_url, "/tokens", "ops-1", {"role": "feed", "token": "feed-2", "day": 1})
     assert rot_feed.status_code == 200
-    assert rot_feed.json()["token"]["day"] == 0
+    assert rot_feed.json()["token"]["day"] == 1
     assert "feed-2" not in rot_feed.text
     assert "token" not in rot_feed.json()["token"]
-    old_feed = post(http, base_url, "/releases", "feed-1", {"package": "p2", "version": "1.0.0", "day": 0})
+    old_feed = post(http, base_url, "/releases", "feed-1",
+                    {"package": "p2", "version": "1.0.0", "day": 1})
     assert old_feed.status_code == 401
     assert err_code(old_feed) == "unauthenticated"
-    old_feed_wrong_role = post(http, base_url, "/tokens", "feed-1", {"team_id": "t1", "token": "z1", "day": 0})
+    old_feed_wrong_role = post(http, base_url, "/tokens", "feed-1",
+                               {"team_id": "t1", "token": "z1", "day": 1})
     assert old_feed_wrong_role.status_code == 401
     assert err_code(old_feed_wrong_role) == "unauthenticated"
-    new_feed = post(http, base_url, "/releases", "feed-2", {"package": "p2", "version": "1.0.0", "day": 0})
+    new_feed = post(http, base_url, "/releases", "feed-2",
+                    {"package": "p2", "version": "1.0.0", "day": 1})
     assert new_feed.status_code == 201
-    new_feed_wrong = post(http, base_url, "/tokens", "feed-2", {"team_id": "t1", "token": "z2", "day": 0})
+    new_feed_wrong = post(http, base_url, "/tokens", "feed-2",
+                          {"team_id": "t1", "token": "z2", "day": 1})
     assert new_feed_wrong.status_code == 403
     assert err_code(new_feed_wrong) == "forbidden"
 
-    rot_scan = post(http, base_url, "/tokens", "ops-1", {"role": "scanner", "token": "scan-2", "day": 0})
+    rot_scan = post(http, base_url, "/tokens", "ops-1",
+                    {"role": "scanner", "token": "scan-2", "day": 1})
     assert rot_scan.status_code == 200
     assert "scan-2" not in rot_scan.text
-    old_scan = post(http, base_url, "/deployments/d1/scans", "scan-1", {"day": 0, "packages": []})
+    assert "token" not in rot_scan.json()["token"]
+    old_scan = post(http, base_url, "/deployments/d1/scans", "scan-1",
+                    {"day": 1, "packages": [{"package": "libz", "version": "1.0.0"}]})
     assert old_scan.status_code == 401
     assert err_code(old_scan) == "unauthenticated"
-    new_scan = post(http, base_url, "/deployments/d1/scans", "scan-2", {"day": 0, "packages": []})
+    new_scan = post(http, base_url, "/deployments/d1/scans", "scan-2",
+                    {"day": 1, "packages": [{"package": "libz", "version": "1.0.0"}]})
     assert new_scan.status_code == 200
 
-    rot_team = post(http, base_url, "/tokens", "ops-1", {"team_id": "t1", "token": "team-1b", "day": 0})
+    rot_team = post(http, base_url, "/tokens", "ops-1",
+                    {"team_id": "t1", "token": "team-1b", "day": 1})
     assert rot_team.status_code == 200
     assert rot_team.json()["token"]["team_id"] == "t1"
-    assert rot_team.json()["token"]["day"] == 0
+    assert rot_team.json()["token"]["day"] == 1
     assert "team-1b" not in rot_team.text
+    assert "token" not in rot_team.json()["token"]
     old_team = get(http, base_url, "/deployments/d1", "team-1")
     assert old_team.status_code == 401
     assert err_code(old_team) == "unauthenticated"
     new_team = get(http, base_url, "/deployments/d1", "team-1b")
     assert new_team.status_code == 200
+    assert new_team.json()["deployment"]["deployment_id"] == "d1"
+    own_exps = get(http, base_url, "/exposures", "team-1b", params={"deployment_id": "d1"})
+    assert own_exps.status_code == 200
+    own_ids = {(e["deployment_id"], e["advisory_id"]) for e in own_exps.json()["exposures"]}
+    assert ("d1", "A1") in own_ids
+    assert ("d2", "A1") not in own_ids
     new_team_wrong = get(http, base_url, "/exposures", "team-1b", params={"deployment_id": "d2"})
     assert new_team_wrong.status_code == 404
     assert err_code(new_team_wrong) == "not_found"
+    new_team_wrong_dep = get(http, base_url, "/deployments/d2", "team-1b")
+    assert new_team_wrong_dep.status_code == 404
+    assert err_code(new_team_wrong_dep) == "not_found"
 
-    rot_ops = post(http, base_url, "/tokens", "ops-1", {"role": "feed", "token": "feed-3", "day": 0})
-    assert rot_ops.status_code == 200
-    assert rot_ops.json()["token"]["day"] == 0
-    assert "feed-3" not in rot_ops.text
-    old_feed2 = post(http, base_url, "/releases", "feed-2", {"package": "p3", "version": "1.0.0", "day": 0})
+    rot_team2 = post(http, base_url, "/tokens", "ops-1",
+                     {"team_id": "t2", "token": "team-2b", "day": 1})
+    assert rot_team2.status_code == 200
+    assert "team-2b" not in rot_team2.text
+    assert "token" not in rot_team2.json()["token"]
+    old_team2 = get(http, base_url, "/deployments/d2", "team-2")
+    assert old_team2.status_code == 401
+    assert err_code(old_team2) == "unauthenticated"
+    t2_own = get(http, base_url, "/exposures", "team-2b", params={"deployment_id": "d2"})
+    assert t2_own.status_code == 200
+    assert ("d2", "A1") in {(e["deployment_id"], e["advisory_id"])
+                            for e in t2_own.json()["exposures"]}
+    t2_wrong = get(http, base_url, "/exposures", "team-2b", params={"deployment_id": "d1"})
+    assert t2_wrong.status_code == 404
+    assert err_code(t2_wrong) == "not_found"
+
+    rot_feed2 = post(http, base_url, "/tokens", "ops-1",
+                     {"role": "feed", "token": "feed-3", "day": 1})
+    assert rot_feed2.status_code == 200
+    assert rot_feed2.json()["token"]["day"] == 1
+    assert "feed-3" not in rot_feed2.text
+    old_feed2 = post(http, base_url, "/releases", "feed-2",
+                     {"package": "p3", "version": "1.0.0", "day": 1})
     assert old_feed2.status_code == 401
     assert err_code(old_feed2) == "unauthenticated"
-    new_feed2 = post(http, base_url, "/releases", "feed-3", {"package": "p3", "version": "1.0.0", "day": 0})
+    new_feed2 = post(http, base_url, "/releases", "feed-3",
+                     {"package": "p3", "version": "1.0.0", "day": 1})
     assert new_feed2.status_code == 201
