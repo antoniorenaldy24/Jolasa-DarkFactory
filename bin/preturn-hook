@@ -32,7 +32,7 @@ def main(argv: list[str]) -> int:
     inbox.write_inbox(seat, args.sender, args.message_id, body)
 
     try:
-        raw_out, rc = cmd_begin(config_path=seatctx.trusted_env("DF_CONFIG"))
+        raw_out, rc = cmd_begin(config_path=seatctx.trusted_env("DF_CONFIG"), new_turn=True)
     except RefusedError as exc:
         print(json.dumps({"outcome": "ERROR", "error": str(exc)}))
         return 3

@@ -107,6 +107,18 @@ def _nudged_path() -> str:
 HOST_CONFIG_PATH = "/opt/darkfactory/config.json"
 PREFLIGHT_BUDGET_FLOOR_S = 45.0
 _CONFIG_OVERRIDE_PATH: str | None = None
+_NEW_TURN_ACTIVE: bool = False
+
+
+@contextmanager
+def _use_new_turn(new_turn: bool):
+    global _NEW_TURN_ACTIVE
+    prev = _NEW_TURN_ACTIVE
+    _NEW_TURN_ACTIVE = bool(new_turn)
+    try:
+        yield
+    finally:
+        _NEW_TURN_ACTIVE = prev
 
 
 @contextmanager
@@ -755,11 +767,14 @@ def _commit_event(
 
 
 def _record_turn(seat: str, data: dict) -> None:
-    # V1.3.7 P4 (K-P4-7a): keep OpenCode turn start timestamp stable on same-turn begin re-calls.
+    # V1.3.7 P4/P4.1 (K-P4-7a): preturn (new_turn=True) always records a fresh began timestamp
+    # (including reinject/recovery with the same message_id); same-turn bin/turn begin re-calls
+    # keep the OpenCode turn start timestamp stable.
     if data.get("mode") == "WORK":
         prev = read_json(_turn_path(seat), {}) or {}
         if (
-            prev.get("mode") == "WORK"
+            not _NEW_TURN_ACTIVE
+            and prev.get("mode") == "WORK"
             and not prev.get("deferred")
             and prev.get("key") == data.get("key")
             and prev.get("message_id") == data.get("message_id")
@@ -2520,8 +2535,8 @@ def _process_valid_header(
     return _format_work(case, hdr["stage"], hdr["wo"], hdr["attempt"], task, next_cmd), turn_ctx
 
 
-def cmd_begin(config_path: str | None = None) -> tuple[str, int]:
-    with _use_config_path(config_path):
+def cmd_begin(config_path: str | None = None, *, new_turn: bool = False) -> tuple[str, int]:
+    with _use_config_path(config_path), _use_new_turn(new_turn):
         return _cmd_begin_impl()
 
 

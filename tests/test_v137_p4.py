@@ -1,4 +1,4 @@
-"""V1.3.7 P4: Acceptance tests for K-P4-1..K-P4-10 (18 anti-mock tests, T-P4-01..T-P4-18).
+"""V1.3.7 P4/P4.1: Acceptance tests for K-P4-1..K-P4-10 (19 anti-mock tests, T-P4-01..T-P4-18 + T-P4-13c).
 
 Contract: /home/wsl/df-audit-bridge/39-claude-p4-incident-and-e2e-audit.md §8-§9.
 - R->G (16 tests): T-P4-01, T-P4-02, T-P4-04..T-P4-17.
@@ -1132,6 +1132,114 @@ def test_p4_13_defer_preserves_began_and_triggers_at_poll_plus_60(tmp_path):
         for g in pgids_to_clean:
             _kill_pgid_quiet(g)
 
+
+
+# ---------------------------------------------------------------------------
+# T-P4-13c [U] R @ 4deab04 -> G @ P4.1: Preturn reinject with same message_id resets began; first job runs (RUNNING, not DEFERRED)
+# ---------------------------------------------------------------------------
+def test_p4_13c_preturn_reinject_same_message_id_resets_began_and_job_runs(tmp_path):
+    repo, state, cfg = _setup_full_repo(tmp_path)
+    _write(repo, "plan/stage-1/dispatch.md", "# Stage 1\n")
+    _write(
+        repo,
+        "plan/stage-1/ledger.md",
+        'INTERFACE: http\nHEALTH: /health\nREQUEST_LIMIT: none\nCONCURRENCY_LIMIT: none\nREQ-01 | NEW | H | GET /health 200 | "h"\n',
+    )
+    _write(repo, "plan/stage-1/wo.md", "WO-01 | REQ-01 | Core | stage-1/app.py\n")
+    st = {
+        "schema": "df.plan/1.2",
+        "stage": 1,
+        "status": "OPEN",
+        "dispatch_author": "@human",
+        "dispatch_tag": "D12345678",
+        "interface": "http",
+        "health": "/health",
+        "request_limit": None,
+        "concurrency_limit": None,
+        "sla_probe_paths": [],
+        "ui_paths": [],
+        "current": "WO-01",
+        "n_wo_initial": 1,
+        "icap": 5,
+        "interventions": 0,
+        "baseline_reqs": [],
+        "changed_reqs": [],
+        "removed_reqs": [],
+        "clarified_reqs": [],
+        "retest_reqs": [],
+        "last_accepted_sha": None,
+        "stage_init_sha": None,
+        "craft_review": "PENDING",
+        "wo_order": ["WO-01"],
+        "wo": {"WO-01": {"reqs": ["REQ-01"], "status": "IN_PROGRESS", "restore": "last_accepted", "accepted_sha": None, "parent": None}},
+    }
+    _write(repo, "plan/stage-1/state.json", json.dumps(st, indent=2) + "\n")
+    _write(repo, "stage-1/app.py", "v = 1\n")
+    _git(repo, state, "add", "-A")
+    _git(repo, state, "commit", "-q", "-m", "OPERATOR: seed stage 1 open for reinject")
+    lead_sha = _head_sha(repo)
+
+    msg_b = protocol.format_message("@core-builder", 1, "WO-01", 1, lead_sha, "plan/stage-1/state.json", "BUILD", "NONE", ["Build"])
+    pre1 = _preturn_cli(repo, state, cfg, "core-builder", "@lead-architect", "m-reinj-same", msg_b)
+    assert pre1["outcome"] == "WORK", pre1
+
+    # Simulate an OpenCode turn aging 1,100 s before timeout/crash -> reinject with SAME message_id
+    turn_p = os.path.join(state, "turn", "core-builder.json")
+    tdoc = read_json(turn_p, {})
+    stale_began = time.time() - 1100.0
+    tdoc["began"] = stale_began
+    tdoc.pop("deferred", None)
+    write_json(turn_p, tdoc)
+
+    t_before = time.time()
+    pre2 = _preturn_cli(repo, state, cfg, "core-builder", "@lead-architect", "m-reinj-same", msg_b)
+    assert pre2["outcome"] == "WORK", pre2
+    tdoc2 = read_json(turn_p, {})
+    fresh_began = float(tdoc2["began"])
+    assert fresh_began >= t_before - 1.0 and fresh_began > stale_began + 1000.0, (stale_began, fresh_began)
+
+    # Same-turn LLM re-call after reinject MUST still keep the reinject's fresh began stable
+    p_recall = subprocess.run(
+        [
+            os.path.join(REPO_ROOT, "host", "seat-launch"),
+            "--seat", "core-builder", "--",
+            sys.executable, os.path.join(repo, "bin", "run"), "begin", "--", "bin/turn", "begin",
+        ],
+        text=True, capture_output=True, cwd=repo,
+        env=_clean_env(repo, state, cfg, "core-builder"),
+    )
+    assert p_recall.returncode == 0 and "OUTCOME: WORK" in p_recall.stdout, p_recall.stdout + p_recall.stderr
+    tdoc3 = read_json(turn_p, {})
+    assert abs(float(tdoc3["began"]) - fresh_began) < 1e-6, (fresh_began, tdoc3["began"])
+
+    # First job call in the reinjected turn MUST return RUNNING (exit 75), NOT DEFERRED
+    pf_path = os.path.join(repo, "bin", "preflight")
+    _write(repo, "bin/preflight", "#!/usr/bin/env python3\nimport time\ntime.sleep(20)\n")
+    os.chmod(pf_path, 0o755)
+    pgids_to_clean: list[int] = []
+    try:
+        p_job = _run_cli(
+            repo,
+            state,
+            cfg,
+            "core-builder",
+            "pre",
+            "--",
+            "bin/preflight",
+            extra={"DF_TURN_BUDGET_S": "1200", "DF_JOB_POLL_S": "0.35"},
+        )
+        cur = read_json(os.path.join(state, "jobs", "current-core-builder.json"), {})
+        if cur and cur.get("jid"):
+            m = read_json(os.path.join(state, "jobs", cur["jid"], "meta.json"), {}) or {}
+            c = read_json(os.path.join(state, "jobs", cur["jid"], "child.json"), {}) or {}
+            for g in (c.get("pgid"), m.get("pgid")):
+                if g:
+                    pgids_to_clean.append(int(g))
+        assert p_job.returncode == 75 and "RUNNING job=" in p_job.stdout, (p_job.returncode, p_job.stdout, p_job.stderr)
+        assert "DEFERRED" not in p_job.stdout, p_job.stdout
+    finally:
+        for g in pgids_to_clean:
+            _kill_pgid_quiet(g)
 
 # ---------------------------------------------------------------------------
 # T-P4-14 [U] R->G: Early-defer bench after 1st poll while defers < cap-1; at defers == cap-1 returns RUNNING
