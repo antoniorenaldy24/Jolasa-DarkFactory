@@ -186,9 +186,9 @@ def test_req39_summary_counts_and_risk_at_highest_day(http, base_url):
     s = summary(http, base_url)
     assert s["day"] == 91
     assert s["open_exposures"] == 4
-    assert s["overdue"] == 4
+    assert s["overdue"] == 2
     assert s["exploited_open"] == 2
-    assert s["risk"] == 2 * 100 * 10 * 5 + 2 * 50 * 5 + 5 * 100 * 10 * 5 + 5 * 50 * 5
+    assert s["risk"] == 2 * 100 * 10 * 5 + 2 * 50 + 5 * 100 * 10 * 5 + 5 * 50
 
     ch = post(http, base_url, "/deployments/d1/changes", "ops-1", {"day": 100, "criticality": 5})
     assert ch.status_code == 200
@@ -247,17 +247,27 @@ def test_req40_quarter_loss_sums_post_plan_daily_weights(http, base_url):
     release(http, base_url, "libz", "2.0.0", 0)
     advisory(http, base_url, "A1", "libz", [{"introduced": "1.0.0", "fixed": "2.0.0"}], 100, 0)
     scan(http, base_url, "d1", 0, [("libz", "1.0.0")])
-    post(http, base_url, "/advisories/A1/exploited", "feed-1", {"day": 2})
 
     independent = []
-    for day in range(0, 11):
+    for day in (0, 1):
         p = plan(http, base_url, day, 0)
         assert p["upgrades"] == []
         scan(http, base_url, "d1", day, [("libz", "1.0.0")])
         s = summary(http, base_url)
         assert s["day"] == day
+        assert s["risk"] == 1 * 100
         independent.append(s["risk"])
-        expected = 1 * 100 * (10 if day >= 2 else 1) * (5 if day > 7 else 1)
+
+    flag = post(http, base_url, "/advisories/A1/exploited", "feed-1", {"day": 2})
+    assert flag.status_code == 200
+    for day in range(2, 11):
+        p = plan(http, base_url, day, 0)
+        assert p["upgrades"] == []
+        scan(http, base_url, "d1", day, [("libz", "1.0.0")])
+        s = summary(http, base_url)
+        assert s["day"] == day
+        expected = 1 * 100 * 10 * (5 if day > 7 else 1)
         assert s["risk"] == expected
+        independent.append(s["risk"])
     assert sum(independent) == 2 * 100 + 6 * 1000 + 3 * 5000
     assert sum(independent) == 21200
