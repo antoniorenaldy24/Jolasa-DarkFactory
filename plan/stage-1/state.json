@@ -13,7 +13,7 @@
     "/summary"
   ],
   "ui_paths": [],
-  "current": "TESTS",
+  "current": "WO-01",
   "n_wo_initial": 8,
   "icap": 8,
   "interventions": 0,
@@ -53,7 +53,7 @@
         "REQ-30",
         "REQ-36"
       ],
-      "status": "PENDING",
+      "status": "IN_PROGRESS",
       "restore": "last_accepted",
       "accepted_sha": null,
       "parent": null
