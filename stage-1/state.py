@@ -7,7 +7,7 @@ import threading
 
 from errors import ApiError, conflict, not_found
 from exposures import advisory_changes, scan_changes
-from planner import make_plan
+from planner import exposure_weight, make_plan
 from storage import Store
 
 
@@ -252,8 +252,6 @@ class State:
                             and advisory["exploited_day"] <= self.high_day)
             overdue += is_overdue
             exploited_open += is_exploited
-            deployment = self.deployments[row["deployment_id"]]
-            risk += (self.criticality_at(deployment, self.high_day) * advisory["severity"]
-                     * (10 if is_exploited else 1) * (5 if is_overdue else 1))
+            risk += exposure_weight(self, row, self.high_day)
         return {"day": self.high_day, "open_exposures": len(self.exposures),
                 "overdue": overdue, "exploited_open": exploited_open, "risk": risk}
