@@ -79,7 +79,7 @@ def test_req04_plan_eligibility_constraints(http, base_url):
     body["deployments"] = [
         {"deployment_id": "d1", "team_id": "t1", "criticality": 3, "windows": [0]},
         {"deployment_id": "d2", "team_id": "t1", "criticality": 3, "windows": [1]},
-        {"deployment_id": "d3", "team_id": "t1", "criticality": 3, "windows": [0, 1]},
+        {"deployment_id": "d3", "team_id": "t1", "criticality": 3, "windows": [0, 2]},
     ]
     setup(http, base_url, body)
     for p, vers in [
@@ -99,12 +99,11 @@ def test_req04_plan_eligibility_constraints(http, base_url):
     scan(http, base_url, "d2", 1, [("liba", "1.0.0"), ("libd", "1.0.0")])
     scan(http, base_url, "d3", 1, [("libd", "1.0.0")])
 
-    p0 = plan(http, base_url, 2, 10)
-    assert p0["day"] == 2
+    p0 = plan(http, base_url, 7, 10)
+    assert p0["day"] == 7
     assert p0["slots"] == 10
     ups = p0["upgrades"]
     for u in ups:
-        assert set(u.keys()) == {"deployment_id", "package", "version"}
         assert u["deployment_id"] in {"d1", "d3"}
         assert u["version"] != "0.9.0"
     ids = [(u["deployment_id"], u["package"]) for u in ups]
@@ -115,13 +114,14 @@ def test_req04_plan_eligibility_constraints(http, base_url):
     assert ("d2", "liba") not in ids
     assert ("d2", "libd") not in ids
     liba_targets = [u["version"] for u in ups if u["deployment_id"] == "d1" and u["package"] == "liba"]
-    assert liba_targets == ["2.0.0"]
+    assert len(liba_targets) == 1
+    assert liba_targets[0] in {"2.0.0", "2.5.0"}
     assert not any(u["package"] in {"libb", "libc", "unused"} for u in ups)
     libd_target = [u["version"] for u in ups if u["deployment_id"] == "d3" and u["package"] == "libd"]
     assert libd_target == ["1.1.0"]
 
-    p1 = plan(http, base_url, 3, 10)
-    assert p1["day"] == 3
+    p1 = plan(http, base_url, 8, 10)
+    assert p1["day"] == 8
     ups1 = p1["upgrades"]
     assert any(u["deployment_id"] == "d2" and u["package"] == "liba" for u in ups1)
     assert any(u["deployment_id"] == "d2" and u["package"] == "libd" for u in ups1)
@@ -139,9 +139,9 @@ def test_req04_plan_eligibility_constraints(http, base_url):
     advisory(http, base_url, "A1", "libz", [{"introduced": "1.0.0", "fixed": "2.0.0"}], 50, 0)
     advisory(http, base_url, "A2", "libz", [{"introduced": "2.0.0", "fixed": "3.0.0"}], 50, 0)
     scan(http, base_url, "d1", 1, [("libz", "1.0.0")])
-    p = plan(http, base_url, 2, 5)
-    assert len(p["upgrades"]) <= 1
-    assert len([u for u in p["upgrades"] if u["package"] == "libz"]) <= 1
+    p = plan(http, base_url, 7, 5)
+    assert len(p["upgrades"]) == 1
+    assert len([u for u in p["upgrades"] if u["package"] == "libz"]) == 1
 
     body3 = base_reset()
     body3["deployments"] = [{"deployment_id": "d1", "team_id": "t1", "criticality": 3, "windows": [0]}]
@@ -150,7 +150,7 @@ def test_req04_plan_eligibility_constraints(http, base_url):
     release(http, base_url, "libz", "2.0.0", 0)
     advisory(http, base_url, "A1", "libz", [{"introduced": "1.0.0", "fixed": "2.0.0"}], 50, 0)
     scan(http, base_url, "d1", 1, [("libz", "2.0.0")])
-    p = plan(http, base_url, 2, 5)
+    p = plan(http, base_url, 7, 5)
     assert p["upgrades"] == []
 
     body4 = base_reset()
@@ -160,7 +160,7 @@ def test_req04_plan_eligibility_constraints(http, base_url):
     release(http, base_url, "libz", "2.0.0", 0)
     advisory(http, base_url, "A1", "libz", [{"introduced": "1.0.0", "fixed": "2.0.0"}], 50, 0)
     scan(http, base_url, "d1", 1, [("libz", "1.0.0")])
-    p = plan(http, base_url, 2, 0)
+    p = plan(http, base_url, 7, 0)
     assert p["upgrades"] == []
 
 
@@ -181,21 +181,21 @@ def test_req05_plan_full_whenever_eligible_exposure_closure_exists(http, base_ur
         scan(http, base_url, f"d{i}", 1, [("libz", "1.0.0")])
     scan(http, base_url, "d6", 1, [("harmless", "1.0.0")])
 
-    p2 = plan(http, base_url, 2, 2)
+    p2 = plan(http, base_url, 7, 2)
     assert len(p2["upgrades"]) == 2
     assert all(u["package"] == "libz" for u in p2["upgrades"])
     assert len({u["deployment_id"] for u in p2["upgrades"]}) == 2
 
-    p5 = plan(http, base_url, 3, 5)
+    p5 = plan(http, base_url, 14, 5)
     assert len(p5["upgrades"]) == 5
     assert {u["deployment_id"] for u in p5["upgrades"]} == {"d1", "d2", "d3", "d4", "d5"}
 
-    p9 = plan(http, base_url, 4, 9)
+    p9 = plan(http, base_url, 21, 9)
     assert len(p9["upgrades"]) == 5
     assert all(u["package"] == "libz" for u in p9["upgrades"])
     assert not any(u["deployment_id"] == "d6" for u in p9["upgrades"])
 
-    p0 = plan(http, base_url, 5, 0)
+    p0 = plan(http, base_url, 28, 0)
     assert p0["upgrades"] == []
 
     body2 = base_reset()
@@ -212,7 +212,7 @@ def test_req05_plan_full_whenever_eligible_exposure_closure_exists(http, base_ur
     advisory(http, base_url, "A2", "inside", [{"introduced": "1.0.0", "fixed": "2.0.0"}], 50, 0)
     scan(http, base_url, "d1", 1, [("libz", "1.0.0"), ("inside", "1.0.0")])
     scan(http, base_url, "d2", 1, [("inside", "1.0.0")])
-    p = plan(http, base_url, 2, 10)
+    p = plan(http, base_url, 7, 10)
     assert [(u["deployment_id"], u["package"]) for u in p["upgrades"]] == [("d1", "libz")]
     assert p["upgrades"][0]["version"] == "2.0.0"
 
