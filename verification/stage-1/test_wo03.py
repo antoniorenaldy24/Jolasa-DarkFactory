@@ -667,4 +667,12 @@ def test_req35_exposure_filters_limits_cursor_and_errors(http, base_url):
     assert err_code(r) == "not_found"
     r = get(http, base_url, "/exposures", "team-1", params={"deployment_id": "d1"})
     assert r.status_code == 200
+    assert len(r.json()["exposures"]) == 100
+    assert r.json()["has_more"] is True
+    assert all(e["deployment_id"] == "d1" for e in r.json()["exposures"])
+
+    r = get(http, base_url, "/exposures", "team-1",
+            params={"deployment_id": "d1", "limit": 500})
+    assert r.status_code == 200
     assert len(r.json()["exposures"]) == 105
+    assert r.json()["has_more"] is False
