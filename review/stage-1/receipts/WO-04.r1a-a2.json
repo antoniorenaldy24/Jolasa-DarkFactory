@@ -1,0 +1,123 @@
+{
+  "attempt": 2,
+  "commit_sha": "1d3c65453b4e6d74e8064ce6cad5bd99e691ed80",
+  "exit_codes": {
+    "airgap_boot": 0,
+    "diff_audit": 0,
+    "docker_build": 0,
+    "isolated_suite": 1,
+    "mutation_smoke": null,
+    "sla_probe": null,
+    "static_scan": 0
+  },
+  "gate_sha256": "bf97ece56e630c472cabfdc565954e1241a954c13af0cc5721f43a9d40e7c2ad",
+  "hmac": null,
+  "key": "S1/WO-04.r1a/A2/VERIFY",
+  "metrics": {
+    "durations_s": {
+      "airgap_boot": 1.951,
+      "diff_audit": 0.189,
+      "docker_build": 0.842,
+      "isolated_suite": 12.311,
+      "static_scan": 0.019
+    },
+    "failing_ids": [
+      "verification.stage-1.test_wo04::test_req05_plan_full_whenever_eligible_exposure_closure_exists"
+    ],
+    "failing_reqs": [
+      "REQ-05"
+    ],
+    "failing_tests_by_req": {
+      "REQ-05": [
+        "verification/stage-1/test_wo04.py::test_req05_plan_full_whenever_eligible_exposure_closure_exists"
+      ]
+    },
+    "mutant_details": {},
+    "mutants": {},
+    "mutation": "ok",
+    "organizer_checks_ok": true,
+    "requests_by_failing_test": {
+      "verification.stage-1.test_wo04::test_req05_plan_full_whenever_eligible_exposure_closure_exists": 26
+    },
+    "requests_seen": 95,
+    "sla": {
+      "concurrency": 50,
+      "flaky_first": false,
+      "limit_s": 1.0,
+      "paths": [
+        "/exposures",
+        "/summary"
+      ],
+      "runs": [],
+      "skip_reason": "suite_failed",
+      "source": "state",
+      "status": "SKIPPED"
+    },
+    "structured_failures": [
+      {
+        "exc_class": "AssertionError",
+        "excerpt": "ull_whenever_eligible_exposure_closure_exists\n    assert [(u[\"deployment_id\"], u[\"package\"]) for u in p[\"upgrades\"]] \u003d\u003d [(\"d1\", \"libz\")]\nE   AssertionError: assert [('d1', 'libz...2', 'inside')] \u003d\u003d [('d1', 'libz')]\nE     \nE     Left contains 2 more items, first extra item: ('d1', 'inside')\nE     Use -v to get more diff",
+        "has_test_frame": true,
+        "kind": "failure",
+        "message": "AssertionError: assert [('d1', 'libz...2', 'inside')] \u003d\u003d [('d1', 'libz')]\n  \n  Left contains 2 more items, first extra item: ('d1', 'inside')\n  Use -v to get more diff",
+        "nodeid": "verification.stage-1.test_wo04::test_req05_plan_full_whenever_eligible_exposure_closure_exists",
+        "test_frames": [
+          "verification/stage-1/test_wo04.py:216"
+        ]
+      }
+    ],
+    "tests_failed": 1,
+    "tests_total": 37
+  },
+  "reason": "NONE",
+  "route": "REPAIR",
+  "run_id": "gate-379f28efc1-t1",
+  "schema": "df.receipt/1.2",
+  "scope": [
+    "REQ-09",
+    "REQ-11",
+    "REQ-14",
+    "REQ-17",
+    "REQ-19",
+    "REQ-22",
+    "REQ-25",
+    "REQ-26",
+    "REQ-27",
+    "REQ-28",
+    "REQ-30",
+    "REQ-36",
+    "REQ-01",
+    "REQ-02",
+    "REQ-03",
+    "REQ-07",
+    "REQ-08",
+    "REQ-10",
+    "REQ-12",
+    "REQ-13",
+    "REQ-15",
+    "REQ-16",
+    "REQ-23",
+    "REQ-24",
+    "REQ-06",
+    "REQ-18",
+    "REQ-20",
+    "REQ-21",
+    "REQ-29",
+    "REQ-31",
+    "REQ-32",
+    "REQ-33",
+    "REQ-34",
+    "REQ-35",
+    "REQ-04",
+    "REQ-05",
+    "REQ-37"
+  ],
+  "scope_hash": "06dce36795c332a6",
+  "signature": "9a38e71ebc73b3d4",
+  "stage": 1,
+  "tests_sha256": "991c3a7e70dc6666ff74a736d96317a778e31cc128016e39b1fd133e7307e482",
+  "tests_source": "HEAD",
+  "tree_sha": "e743ff846d1cd6ec697da0a2e44bd63c423180b0",
+  "verdict": "REJECT",
+  "work_order": "WO-04.r1a"
+}
