@@ -51,7 +51,6 @@ class State:
                 callers.append({"token": row["token"], "caller_id": f"team:{row['team_id']}",
                                 "kind": "team", "team_id": row["team_id"]})
             history = set(self.token_history) | {row["token"] for row in callers}
-            callers = [row for row in callers if row["token"] not in self.token_history]
             data = {"high_day": 0, "teams": body["teams"], "deployments": deployments,
                     "callers": callers, "token_history": sorted(history),
                     "releases": [], "advisories": [], "exposures": [], "plans": []}

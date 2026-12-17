@@ -132,7 +132,7 @@ class ServiceTests(unittest.TestCase):
         self.assertEqual(answer["deployment"]["criticality"], 5)
         self.assertEqual(answer["deployment"]["windows"], [1])
 
-    def test_reset_retires_previously_held_tokens(self):
+    def test_reset_replaces_state_and_keeps_listed_tokens_active(self):
         self.call("POST", "/releases", self.feed,
                   {"package": "libz", "version": "1.0.0", "day": 0})
         self.call("POST", "/advisories", self.feed,
@@ -148,7 +148,29 @@ class ServiceTests(unittest.TestCase):
         }
         self.assertEqual(self.call("POST", "/_test/reset", body=replacement)[0], 204)
         status, body = self.call("GET", "/advisories/KEEP1", self.ops)
+        self.assertEqual((status, body["error"]["code"]), (404, "not_found"))
+        status, body = self.call("POST", "/releases", self.feed,
+                                 {"package": "libz", "version": "1.0.0", "day": 0})
         self.assertEqual((status, body["error"]["code"]), (401, "unauthenticated"))
+
+    def test_reset_reactivates_tokens_from_an_earlier_reset(self):
+        replacement = {
+            "teams": [], "deployments": [],
+            "feed_token": uuid.uuid4().hex,
+            "scanner_token": uuid.uuid4().hex,
+            "ops_token": uuid.uuid4().hex,
+        }
+        self.assertEqual(self.call("POST", "/_test/reset", body=replacement)[0], 204)
+        self.assertEqual(self.call("POST", "/_test/reset", body=self.reset)[0], 204)
+        status, _ = self.call("POST", "/releases", self.feed,
+                              {"package": "libz", "version": "1.0.0", "day": 0})
+        self.assertEqual(status, 201)
+        status, _ = self.call("POST", "/deployments/d1/scans", self.scanner,
+                              {"day": 0, "packages": []})
+        self.assertEqual(status, 200)
+        self.assertEqual(self.call("GET", "/deployments/d1", self.ops)[0], 200)
+        status, body = self.call("POST", "/tokens", self.team, {})
+        self.assertEqual((status, body["error"]["code"]), (403, "forbidden"))
 
     def test_repeat_plan_wins_over_stale_time(self):
         for value, slots in ((7, 12), (8, 0), (9, 1000)):
