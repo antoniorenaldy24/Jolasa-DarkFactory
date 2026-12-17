@@ -1,0 +1,95 @@
+"""HTTP routing, authentication and request validation order."""
+from __future__ import annotations
+
+import re
+from urllib.parse import urlsplit
+
+from errors import ApiError, not_found
+from state import State
+from validation import (parse_body, validate_advisory, validate_change, validate_exploited,
+                        validate_plan, validate_release, validate_reset, validate_scan,
+                        validate_token_request)
+
+
+class API:
+    def __init__(self, state: State):
+        self.state = state
+
+    @staticmethod
+    def _unauthenticated() -> ApiError:
+        return ApiError(401, "unauthenticated", "a valid bearer token is required")
+
+    def _caller(self, headers) -> dict:
+        value = headers.get("Authorization")
+        if not value or not value.startswith("Bearer ") or not value[7:]:
+            raise self._unauthenticated()
+        caller = self.state.caller(value[7:])
+        if caller is None:
+            raise self._unauthenticated()
+        return caller
+
+    @staticmethod
+    def _allow(caller: dict, kind: str) -> None:
+        if caller["kind"] != kind:
+            raise ApiError(403, "forbidden", "caller is not allowed to make this request")
+
+    def dispatch(self, method: str, target: str, headers, raw: bytes):
+        path = urlsplit(target).path
+        if method == "GET" and path == "/health":
+            return 200, {"status": "ok"}
+        if method == "POST" and path == "/_test/reset":
+            body = validate_reset(parse_body(raw))
+            self.state.reset(body)
+            return 204, None
+        if path.startswith("/_test/"):
+            raise not_found()
+        caller = self._caller(headers)
+        if method == "POST" and path == "/tokens":
+            self._allow(caller, "ops")
+            body = validate_token_request(parse_body(raw))
+            return self.state.rotate(body)
+        if method == "POST" and path == "/releases":
+            self._allow(caller, "feed")
+            return self.state.release(validate_release(parse_body(raw)))
+        if method == "POST" and path == "/advisories":
+            self._allow(caller, "feed")
+            return self.state.advisory(validate_advisory(parse_body(raw)))
+        match = re.fullmatch(r"/advisories/([^/]+)/exploited", path)
+        if method == "POST" and match:
+            self._allow(caller, "feed")
+            with self.state.lock:
+                self.state.require_advisory(match.group(1))
+                body = validate_exploited(parse_body(raw))
+                return self.state.exploited(match.group(1), body)
+        match = re.fullmatch(r"/advisories/([^/]+)", path)
+        if method == "GET" and match:
+            self._allow(caller, "ops")
+            with self.state.lock:
+                return 200, {"advisory": dict(self.state.require_advisory(match.group(1)))}
+        match = re.fullmatch(r"/deployments/([^/]+)/scans", path)
+        if method == "POST" and match:
+            self._allow(caller, "scanner")
+            with self.state.lock:
+                self.state.require_deployment(match.group(1))
+                body = validate_scan(parse_body(raw))
+                return self.state.scan(match.group(1), body)
+        match = re.fullmatch(r"/deployments/([^/]+)/changes", path)
+        if method == "POST" and match:
+            self._allow(caller, "ops")
+            with self.state.lock:
+                self.state.require_deployment(match.group(1))
+                body = validate_change(parse_body(raw))
+                return self.state.change(match.group(1), body)
+        match = re.fullmatch(r"/deployments/([^/]+)", path)
+        if method == "GET" and match:
+            if caller["kind"] not in ("ops", "team"):
+                raise ApiError(403, "forbidden", "caller is not allowed to make this request")
+            with self.state.lock:
+                row = self.state.require_deployment(match.group(1))
+                if caller["kind"] == "team" and caller["team_id"] != row["team_id"]:
+                    raise not_found("deployment not found")
+                return 200, {"deployment": self.state.deployment_view(row)}
+        if method == "POST" and path == "/plans":
+            self._allow(caller, "ops")
+            return self.state.plan(validate_plan(parse_body(raw)))
+        raise not_found()

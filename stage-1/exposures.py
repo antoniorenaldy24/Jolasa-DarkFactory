@@ -1,0 +1,71 @@
+"""Exposure derivation and lifecycle transitions."""
+from __future__ import annotations
+
+from validation import inside
+
+
+def fix_by(opened_day: int, severity: int) -> int:
+    for floor, days in ((90, 7), (70, 30), (40, 90), (0, 180)):
+        if severity >= floor:
+            return opened_day + days
+    raise AssertionError("severity is validated")
+
+
+def _desired(state, deployment: dict) -> dict[tuple[str, str], dict]:
+    found = {}
+    for installed in deployment["packages"]:
+        name, running = installed["package"], installed["version"]
+        for advisory_id in state.by_package.get(name, ()):
+            advisory = state.advisories[advisory_id]
+            if inside(running, advisory["ranges"]):
+                found[(deployment["deployment_id"], advisory_id)] = {
+                    "deployment_id": deployment["deployment_id"], "advisory_id": advisory_id,
+                    "package": name, "version": running}
+    return found
+
+
+def scan_changes(state, deployment: dict, day: int):
+    desired = _desired(state, deployment)
+    old = {key: row for key, row in state.exposures.items()
+           if key[0] == deployment["deployment_id"]}
+    deletes = [key for key in old if key not in desired]
+    upserts = []
+    for key, row in desired.items():
+        if key in old:
+            updated = {**old[key], "package": row["package"], "version": row["version"]}
+            if updated != old[key]:
+                upserts.append(updated)
+        else:
+            severity = state.advisories[key[1]]["severity"]
+            upserts.append({**row, "opened_day": day, "fix_by": fix_by(day, severity)})
+    return upserts, deletes
+
+
+def advisory_changes(state, advisory: dict, day: int) -> list[dict]:
+    upserts = []
+    for deployment in state.deployments.values():
+        installed = next((row for row in deployment["packages"]
+                          if row["package"] == advisory["package"]), None)
+        if installed is None or not inside(installed["version"], advisory["ranges"]):
+            continue
+        key = (deployment["deployment_id"], advisory["advisory_id"])
+        if key in state.exposures:
+            row = {**state.exposures[key], "version": installed["version"]}
+            if row != state.exposures[key]:
+                upserts.append(row)
+        else:
+            upserts.append({"deployment_id": deployment["deployment_id"],
+                            "advisory_id": advisory["advisory_id"],
+                            "package": advisory["package"], "version": installed["version"],
+                            "opened_day": day,
+                            "fix_by": fix_by(day, advisory["severity"])})
+    return upserts
+
+
+def view(state, row: dict) -> dict:
+    advisory = state.advisories[row["advisory_id"]]
+    return {"deployment_id": row["deployment_id"], "advisory_id": row["advisory_id"],
+            "package": row["package"], "version": row["version"],
+            "opened_day": row["opened_day"], "fix_by": row["fix_by"],
+            "exploited": advisory["exploited_day"] is not None,
+            "overdue": state.high_day > row["fix_by"]}
