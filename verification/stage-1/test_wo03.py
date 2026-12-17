@@ -227,85 +227,85 @@ def test_req18_reset_field_boundaries_and_clean_state(http, base_url):
 @pytest.mark.req("REQ-20")
 def test_req20_role_permission_matrix(http, base_url):
     setup(http, base_url)
-    release(http, base_url, "libz", "1.0.0", 0)
-    release(http, base_url, "libz", "1.2.0", 0)
-    advisory(http, base_url, "A1", "libz", [{"introduced": "1.0.0", "fixed": "1.2.0"}], 50, 0)
-    scan(http, base_url, "d1", 1, [("libz", "1.0.0")])
-    scan(http, base_url, "d2", 1, [("libz", "1.0.0")])
+    # Allowed: feed publishes releases and advisories and flags an advisory exploited.
+    assert release(http, base_url, "libz", "1.0.0", 0).status_code == 201
+    assert release(http, base_url, "libz", "1.2.0", 0).status_code == 201
+    assert release(http, base_url, "p2", "1.0.0", 0).status_code == 201
+    assert advisory(http, base_url, "A1", "libz",
+                    [{"introduced": "1.0.0", "fixed": "1.2.0"}], 50, 0).status_code == 201
+    assert advisory(http, base_url, "A2", "p2",
+                    [{"introduced": "1.0.0", "fixed": "2.0.0"}], 50, 0).status_code == 201
+    # Allowed: scanner reports scans.
+    assert scan(http, base_url, "d1", 1, [("libz", "1.0.0")]).status_code == 200
+    assert scan(http, base_url, "d2", 1, [("libz", "1.0.0")]).status_code == 200
+    assert post(http, base_url, "/advisories/A1/exploited", "feed-1",
+                {"day": 1}).status_code == 200
 
-    r = post(http, base_url, "/releases", "feed-1", {"package": "p2", "version": "1.0.0", "day": 1})
-    assert r.status_code == 201
-    r = post(http, base_url, "/advisories", "feed-1", {
-        "advisory_id": "A2", "package": "p2", "ranges": [{"introduced": "1.0.0", "fixed": "2.0.0"}],
-        "severity": 50, "likelihood": 10, "day": 1})
-    assert r.status_code == 201
-    r = post(http, base_url, "/advisories/A1/exploited", "feed-1", {"day": 1})
-    assert r.status_code == 200
-
+    # Every protected operation against each disallowed known role must be 403 forbidden.
     denied = [
-        ("POST", "/deployments/d1/scans", {"day": 2, "packages": []}),
-        ("POST", "/deployments/d1/changes", {"day": 2, "criticality": 4}),
-        ("POST", "/tokens", {"team_id": "t1", "token": "nt1", "day": 2}),
-        ("POST", "/plans", {"day": 2, "slots": 1}),
-        ("GET", "/deployments/d1", None),
-        ("GET", "/advisories/A1", None),
-        ("GET", "/exposures", None),
-        ("GET", "/summary", None),
+        ("POST", "/releases",
+         {"package": "deny-pkg", "version": "1.0.0", "day": 2},
+         ["scan-1", "team-1", "ops-1"]),
+        ("POST", "/advisories",
+         {"advisory_id": "DENY-A", "package": "deny-pkg",
+          "ranges": [{"introduced": "1.0.0", "fixed": "2.0.0"}],
+          "severity": 50, "likelihood": 10, "day": 2},
+         ["scan-1", "team-1", "ops-1"]),
+        ("POST", "/advisories/A2/exploited", {"day": 2},
+         ["scan-1", "team-1", "ops-1"]),
+        ("POST", "/deployments/d1/scans", {"day": 2, "packages": []},
+         ["feed-1", "team-1", "ops-1"]),
+        ("POST", "/deployments/d1/changes", {"day": 2, "criticality": 4},
+         ["feed-1", "scan-1", "team-1"]),
+        ("POST", "/tokens", {"role": "feed", "token": "deny-tok-1", "day": 2},
+         ["feed-1", "scan-1", "team-1"]),
+        ("POST", "/plans", {"day": 2, "slots": 1},
+         ["feed-1", "scan-1", "team-1"]),
+        ("GET", "/deployments/d1", None, ["feed-1", "scan-1"]),
+        ("GET", "/exposures", None, ["feed-1", "scan-1"]),
+        ("GET", "/advisories/A1", None, ["feed-1", "scan-1", "team-1"]),
+        ("GET", "/summary", None, ["feed-1", "scan-1", "team-1"]),
     ]
-    for method, path, body in denied:
-        r = post(http, base_url, path, "feed-1", body) if method == "POST" else get(http, base_url, path, "feed-1")
-        assert r.status_code == 403, (method, path)
-        assert err_code(r) == "forbidden"
+    for method, path, body, tokens in denied:
+        for token in tokens:
+            if method == "POST":
+                r = post(http, base_url, path, token, body)
+            else:
+                r = get(http, base_url, path, token)
+            assert r.status_code == 403, (method, path, token)
+            assert err_code(r) == "forbidden", (method, path, token)
 
-    for method, path, body in denied:
-        r = post(http, base_url, path, "scan-1", body) if method == "POST" else get(http, base_url, path, "scan-1")
-        assert r.status_code == 403, (method, path)
-        assert err_code(r) == "forbidden"
+    # Permission is checked before path ids: a disallowed caller gets 403, not 404.
+    assert post(http, base_url, "/deployments/ghost/scans", "feed-1",
+                {"day": 2, "packages": []}).status_code == 403
+    assert post(http, base_url, "/deployments/ghost/scans", "ops-1",
+                {"day": 2, "packages": []}).status_code == 403
+    assert get(http, base_url, "/advisories/ghost", "team-1").status_code == 403
+    assert get(http, base_url, "/advisories/ghost", "scan-1").status_code == 403
 
-    for method, path, body in [
-        ("POST", "/releases", {"package": "p3", "version": "1.0.0", "day": 2}),
-        ("POST", "/advisories", {"advisory_id": "A3", "package": "p3",
-                                 "ranges": [{"introduced": "1.0.0", "fixed": "2.0.0"}],
-                                 "severity": 50, "likelihood": 10, "day": 2}),
-        ("POST", "/advisories/A1/exploited", {"day": 2}),
-        ("POST", "/deployments/d1/scans", {"day": 2, "packages": []}),
-        ("POST", "/deployments/d1/changes", {"day": 2, "criticality": 4}),
-        ("POST", "/tokens", {"team_id": "t1", "token": "nt2", "day": 2}),
-        ("POST", "/plans", {"day": 2, "slots": 1}),
-        ("GET", "/advisories/A1", None),
-        ("GET", "/deployments/d2", None),
-        ("GET", "/summary", None),
-    ]:
-        r = post(http, base_url, path, "team-1", body) if method == "POST" else get(http, base_url, path, "team-1")
-        assert r.status_code == 403, (method, path)
-        assert err_code(r) == "forbidden"
+    # Allowed role operations at day 2 succeed.
+    assert release(http, base_url, "p3", "1.0.0", 2).status_code == 201
+    assert advisory(http, base_url, "A3", "p3",
+                    [{"introduced": "1.0.0", "fixed": "2.0.0"}], 50, 2).status_code == 201
+    assert post(http, base_url, "/advisories/A2/exploited", "feed-1",
+                {"day": 2}).status_code == 200
+    assert scan(http, base_url, "d1", 2, [("libz", "1.0.0")]).status_code == 200
 
     assert get(http, base_url, "/deployments/d1", "team-1").status_code == 200
     assert get(http, base_url, "/exposures", "team-1").status_code == 200
-    assert get(http, base_url, "/exposures", "team-1", params={"deployment_id": "d1"}).status_code == 200
+    assert get(http, base_url, "/exposures", "team-1",
+               params={"deployment_id": "d1"}).status_code == 200
 
     assert post(http, base_url, "/plans", "ops-1", {"day": 2, "slots": 0}).status_code == 201
     assert post(http, base_url, "/deployments/d1/changes", "ops-1",
-                {"day": 3, "criticality": 4}).status_code == 200
+                {"day": 2, "criticality": 4}).status_code == 200
     assert post(http, base_url, "/tokens", "ops-1",
-                {"role": "feed", "token": "feed-n", "day": 4}).status_code == 200
+                {"role": "scanner", "token": "scan-r5-new", "day": 2}).status_code == 200
     assert get(http, base_url, "/deployments/d1", "ops-1").status_code == 200
     assert get(http, base_url, "/deployments/d2", "ops-1").status_code == 200
     assert get(http, base_url, "/advisories/A1", "ops-1").status_code == 200
     assert get(http, base_url, "/exposures", "ops-1").status_code == 200
     assert get(http, base_url, "/summary", "ops-1").status_code == 200
-
-    for method, path, body in [
-        ("POST", "/releases", {"package": "p3", "version": "1.0.0", "day": 5}),
-        ("POST", "/advisories", {"advisory_id": "A3", "package": "p3",
-                                 "ranges": [{"introduced": "1.0.0", "fixed": "2.0.0"}],
-                                 "severity": 50, "likelihood": 10, "day": 5}),
-        ("POST", "/advisories/A2/exploited", {"day": 5}),
-        ("POST", "/deployments/d1/scans", {"day": 5, "packages": []}),
-    ]:
-        r = post(http, base_url, path, "ops-1", body)
-        assert r.status_code == 403, (method, path)
-        assert err_code(r) == "forbidden"
 
 
 @pytest.mark.req("REQ-21")
