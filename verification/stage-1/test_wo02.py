@@ -574,8 +574,12 @@ def test_req16_validation_order_first_failure_wins(http, base_url):
     assert dup_adv_stale.status_code == 409
     assert err_code(dup_adv_stale) == "stale_time"
 
-    plan_day_5 = post(http, base_url, "/plans", "ops-1", {"day": 10, "slots": 0})
-    assert plan_day_5.status_code == 201
+    plan_day_10 = post(http, base_url, "/plans", "ops-1", {"day": 10, "slots": 0})
+    assert plan_day_10.status_code == 201
+    plan_dup_same_day = post(http, base_url, "/plans", "ops-1", {"day": 10, "slots": 1})
+    assert plan_dup_same_day.status_code == 409
+    assert err_code(plan_dup_same_day) == "already_planned"
+    release(http, base_url, "tick2", "1.0.0", 11)
     plan_stale_vs_dup = post(http, base_url, "/plans", "ops-1", {"day": 10, "slots": 1})
     assert plan_stale_vs_dup.status_code == 409
     assert err_code(plan_stale_vs_dup) == "stale_time"

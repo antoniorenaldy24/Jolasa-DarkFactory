@@ -571,9 +571,13 @@ def test_req36_plan_shape_slots_bounds_repeat_day(http, base_url):
     assert thousand.status_code == 201
     assert thousand.json()["plan"]["slots"] == 1000
 
-    repeat = post(http, base_url, "/plans", "ops-1", {"day": 7, "slots": 3})
+    repeat = post(http, base_url, "/plans", "ops-1", {"day": 9, "slots": 3})
     assert repeat.status_code == 409
     assert err_code(repeat) == "already_planned"
+
+    stale_repeat = post(http, base_url, "/plans", "ops-1", {"day": 7, "slots": 3})
+    assert stale_repeat.status_code == 409
+    assert err_code(stale_repeat) == "stale_time"
 
     stale = post(http, base_url, "/plans", "ops-1", {"day": 6, "slots": 1})
     assert stale.status_code == 409
