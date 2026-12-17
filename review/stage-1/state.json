@@ -65,6 +65,11 @@
       "tree": "e743ff846d1cd6ec697da0a2e44bd63c423180b0",
       "tests": "991c3a7e70dc6666ff74a736d96317a778e31cc128016e39b1fd133e7307e482",
       "scope": "06dce36795c332a6"
+    },
+    {
+      "tree": "10f6c3a52283d2a572471a52977c8ae23c452d71",
+      "tests": "991c3a7e70dc6666ff74a736d96317a778e31cc128016e39b1fd133e7307e482",
+      "scope": "06dce36795c332a6"
     }
   ],
   "signatures": {
@@ -117,14 +122,14 @@
       "n_failed": 2
     },
     "lineage:WO-04": {
-      "k": 2,
-      "sig": "9a38e71ebc73b3d4",
+      "k": 3,
+      "sig": "3eb2dfa032df2469",
       "n_failed": 1,
       "wo": "WO-04.r1a"
     },
     "WO-04.r1a": {
-      "k": 2,
-      "sig": "9a38e71ebc73b3d4",
+      "k": 3,
+      "sig": "3eb2dfa032df2469",
       "n_failed": 1
     }
   },
@@ -143,6 +148,7 @@
     "review/stage-1/WO-03.r2a-a1.md",
     "review/stage-1/WO-04-a1.md",
     "review/stage-1/WO-04.r1a-a1.md",
-    "review/stage-1/WO-04.r1a-a2.md"
+    "review/stage-1/WO-04.r1a-a2.md",
+    "review/stage-1/WO-04.r1a-a3.md"
   ]
 }

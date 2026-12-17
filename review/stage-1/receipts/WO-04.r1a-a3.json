@@ -1,0 +1,123 @@
+{
+  "attempt": 3,
+  "commit_sha": "86634c11453ec0ec458163a459bc5a9d20bd5ff1",
+  "exit_codes": {
+    "airgap_boot": 0,
+    "diff_audit": 0,
+    "docker_build": 0,
+    "isolated_suite": 1,
+    "mutation_smoke": null,
+    "sla_probe": null,
+    "static_scan": 0
+  },
+  "gate_sha256": "bf97ece56e630c472cabfdc565954e1241a954c13af0cc5721f43a9d40e7c2ad",
+  "hmac": null,
+  "key": "S1/WO-04.r1a/A3/VERIFY",
+  "metrics": {
+    "durations_s": {
+      "airgap_boot": 1.968,
+      "diff_audit": 0.176,
+      "docker_build": 0.85,
+      "isolated_suite": 11.922,
+      "static_scan": 0.019
+    },
+    "failing_ids": [
+      "verification.stage-1.test_wo04::test_req04_plan_eligibility_constraints"
+    ],
+    "failing_reqs": [
+      "REQ-04"
+    ],
+    "failing_tests_by_req": {
+      "REQ-04": [
+        "verification/stage-1/test_wo04.py::test_req04_plan_eligibility_constraints"
+      ]
+    },
+    "mutant_details": {},
+    "mutants": {},
+    "mutation": "ok",
+    "organizer_checks_ok": true,
+    "requests_by_failing_test": {
+      "verification.stage-1.test_wo04::test_req04_plan_eligibility_constraints": 21
+    },
+    "requests_seen": 74,
+    "sla": {
+      "concurrency": 50,
+      "flaky_first": false,
+      "limit_s": 1.0,
+      "paths": [
+        "/exposures",
+        "/summary"
+      ],
+      "runs": [],
+      "skip_reason": "suite_failed",
+      "source": "state",
+      "status": "SKIPPED"
+    },
+    "structured_failures": [
+      {
+        "exc_class": "AssertionError",
+        "excerpt": "verification/stage-1/test_wo04.py:113: in test_req04_plan_eligibility_constraints\n    assert (\"d3\", \"libd\") in ids\nE   AssertionError: assert ('d3', 'libd') in [('d1', 'liba')]",
+        "has_test_frame": true,
+        "kind": "failure",
+        "message": "AssertionError: assert ('d3', 'libd') in [('d1', 'liba')]",
+        "nodeid": "verification.stage-1.test_wo04::test_req04_plan_eligibility_constraints",
+        "test_frames": [
+          "verification/stage-1/test_wo04.py:113"
+        ]
+      }
+    ],
+    "tests_failed": 1,
+    "tests_total": 37
+  },
+  "reason": "ATTEMPTS",
+  "route": "ESCALATE",
+  "run_id": "gate-1c78ea2072-t1",
+  "schema": "df.receipt/1.2",
+  "scope": [
+    "REQ-09",
+    "REQ-11",
+    "REQ-14",
+    "REQ-17",
+    "REQ-19",
+    "REQ-22",
+    "REQ-25",
+    "REQ-26",
+    "REQ-27",
+    "REQ-28",
+    "REQ-30",
+    "REQ-36",
+    "REQ-01",
+    "REQ-02",
+    "REQ-03",
+    "REQ-07",
+    "REQ-08",
+    "REQ-10",
+    "REQ-12",
+    "REQ-13",
+    "REQ-15",
+    "REQ-16",
+    "REQ-23",
+    "REQ-24",
+    "REQ-06",
+    "REQ-18",
+    "REQ-20",
+    "REQ-21",
+    "REQ-29",
+    "REQ-31",
+    "REQ-32",
+    "REQ-33",
+    "REQ-34",
+    "REQ-35",
+    "REQ-04",
+    "REQ-05",
+    "REQ-37"
+  ],
+  "scope_hash": "06dce36795c332a6",
+  "signature": "3eb2dfa032df2469",
+  "stage": 1,
+  "tests_sha256": "991c3a7e70dc6666ff74a736d96317a778e31cc128016e39b1fd133e7307e482",
+  "tests_source": "HEAD",
+  "tree_sha": "10f6c3a52283d2a572471a52977c8ae23c452d71",
+  "verdict": "REJECT",
+  "work_order": "WO-04.r1a"
+}
