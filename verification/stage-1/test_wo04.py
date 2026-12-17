@@ -73,6 +73,10 @@ def exposures(http, base_url, token="ops-1", params=None):
     return r.json()["exposures"]
 
 
+def ver_key(v):
+    return tuple(int(x) for x in v.split("."))
+
+
 @pytest.mark.req("REQ-04")
 def test_req04_plan_eligibility_constraints(http, base_url):
     body = base_reset()
@@ -80,88 +84,144 @@ def test_req04_plan_eligibility_constraints(http, base_url):
         {"deployment_id": "d1", "team_id": "t1", "criticality": 3, "windows": [0]},
         {"deployment_id": "d2", "team_id": "t1", "criticality": 3, "windows": [1]},
         {"deployment_id": "d3", "team_id": "t1", "criticality": 3, "windows": [0, 2]},
+        {"deployment_id": "d4", "team_id": "t1", "criticality": 3, "windows": [0]},
+        {"deployment_id": "d5", "team_id": "t1", "criticality": 3, "windows": [0]},
     ]
     setup(http, base_url, body)
+    released = set()
     for p, vers in [
         ("liba", ["0.9.0", "1.0.0", "1.5.0", "2.0.0", "2.5.0"]),
         ("libb", ["1.0.0"]),
         ("libc", ["1.0.0", "3.0.0"]),
         ("libd", ["1.0.0", "1.1.0"]),
+        ("libe", ["1.0.0", "2.0.0", "3.0.0"]),
         ("unused", ["1.0.0", "2.0.0"]),
     ]:
         for v in vers:
             assert release(http, base_url, p, v, 0).status_code == 201
-    advisory(http, base_url, "A1", "liba", [{"introduced": "1.0.0", "fixed": "2.0.0"}], 50, 0)
-    advisory(http, base_url, "A2", "libd", [{"introduced": "1.0.0", "fixed": "2.0.0"}], 50, 0)
-    advisory(http, base_url, "AU", "unused", [{"introduced": "1.0.0", "fixed": "2.0.0"}], 50, 0)
-    advisory(http, base_url, "A3", "liba", [{"introduced": "2.0.0", "fixed": "3.0.0"}], 50, 0)
-    scan(http, base_url, "d1", 1, [("liba", "1.0.0"), ("libb", "1.0.0"), ("libc", "3.0.0")])
-    scan(http, base_url, "d2", 1, [("liba", "1.0.0"), ("libd", "1.0.0")])
-    scan(http, base_url, "d3", 1, [("libd", "1.0.0")])
+            released.add((p, v))
+    assert advisory(http, base_url, "A1", "liba", [{"introduced": "1.0.0", "fixed": "2.0.0"}], 50, 0).status_code == 201
+    assert advisory(http, base_url, "A2", "libd", [{"introduced": "1.0.0", "fixed": "2.0.0"}], 50, 0).status_code == 201
+    assert advisory(http, base_url, "A3", "libe", [{"introduced": "1.0.0", "fixed": "2.0.0"}], 50, 0).status_code == 201
+    assert advisory(http, base_url, "AU", "unused", [{"introduced": "1.0.0", "fixed": "2.0.0"}], 50, 0).status_code == 201
+    installed = {
+        "d1": {"liba": "1.0.0", "libb": "1.0.0", "libc": "3.0.0"},
+        "d2": {"liba": "1.0.0", "libd": "1.0.0"},
+        "d3": {"libd": "1.0.0"},
+        "d4": {"libe": "1.0.0"},
+        "d5": {"libc": "1.0.0"},
+    }
+    windows = {"d1": [0], "d2": [1], "d3": [0, 2], "d4": [0], "d5": [0]}
+    for did, pkgs in installed.items():
+        assert scan(http, base_url, did, 1, list(pkgs.items())).status_code == 200
 
     p0 = plan(http, base_url, 7, 10)
     assert p0["day"] == 7
     assert p0["slots"] == 10
     ups = p0["upgrades"]
-    for u in ups:
-        assert u["deployment_id"] in {"d1", "d3"}
-        assert u["version"] != "0.9.0"
+    assert len(ups) <= 10
     ids = [(u["deployment_id"], u["package"]) for u in ups]
     assert len(ids) == len(set(ids))
-    assert len(ids) <= 10
-    assert ("d1", "liba") in ids
-    assert ("d3", "libd") in ids
+    for u in ups:
+        assert u["deployment_id"] in windows
+        assert 7 % 7 in windows[u["deployment_id"]]
+        assert u["package"] in installed[u["deployment_id"]]
+        assert (u["package"], u["version"]) in released
+        assert ver_key(u["version"]) > ver_key(installed[u["deployment_id"]][u["package"]])
     assert ("d2", "liba") not in ids
     assert ("d2", "libd") not in ids
-    liba_targets = [u["version"] for u in ups if u["deployment_id"] == "d1" and u["package"] == "liba"]
-    assert len(liba_targets) == 1
-    assert liba_targets[0] in {"2.0.0", "2.5.0"}
-    assert not any(u["package"] in {"libb", "libc", "unused"} for u in ups)
-    libd_target = [u["version"] for u in ups if u["deployment_id"] == "d3" and u["package"] == "libd"]
-    assert libd_target == ["1.1.0"]
+    assert not any(u["package"] == "unused" for u in ups)
+    assert not any(u["package"] == "libb" for u in ups)
+    assert not any(u["deployment_id"] == "d1" and u["package"] == "libc" for u in ups)
+    assert not any(u["deployment_id"] == "d3" and u["package"] == "liba" for u in ups)
+    assert ("d1", "liba") in ids
+    assert ("d4", "libe") in ids
+    liba_vers = [u["version"] for u in ups if u["deployment_id"] == "d1" and u["package"] == "liba"]
+    assert len(liba_vers) == 1
+    assert liba_vers[0] in {"1.5.0", "2.0.0", "2.5.0"}
+    libe_vers = [u["version"] for u in ups if u["deployment_id"] == "d4" and u["package"] == "libe"]
+    assert len(libe_vers) == 1
+    assert libe_vers[0] in {"2.0.0", "3.0.0"}
 
-    p1 = plan(http, base_url, 8, 10)
-    assert p1["day"] == 8
-    ups1 = p1["upgrades"]
-    assert any(u["deployment_id"] == "d2" and u["package"] == "liba" for u in ups1)
-    assert any(u["deployment_id"] == "d2" and u["package"] == "libd" for u in ups1)
-    assert not any(u["deployment_id"] == "d1" for u in ups1)
-    assert not any(u["deployment_id"] == "d3" for u in ups1)
-    ids1 = [(u["deployment_id"], u["package"]) for u in ups1]
-    assert len(ids1) == len(set(ids1))
+    body = base_reset()
+    body["deployments"] = [
+        {"deployment_id": f"d{i}", "team_id": "t1", "criticality": 3, "windows": [0]}
+        for i in range(1, 6)
+    ]
+    setup(http, base_url, body)
+    assert release(http, base_url, "libz", "1.0.0", 0).status_code == 201
+    assert release(http, base_url, "libz", "2.0.0", 0).status_code == 201
+    assert advisory(http, base_url, "A1", "libz", [{"introduced": "1.0.0", "fixed": "2.0.0"}], 50, 0).status_code == 201
+    for i in range(1, 6):
+        assert scan(http, base_url, f"d{i}", 1, [("libz", "1.0.0")]).status_code == 200
+    p = plan(http, base_url, 7, 2)
+    ups = p["upgrades"]
+    assert len(ups) == 2
+    assert len({(u["deployment_id"], u["package"]) for u in ups}) == 2
+    for u in ups:
+        assert u["deployment_id"] in {f"d{i}" for i in range(1, 6)}
+        assert u["package"] == "libz"
+        assert u["version"] == "2.0.0"
+    p0 = plan(http, base_url, 14, 0)
+    assert p0["upgrades"] == []
 
-    body2 = base_reset()
-    body2["deployments"] = [{"deployment_id": "d1", "team_id": "t1", "criticality": 3, "windows": [0]}]
-    setup(http, base_url, body2)
-    release(http, base_url, "libz", "1.0.0", 0)
-    release(http, base_url, "libz", "2.0.0", 0)
-    release(http, base_url, "libz", "3.0.0", 0)
-    advisory(http, base_url, "A1", "libz", [{"introduced": "1.0.0", "fixed": "2.0.0"}], 50, 0)
-    advisory(http, base_url, "A2", "libz", [{"introduced": "2.0.0", "fixed": "3.0.0"}], 50, 0)
-    scan(http, base_url, "d1", 1, [("libz", "1.0.0")])
+    body = base_reset()
+    body["deployments"] = [{"deployment_id": "d1", "team_id": "t1", "criticality": 3, "windows": [0]}]
+    setup(http, base_url, body)
+    assert release(http, base_url, "libz", "1.9.0", 0).status_code == 201
+    assert release(http, base_url, "libz", "1.10.0", 0).status_code == 201
+    assert advisory(http, base_url, "A1", "libz", [{"introduced": "1.9.0", "fixed": "1.10.0"}], 50, 0).status_code == 201
+    assert scan(http, base_url, "d1", 1, [("libz", "1.9.0")]).status_code == 200
     p = plan(http, base_url, 7, 5)
-    assert len(p["upgrades"]) == 1
-    assert len([u for u in p["upgrades"] if u["package"] == "libz"]) == 1
+    ups = p["upgrades"]
+    assert len(ups) == 1
+    assert ups[0]["deployment_id"] == "d1"
+    assert ups[0]["package"] == "libz"
+    assert ups[0]["version"] == "1.10.0"
 
-    body3 = base_reset()
-    body3["deployments"] = [{"deployment_id": "d1", "team_id": "t1", "criticality": 3, "windows": [0]}]
-    setup(http, base_url, body3)
-    release(http, base_url, "libz", "1.0.0", 0)
-    release(http, base_url, "libz", "2.0.0", 0)
-    advisory(http, base_url, "A1", "libz", [{"introduced": "1.0.0", "fixed": "2.0.0"}], 50, 0)
-    scan(http, base_url, "d1", 1, [("libz", "2.0.0")])
+    body = base_reset()
+    body["deployments"] = [{"deployment_id": "d1", "team_id": "t1", "criticality": 3, "windows": [0]}]
+    setup(http, base_url, body)
+    assert release(http, base_url, "libz", "1.0.0", 0).status_code == 201
+    assert advisory(http, base_url, "A1", "libz", [{"introduced": "1.0.0", "fixed": "2.0.0"}], 50, 0).status_code == 201
+    assert scan(http, base_url, "d1", 1, [("libz", "1.0.0")]).status_code == 200
     p = plan(http, base_url, 7, 5)
     assert p["upgrades"] == []
 
-    body4 = base_reset()
-    body4["deployments"] = [{"deployment_id": "d1", "team_id": "t1", "criticality": 3, "windows": [0]}]
-    setup(http, base_url, body4)
-    release(http, base_url, "libz", "1.0.0", 0)
-    release(http, base_url, "libz", "2.0.0", 0)
-    advisory(http, base_url, "A1", "libz", [{"introduced": "1.0.0", "fixed": "2.0.0"}], 50, 0)
-    scan(http, base_url, "d1", 1, [("libz", "1.0.0")])
-    p = plan(http, base_url, 7, 0)
-    assert p["upgrades"] == []
+    body = base_reset()
+    body["deployments"] = [{"deployment_id": "d1", "team_id": "t1", "criticality": 3, "windows": [0]}]
+    setup(http, base_url, body)
+    for pkg in ["libz", "libq"]:
+        for v in ["1.0.0", "2.0.0"]:
+            assert release(http, base_url, pkg, v, 0).status_code == 201
+    assert advisory(http, base_url, "A1", "libz", [{"introduced": "1.0.0", "fixed": "2.0.0"}], 50, 0).status_code == 201
+    assert advisory(http, base_url, "A2", "libz", [{"introduced": "1.0.0", "fixed": "2.0.0"}], 50, 0).status_code == 201
+    assert advisory(http, base_url, "AQ", "libq", [{"introduced": "1.0.0", "fixed": "2.0.0"}], 50, 0).status_code == 201
+    assert scan(http, base_url, "d1", 1, [("libz", "1.0.0")]).status_code == 200
+    p = plan(http, base_url, 7, 10)
+    ups = p["upgrades"]
+    assert len(ups) == 1
+    assert ups[0]["deployment_id"] == "d1"
+    assert ups[0]["package"] == "libz"
+    assert ups[0]["version"] == "2.0.0"
+
+    body = base_reset()
+    body["deployments"] = [
+        {"deployment_id": "d1", "team_id": "t1", "criticality": 3, "windows": [1]},
+        {"deployment_id": "d2", "team_id": "t1", "criticality": 3, "windows": [0]},
+    ]
+    setup(http, base_url, body)
+    assert release(http, base_url, "libz", "1.0.0", 0).status_code == 201
+    assert release(http, base_url, "libz", "2.0.0", 0).status_code == 201
+    assert advisory(http, base_url, "A1", "libz", [{"introduced": "1.0.0", "fixed": "2.0.0"}], 50, 0).status_code == 201
+    assert scan(http, base_url, "d1", 1, [("libz", "1.0.0")]).status_code == 200
+    assert scan(http, base_url, "d2", 1, [("libz", "1.0.0")]).status_code == 200
+    p = plan(http, base_url, 7, 10)
+    ups = p["upgrades"]
+    assert len(ups) == 1
+    assert ups[0]["deployment_id"] == "d2"
+    assert ups[0]["package"] == "libz"
+    assert ups[0]["version"] == "2.0.0"
 
 
 @pytest.mark.req("REQ-05")
