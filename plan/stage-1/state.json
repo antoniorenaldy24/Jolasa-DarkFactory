@@ -13,7 +13,7 @@
     "/summary"
   ],
   "ui_paths": [],
-  "current": "TESTS.r4",
+  "current": "WO-03.r1a",
   "n_wo_initial": 8,
   "icap": 8,
   "interventions": 4,
@@ -232,7 +232,7 @@
         "REQ-34",
         "REQ-35"
       ],
-      "status": "PENDING",
+      "status": "IN_PROGRESS",
       "restore": "keep",
       "accepted_sha": null,
       "parent": "WO-03"
