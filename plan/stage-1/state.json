@@ -13,10 +13,10 @@
     "/summary"
   ],
   "ui_paths": [],
-  "current": "WO-05",
+  "current": "TESTS.r8",
   "n_wo_initial": 8,
   "icap": 8,
-  "interventions": 7,
+  "interventions": 8,
   "baseline_reqs": [],
   "changed_reqs": [
     "REQ-20"
@@ -24,7 +24,8 @@
   "removed_reqs": [],
   "clarified_reqs": [],
   "retest_reqs": [
-    "REQ-04"
+    "REQ-39",
+    "REQ-40"
   ],
   "last_accepted_sha": "6fc2024612d8a67903f7cc22433ababcf08ce5f4",
   "stage_init_sha": null,
@@ -44,6 +45,7 @@
     "WO-04.r1a",
     "WO-04.r2a",
     "WO-05",
+    "WO-05.r1a",
     "WO-06",
     "WO-07",
     "WO-08"
@@ -124,7 +126,7 @@
         "REQ-39",
         "REQ-40"
       ],
-      "status": "IN_PROGRESS",
+      "status": "SUPERSEDED",
       "restore": "last_accepted",
       "accepted_sha": null,
       "parent": null
@@ -279,6 +281,17 @@
       "accepted_sha": "6fc2024612d8a67903f7cc22433ababcf08ce5f4",
       "parent": "WO-04.r1a",
       "mutation": "ok"
+    },
+    "WO-05.r1a": {
+      "reqs": [
+        "REQ-38",
+        "REQ-39",
+        "REQ-40"
+      ],
+      "status": "PENDING",
+      "restore": "keep",
+      "accepted_sha": null,
+      "parent": "WO-05"
     }
   },
   "spec_queue": [
