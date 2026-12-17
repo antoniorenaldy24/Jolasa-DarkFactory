@@ -132,6 +132,31 @@ class ServiceTests(unittest.TestCase):
         self.assertEqual(answer["deployment"]["criticality"], 5)
         self.assertEqual(answer["deployment"]["windows"], [1])
 
+    def test_reset_retires_previously_held_tokens(self):
+        self.call("POST", "/releases", self.feed,
+                  {"package": "libz", "version": "1.0.0", "day": 0})
+        self.call("POST", "/advisories", self.feed,
+                  {"advisory_id": "KEEP1", "package": "libz",
+                   "ranges": [{"introduced": "1.0.0", "fixed": None}],
+                   "severity": 75, "likelihood": 120, "day": 0})
+        replacement = {
+            "teams": [{"team_id": "t9", "token": uuid.uuid4().hex}],
+            "deployments": [],
+            "feed_token": uuid.uuid4().hex,
+            "scanner_token": uuid.uuid4().hex,
+            "ops_token": self.ops,
+        }
+        self.assertEqual(self.call("POST", "/_test/reset", body=replacement)[0], 204)
+        status, body = self.call("GET", "/advisories/KEEP1", self.ops)
+        self.assertEqual((status, body["error"]["code"]), (401, "unauthenticated"))
+
+    def test_repeat_plan_wins_over_stale_time(self):
+        for value, slots in ((7, 12), (8, 0), (9, 1000)):
+            status, _ = self.call("POST", "/plans", self.ops, {"day": value, "slots": slots})
+            self.assertEqual(status, 201)
+        status, body = self.call("POST", "/plans", self.ops, {"day": 7, "slots": 3})
+        self.assertEqual((status, body["error"]["code"]), (409, "already_planned"))
+
     def test_token_rotation_response_does_not_repeat_token(self):
         new = uuid.uuid4().hex
         status, answer = self.call("POST", "/tokens", self.ops,

@@ -50,8 +50,10 @@ class State:
             for row in body["teams"]:
                 callers.append({"token": row["token"], "caller_id": f"team:{row['team_id']}",
                                 "kind": "team", "team_id": row["team_id"]})
+            history = set(self.token_history) | {row["token"] for row in callers}
+            callers = [row for row in callers if row["token"] not in self.token_history]
             data = {"high_day": 0, "teams": body["teams"], "deployments": deployments,
-                    "callers": callers, "token_history": [r["token"] for r in callers],
+                    "callers": callers, "token_history": sorted(history),
                     "releases": [], "advisories": [], "exposures": [], "plans": []}
             self.store.reset(data)
             self._install(data)
@@ -204,9 +206,9 @@ class State:
 
     def plan(self, body: dict) -> tuple[int, dict]:
         with self.lock:
-            self._stale(body["day"])
             if body["day"] in self.plans:
                 raise conflict("already_planned", "a plan already exists for this day")
+            self._stale(body["day"])
             row = {"day": body["day"], "slots": body["slots"],
                    "upgrades": make_plan(self, body["day"], body["slots"])}
             self.store.mutate(body["day"], plans=[row])

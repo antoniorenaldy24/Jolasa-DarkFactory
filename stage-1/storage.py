@@ -87,7 +87,7 @@ class Store:
                                 [(r["token"], r["caller_id"], r["kind"], r["team_id"])
                                  for r in data["callers"]])
             self.db.executemany("INSERT INTO token_history VALUES (?)",
-                                [(r["token"],) for r in data["callers"]])
+                                [(value,) for value in data["token_history"]])
             self.db.execute("INSERT INTO meta VALUES ('high_day', '0')")
 
     def mutate(self, high_day: int, *, teams=(), deployments=(), releases=(), advisories=(),
