@@ -2,9 +2,9 @@
 from __future__ import annotations
 
 import re
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
-from errors import ApiError, not_found
+from errors import ApiError, not_found, validation
 from exposures import view as exposure_view
 from state import State
 from validation import (idempotency_key, parse_body, validate_advisory, validate_change,
@@ -41,6 +41,25 @@ class API:
         key = idempotency_key(headers.get("Idempotency-Key"))
         return self.state.invoke(caller, path, source, key, lambda: action(body))
 
+    def _exposures(self, caller: dict, target: str):
+        query = parse_qs(urlsplit(target).query, keep_blank_values=True)
+        selected = query.get("deployment_id")
+        if selected is not None and len(selected) != 1:
+            raise validation("deployment_id must appear once")
+        deployment_id = selected[0] if selected else None
+        with self.state.lock:
+            if deployment_id is not None:
+                deployment = self.state.require_deployment(deployment_id)
+                if caller["kind"] == "team" and deployment["team_id"] != caller["team_id"]:
+                    raise not_found("deployment not found")
+            rows = [exposure_view(self.state, row) for row in self.state.exposures.values()
+                    if (deployment_id is None or row["deployment_id"] == deployment_id)
+                    and (caller["kind"] == "ops" or
+                         self.state.deployments[row["deployment_id"]]["team_id"] ==
+                         caller["team_id"])]
+            rows.sort(key=lambda row: (row["deployment_id"], row["advisory_id"]))
+            return 200, {"exposures": rows, "has_more": False}
+
     def dispatch(self, method: str, target: str, headers, raw: bytes):
         path = urlsplit(target).path
         if method == "GET" and path == "/health":
@@ -67,12 +86,7 @@ class API:
         if method == "GET" and path == "/exposures":
             if caller["kind"] not in ("ops", "team"):
                 raise ApiError(403, "forbidden", "caller is not allowed to make this request")
-            with self.state.lock:
-                rows = [exposure_view(self.state, row) for row in self.state.exposures.values()
-                        if caller["kind"] == "ops" or
-                        self.state.deployments[row["deployment_id"]]["team_id"] == caller["team_id"]]
-                rows.sort(key=lambda row: (row["deployment_id"], row["advisory_id"]))
-                return 200, {"exposures": rows, "has_more": False}
+            return self._exposures(caller, target)
         match = re.fullmatch(r"/advisories/([^/]+)/exploited", path)
         if method == "POST" and match:
             self._allow(caller, "feed")

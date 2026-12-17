@@ -183,6 +183,37 @@ class SharedContractTests(unittest.TestCase):
                                    {"role": "feed", "token": self.team, "day": 1})
         self.assertEqual((status, answer["error"]["code"]), (409, "token_taken"))
 
+    def test_rotated_team_token_keeps_exposure_ownership_filter(self):
+        other = uuid.uuid4().hex
+        replacement = {
+            "teams": [{"team_id": "t1", "token": self.team},
+                      {"team_id": "t2", "token": other}],
+            "deployments": [
+                {"deployment_id": "d1", "team_id": "t1", "criticality": 3, "windows": [0]},
+                {"deployment_id": "d2", "team_id": "t2", "criticality": 3, "windows": [0]},
+            ],
+            "feed_token": self.feed, "scanner_token": self.scanner, "ops_token": self.ops,
+        }
+        self.assertEqual(self.call("POST", "/_test/reset", body=replacement)[0], 204)
+        self.assertEqual(self.release()[0], 201)
+        self.assertEqual(self.advisory()[0], 201)
+        for deployment_id in ("d1", "d2"):
+            status, _ = self.call("POST", f"/deployments/{deployment_id}/scans", self.scanner,
+                                  {"day": 0, "packages": [{"package": "libz",
+                                                           "version": "1.0.0"}]})
+            self.assertEqual(status, 200)
+        rotated = uuid.uuid4().hex
+        status, answer = self.call("POST", "/tokens", self.ops,
+                                   {"team_id": "t1", "token": rotated, "day": 1})
+        self.assertEqual(status, 200)
+        self.assertNotIn(rotated, str(answer))
+        status, answer = self.call("GET", "/exposures?deployment_id=d1", rotated)
+        self.assertEqual(status, 200)
+        self.assertEqual([row["deployment_id"] for row in answer["exposures"]], ["d1"])
+        status, answer = self.call("GET", "/exposures?deployment_id=d2", rotated)
+        self.assertEqual((status, answer["error"]["code"]), (404, "not_found"))
+        self.assertEqual(self.call("GET", "/exposures?deployment_id=d1", self.team)[0], 401)
+
     def test_repeated_rotation_invalidates_every_old_token(self):
         first, second = uuid.uuid4().hex, uuid.uuid4().hex
         for day, value in ((2, first), (3, second)):
