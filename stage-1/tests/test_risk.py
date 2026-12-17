@@ -97,7 +97,7 @@ class RiskTests(unittest.TestCase):
         self.assertEqual(self.summary()["risk"], 7560)
         self.plan(30, 0)
         self.assertEqual(self.summary(), {
-            "day": 30, "open_exposures": 4, "overdue": 0, "exploited_open": 2, "risk": 7560,
+            "day": 30, "open_exposures": 4, "overdue": 2, "exploited_open": 2, "risk": 7560,
         })
         self.plan(31, 0)
         self.assertEqual(self.summary(), {
@@ -110,6 +110,50 @@ class RiskTests(unittest.TestCase):
             with self.subTest(day=day):
                 self.assertEqual(exposure_weight(self.state, exposure, day), weight)
                 self.assertIsInstance(exposure_weight(self.state, exposure, day), int)
+
+    def test_summary_counts_every_due_exposure_on_its_fix_by_day(self):
+        replacement = copy.deepcopy(self.reset)
+        replacement["deployments"] = [
+            {"deployment_id": "d1", "team_id": "t1", "criticality": 2,
+             "windows": list(range(7))},
+            {"deployment_id": "d2", "team_id": "t2", "criticality": 5,
+             "windows": list(range(7))},
+            {"deployment_id": "d3", "team_id": "t2", "criticality": 1,
+             "windows": list(range(7))},
+        ]
+        self.assertEqual(self.call("POST", "/_test/reset", body=replacement)[0], 204)
+        self.release("1.0.0")
+        self.release("2.0.0")
+        for advisory_id, severity in (("A1", 100), ("A2", 50)):
+            status, _ = self.call("POST", "/advisories", "feed", {
+                "advisory_id": advisory_id, "package": "libz",
+                "ranges": [{"introduced": "1.0.0", "fixed": "2.0.0"}],
+                "severity": severity, "likelihood": 120, "day": 0,
+            })
+            self.assertEqual(status, 201)
+        self.scan("d1", day=1)
+        self.scan("d2", day=1)
+        status, _ = self.call("POST", "/advisories/A1/exploited", "feed", {"day": 2})
+        self.assertEqual(status, 200)
+        for day in (8, 9, 91):
+            self.scan("d1", day=day)
+        self.assertEqual(self.summary(), {
+            "day": 91, "open_exposures": 4, "overdue": 4,
+            "exploited_open": 2, "risk": 35350,
+        })
+
+    def test_backfilled_plan_does_not_rewind_highest_accepted_day(self):
+        self.release("1.0.0")
+        self.release("1.2.0")
+        self.advisory("A1", 100)
+        self.scan()
+        status, _ = self.call("POST", "/advisories/A1/exploited", "feed", {"day": 2})
+        self.assertEqual(status, 200)
+        self.assertEqual(self.plan(0, 0), {"day": 0, "slots": 0, "upgrades": []})
+        self.state.close()
+        self.state = State(Store(f"{self.temp.name}/service.db"))
+        self.api = API(self.state)
+        self.assertEqual(self.summary()["day"], 2)
 
     def test_multi_day_loss_uses_exposures_after_each_carried_out_plan(self):
         replacement = copy.deepcopy(self.reset)
