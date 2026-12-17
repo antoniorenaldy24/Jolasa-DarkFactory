@@ -111,7 +111,25 @@ class PlanTests(unittest.TestCase):
             {"deployment_id": "d2", "package": "libz", "version": "1.1.0"},
         ])
 
-    def test_underfull_plan_has_no_released_exposure_closing_target(self):
+    def test_same_day_window_upgrade_is_not_omitted_when_still_exposed(self):
+        self.install([("d1", [0]), ("d2", [1]), ("d3", [0, 2])])
+        for version in ("0.9.0", "1.0.0", "1.5.0", "2.0.0", "2.5.0"):
+            self.release("liba", version)
+        for version in ("1.0.0", "1.1.0"):
+            self.release("libd", version)
+        self.advisory("A1", "liba", "2.0.0", severity=50)
+        self.advisory("A2", "libd", "2.0.0", severity=50)
+        self.scan("d1", (("liba", "1.0.0"),), day=1)
+        self.scan("d2", (("liba", "1.0.0"), ("libd", "1.0.0")), day=1)
+        self.scan("d3", (("libd", "1.0.0"),), day=1)
+
+        plan = self.plan(7, 10)
+        self.assertEqual(plan["upgrades"], [
+            {"deployment_id": "d1", "package": "liba", "version": "2.0.0"},
+            {"deployment_id": "d3", "package": "libd", "version": "1.1.0"},
+        ])
+
+    def test_spare_slots_use_newer_targets_and_later_prefer_closing_targets(self):
         self.install([("d1", list(range(7)))])
         for name in ("liba", "libz"):
             self.release(name, "1.0.0")
@@ -119,7 +137,9 @@ class PlanTests(unittest.TestCase):
         self.advisory("A1", "liba", "2.0.0")
         self.advisory("A2", "libz", "1.1.0")
         self.scan("d1", (("liba", "1.0.0"), ("libz", "1.0.0")))
-        self.assertEqual(self.plan(0, 5)["upgrades"], [])
+        self.assertEqual(self.plan(0, 5)["upgrades"], [
+            {"deployment_id": "d1", "package": "liba", "version": "1.1.0"},
+        ])
 
         self.release("liba", "2.0.0", day=1)
         self.assertEqual(self.plan(1, 5)["upgrades"], [

@@ -1,4 +1,4 @@
-"""Deterministic starting-policy planner for daily upgrade plans."""
+"""Deterministic risk-ranked planner for daily upgrade plans."""
 from __future__ import annotations
 
 from validation import inside, version
@@ -26,19 +26,19 @@ def make_plan(state, day: int, slots: int) -> list[dict]:
                           if row["package"] == exposure["package"]), None)
         if installed is None:
             continue
-        targets = [row["version"] for row in state.releases.get(exposure["package"], {}).values()
-                   if version(row["version"]) > version(installed)
-                   and not inside(row["version"], advisory["ranges"])]
-        if targets:
-            candidates.append((exposure_weight(state, exposure, day), deployment_id,
-                               advisory_id, exposure["package"], targets))
-    candidates.sort(key=lambda row: (-row[0], row[1], row[2]))
+        newer = [row["version"] for row in state.releases.get(exposure["package"], {}).values()
+                 if version(row["version"]) > version(installed)]
+        if newer:
+            closing = [target for target in newer if not inside(target, advisory["ranges"])]
+            candidates.append((not closing, exposure_weight(state, exposure, day), deployment_id,
+                               advisory_id, exposure["package"], newer, closing))
+    candidates.sort(key=lambda row: (row[0], -row[1], row[2], row[3]))
     upgrades, used = [], set()
-    for _, deployment_id, _, name, targets in candidates:
+    for _, _, deployment_id, _, name, newer, closing in candidates:
         pair = (deployment_id, name)
         if pair in used:
             continue
-        target = min(targets, key=version)
+        target = min(closing or newer, key=version)
         upgrades.append({"deployment_id": deployment_id, "package": name, "version": target})
         used.add(pair)
         if len(upgrades) == slots:
