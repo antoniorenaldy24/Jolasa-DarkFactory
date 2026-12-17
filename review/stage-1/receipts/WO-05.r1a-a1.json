@@ -1,0 +1,166 @@
+{
+  "attempt": 1,
+  "commit_sha": "c67c88d7effa74df62a220240e168f0ae7e97d96",
+  "exit_codes": {
+    "airgap_boot": 0,
+    "diff_audit": 0,
+    "docker_build": 0,
+    "isolated_suite": 0,
+    "mutation_smoke": 0,
+    "sla_probe": 0,
+    "static_scan": 0
+  },
+  "gate_sha256": "bf97ece56e630c472cabfdc565954e1241a954c13af0cc5721f43a9d40e7c2ad",
+  "hmac": null,
+  "key": "S1/WO-05.r1a/A1/VERIFY",
+  "metrics": {
+    "durations_s": {
+      "airgap_boot": 1.951,
+      "diff_audit": 0.182,
+      "docker_build": 0.26,
+      "isolated_suite": 15.935,
+      "mutation_smoke": 6.672,
+      "static_scan": 0.021
+    },
+    "failing_ids": [],
+    "failing_reqs": [],
+    "failing_tests_by_req": {},
+    "mutant_details": {
+      "M1": {
+        "duration_s": 5.915,
+        "rc": 1,
+        "status": "killed"
+      },
+      "M2": {
+        "duration_s": 6.67,
+        "rc": 1,
+        "status": "killed"
+      },
+      "M3": {
+        "duration_s": 6.374,
+        "rc": 1,
+        "status": "killed"
+      }
+    },
+    "mutants": {
+      "M1": "killed",
+      "M2": "killed",
+      "M3": "killed"
+    },
+    "mutation": "ok",
+    "organizer_checks_ok": true,
+    "requests_by_failing_test": {},
+    "requests_seen": 117,
+    "sla": {
+      "auth_401_403": 200,
+      "concurrency": 50,
+      "flaky_first": false,
+      "limit_s": 1.0,
+      "paths": [
+        "/exposures",
+        "/summary"
+      ],
+      "runs": [
+        {
+          "by_path": {
+            "/exposures": {
+              "errors": 0,
+              "max": 0.0786,
+              "n": 100,
+              "over_limit": 0,
+              "p50": 0.0136,
+              "p99": 0.0771
+            },
+            "/summary": {
+              "errors": 0,
+              "max": 0.0791,
+              "n": 100,
+              "over_limit": 0,
+              "p50": 0.0141,
+              "p99": 0.0785
+            }
+          },
+          "errors": 0,
+          "max": 0.07910547399660572,
+          "n": 200,
+          "over_limit": 0,
+          "p50": 0.01402596099069342,
+          "p99": 0.07854742498602718
+        }
+      ],
+      "skip_reason": null,
+      "source": "state",
+      "status": "AUTH_REQUIRED",
+      "total_responses": 200
+    },
+    "structured_failures": [],
+    "tests_failed": 0,
+    "tests_total": 40,
+    "ui_audit": {
+      "console_errors": 1,
+      "external_requests": 0,
+      "has_csp": false,
+      "has_nosniff": false,
+      "interactive_controls": 0,
+      "is_html": false,
+      "mobile_overflow_px": 0,
+      "page_errors": 0,
+      "status": 401,
+      "unlabeled_inputs": 0
+    }
+  },
+  "reason": "NONE",
+  "route": "ACCEPTED",
+  "run_id": "gate-330346c583-t1",
+  "schema": "df.receipt/1.2",
+  "scope": [
+    "REQ-09",
+    "REQ-11",
+    "REQ-14",
+    "REQ-17",
+    "REQ-19",
+    "REQ-22",
+    "REQ-25",
+    "REQ-26",
+    "REQ-27",
+    "REQ-28",
+    "REQ-30",
+    "REQ-36",
+    "REQ-01",
+    "REQ-02",
+    "REQ-03",
+    "REQ-07",
+    "REQ-08",
+    "REQ-10",
+    "REQ-12",
+    "REQ-13",
+    "REQ-15",
+    "REQ-16",
+    "REQ-23",
+    "REQ-24",
+    "REQ-06",
+    "REQ-18",
+    "REQ-20",
+    "REQ-21",
+    "REQ-29",
+    "REQ-31",
+    "REQ-32",
+    "REQ-33",
+    "REQ-34",
+    "REQ-35",
+    "REQ-04",
+    "REQ-05",
+    "REQ-37",
+    "REQ-38",
+    "REQ-39",
+    "REQ-40"
+  ],
+  "scope_hash": "3520564cfe32bfaf",
+  "signature": null,
+  "stage": 1,
+  "tests_sha256": "3a373736285cfa44519239c790f2d343421df69c370c25925a4ba74802584e07",
+  "tests_source": "HEAD",
+  "tree_sha": "0309be6d9be4aa6cc06556b1110e8e1469ac6022",
+  "verdict": "ACCEPT",
+  "work_order": "WO-05.r1a"
+}
