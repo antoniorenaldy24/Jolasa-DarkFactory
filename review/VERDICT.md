@@ -1,21 +1,17 @@
 ---
 stage: 1
-work_order: WO-04.r1a
-attempt: 3
-commit_sha: 86634c11453ec0ec458163a459bc5a9d20bd5ff1
-verdict: REJECT
-route: ESCALATE
-reason: ATTEMPTS
-tests_sha256: 991c3a7e70dc6666ff74a736d96317a778e31cc128016e39b1fd133e7307e482
-exit_codes: {"airgap_boot": 0, "diff_audit": 0, "docker_build": 0, "isolated_suite": 1, "mutation_smoke": null, "sla_probe": null, "static_scan": 0}
-metrics: {"durations_s": {"airgap_boot": 1.968, "diff_audit": 0.176, "docker_build": 0.85, "isolated_suite": 11.922, "static_scan": 0.019}, "failing_reqs": ["REQ-04"], "mutant_details": {}, "mutants": {}, "mutation": "ok", "organizer_checks_ok": true, "requests_seen": 74, "tests_failed": 1, "tests_total": 37}
-receipt: review/stage-1/receipts/WO-04.r1a-a3.json
+work_order: WO-04.r2a
+attempt: 1
+commit_sha: 6fc2024612d8a67903f7cc22433ababcf08ce5f4
+verdict: ACCEPT
+route: ACCEPTED
+reason: NONE
+tests_sha256: 92e59de9f2308bef06f1922fdd5ebca08f8435c100cc5947795054a0e3e95a4e
+exit_codes: {"airgap_boot": 0, "diff_audit": 0, "docker_build": 0, "isolated_suite": 0, "mutation_smoke": 0, "sla_probe": 0, "static_scan": 0}
+metrics: {"durations_s": {"airgap_boot": 1.77, "diff_audit": 0.198, "docker_build": 0.265, "isolated_suite": 13.088, "mutation_smoke": 6.021, "static_scan": 0.02}, "failing_reqs": [], "mutant_details": {"M1": {"duration_s": 5.462, "rc": 1, "status": "killed"}, "M2": {"duration_s": 5.726, "rc": 1, "status": "killed"}, "M3": {"duration_s": 6.018, "rc": 1, "status": "killed"}}, "mutants": {"M1": "killed", "M2": "killed", "M3": "killed"}, "mutation": "ok", "organizer_checks_ok": true, "requests_seen": 118, "tests_failed": 0, "tests_total": 37, "ui_audit": {"console_errors": 1, "external_requests": 0, "has_csp": false, "has_nosniff": false, "interactive_controls": 0, "is_html": false, "mobile_overflow_px": 0, "page_errors": 0, "status": 401, "unlabeled_inputs": 0}}
+receipt: review/stage-1/receipts/WO-04.r2a-a1.json
 ---
 
 ## DEFECTS
 
-1. **REQ-04** — Plan omits an eligible deployment/package upgrade.
-   - Repro (black box): reset with d1(windows [0]), d2(windows [1]), d3(windows [0,2]); releases liba 0.9.0/1.0.0/1.5.0/2.0.0/2.5.0, libb 1.0.0, libc 1.0.0/3.0.0, libd 1.0.0/1.1.0, unused 1.0.0/2.0.0; advisories A1 liba [1.0.0,2.0.0), A2 libd [1.0.0,2.0.0), A3 liba [2.0.0,3.0.0), AU unused; scans on day 1: d1=[liba 1.0.0,libb 1.0.0,libc 3.0.0], d2=[liba 1.0.0,libd 1.0.0], d3=[libd 1.0.0]. Then `POST /plans {"day":7,"slots":10}` as ops.
-   - Expected: day 7 matches window 0, so d3 is eligible and the plan contains `("d3","libd")` upgraded to released newer version 1.1.0 (along with d1's liba upgrade).
-   - Actual: plan contains only `[("d1","liba")]`; d3/libd is missing.
-   - Gate output: `test_wo04::test_req04_plan_eligibility_constraints (line 113): AssertionError: assert ('d3', 'libd') in [('d1', 'liba')]`
+none
