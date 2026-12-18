@@ -1,0 +1,181 @@
+{
+  "attempt": 2,
+  "commit_sha": "268205b1f017159882e094951a0e46cb83de56bb",
+  "exit_codes": {
+    "airgap_boot": 0,
+    "diff_audit": 0,
+    "docker_build": 0,
+    "isolated_suite": 1,
+    "mutation_smoke": null,
+    "sla_probe": null,
+    "static_scan": 0
+  },
+  "gate_sha256": "bf97ece56e630c472cabfdc565954e1241a954c13af0cc5721f43a9d40e7c2ad",
+  "hmac": null,
+  "key": "S4/WO-02.r1a/A2/VERIFY",
+  "metrics": {
+    "durations_s": {
+      "airgap_boot": 1.935,
+      "diff_audit": 0.18,
+      "docker_build": 3.19,
+      "isolated_suite": 37.33,
+      "static_scan": 0.077
+    },
+    "failing_ids": [
+      "verification.stage-3.test_wo02::test_req33_via_cycles_unmet_ranges_dangling_requires_ordering_and_ecosystem_isolation",
+      "verification.stage-4.test_wo02::test_req29_deployment_as_of_reconstruction_settings_packages_and_last_scan",
+      "verification.stage-4.test_wo02::test_req32_exposure_lifetime_opened_day_recurrence_and_same_day_events"
+    ],
+    "failing_reqs": [
+      "REQ-29",
+      "REQ-32",
+      "REQ-33"
+    ],
+    "failing_tests_by_req": {
+      "REQ-29": [
+        "verification/stage-4/test_wo02.py::test_req29_deployment_as_of_reconstruction_settings_packages_and_last_scan"
+      ],
+      "REQ-32": [
+        "verification/stage-4/test_wo02.py::test_req32_exposure_lifetime_opened_day_recurrence_and_same_day_events"
+      ],
+      "REQ-33": [
+        "verification/stage-3/test_wo02.py::test_req33_via_cycles_unmet_ranges_dangling_requires_ordering_and_ecosystem_isolation"
+      ]
+    },
+    "mutant_details": {},
+    "mutants": {},
+    "mutation": "ok",
+    "organizer_checks_ok": true,
+    "requests_by_failing_test": {
+      "verification.stage-3.test_wo02::test_req33_via_cycles_unmet_ranges_dangling_requires_ordering_and_ecosystem_isolation": 33,
+      "verification.stage-4.test_wo02::test_req29_deployment_as_of_reconstruction_settings_packages_and_last_scan": 26,
+      "verification.stage-4.test_wo02::test_req32_exposure_lifetime_opened_day_recurrence_and_same_day_events": 41
+    },
+    "requests_seen": 177,
+    "sla": {
+      "concurrency": 50,
+      "flaky_first": false,
+      "limit_s": 1.0,
+      "paths": [
+        "/exposures",
+        "/summary"
+      ],
+      "runs": [],
+      "skip_reason": "suite_failed",
+      "source": "state",
+      "status": "SKIPPED"
+    },
+    "structured_failures": [
+      {
+        "exc_class": "AssertionError",
+        "excerpt": "py:268: in test_req33_via_cycles_unmet_ranges_dangling_requires_ordering_and_ecosystem_isolation\n    assert set(row.keys()) \u003d\u003d fields\nE   AssertionError: assert {'accepted_un...'fix_by', ...} \u003d\u003d {'advisory_id...ned_day', ...}\nE     \nE     Extra items in the left set:\nE     'accepted_until'\nE     Use -v to get more diff",
+        "has_test_frame": true,
+        "kind": "failure",
+        "message": "AssertionError: assert {'accepted_un...'fix_by', ...} \u003d\u003d {'advisory_id...ned_day', ...}\n  \n  Extra items in the left set:\n  'accepted_until'\n  Use -v to get more diff",
+        "nodeid": "verification.stage-3.test_wo02::test_req33_via_cycles_unmet_ranges_dangling_requires_ordering_and_ecosystem_isolation",
+        "test_frames": [
+          "verification/stage-3/test_wo02.py:268"
+        ]
+      },
+      {
+        "exc_class": "AssertionError",
+        "excerpt": "verification/stage-4/test_wo02.py:388: in test_req29_deployment_as_of_reconstruction_settings_packages_and_last_scan\n    assert resp.status_code \u003d\u003d 422\nE   assert 200 \u003d\u003d 422\nE    +  where 200 \u003d <Response [200]>.status_code",
+        "has_test_frame": true,
+        "kind": "failure",
+        "message": "assert 200 \u003d\u003d 422\n +  where 200 \u003d <Response [200]>.status_code",
+        "nodeid": "verification.stage-4.test_wo02::test_req29_deployment_as_of_reconstruction_settings_packages_and_last_scan",
+        "test_frames": [
+          "verification/stage-4/test_wo02.py:388"
+        ]
+      },
+      {
+        "exc_class": "AssertionError",
+        "excerpt": "rification/stage-4/test_wo02.py:444: in test_req32_exposure_lifetime_opened_day_recurrence_and_same_day_events\n    assert (\"d1\", \"A3\") in exposures_at(http, base_url, 15)\nE   AssertionError: assert ('d1', 'A3') in {}\nE    +  where {} \u003d exposures_at(<df_req._TimedSession object at 0x72856ffff500>, 'http://sut:8080', 15)",
+        "has_test_frame": true,
+        "kind": "failure",
+        "message": "AssertionError: assert ('d1', 'A3') in {}\n +  where {} \u003d exposures_at(<df_req._TimedSession object at 0x72856ffff500>, 'http://sut:8080', 15)",
+        "nodeid": "verification.stage-4.test_wo02::test_req32_exposure_lifetime_opened_day_recurrence_and_same_day_events",
+        "test_frames": [
+          "verification/stage-4/test_wo02.py:444"
+        ]
+      }
+    ],
+    "tests_failed": 3,
+    "tests_total": 67
+  },
+  "reason": "NONE",
+  "route": "REPAIR",
+  "run_id": "gate-639af7b6ff-t1",
+  "schema": "df.receipt/1.2",
+  "scope": [
+    "REQ-01",
+    "REQ-04",
+    "REQ-07",
+    "REQ-08",
+    "REQ-10",
+    "REQ-11",
+    "REQ-12",
+    "REQ-13",
+    "REQ-14",
+    "REQ-15",
+    "REQ-16",
+    "REQ-17",
+    "REQ-18",
+    "REQ-19",
+    "REQ-21",
+    "REQ-22",
+    "REQ-23",
+    "REQ-24",
+    "REQ-25",
+    "REQ-30",
+    "REQ-31",
+    "REQ-33",
+    "REQ-34",
+    "REQ-36",
+    "REQ-40",
+    "REQ-42",
+    "REQ-43",
+    "REQ-46",
+    "REQ-47",
+    "REQ-48",
+    "REQ-49",
+    "REQ-50",
+    "REQ-51",
+    "REQ-52",
+    "REQ-53",
+    "REQ-54",
+    "REQ-55",
+    "REQ-56",
+    "REQ-57",
+    "REQ-58",
+    "REQ-59",
+    "REQ-60",
+    "REQ-61",
+    "REQ-62",
+    "REQ-63",
+    "REQ-64",
+    "REQ-09",
+    "REQ-20",
+    "REQ-26",
+    "REQ-27",
+    "REQ-28",
+    "REQ-41",
+    "REQ-65",
+    "REQ-66",
+    "REQ-68",
+    "REQ-02",
+    "REQ-03",
+    "REQ-06",
+    "REQ-29",
+    "REQ-32",
+    "REQ-67"
+  ],
+  "scope_hash": "56b7c07d1bcaab1d",
+  "signature": "666322f1e5dcb9de",
+  "stage": 4,
+  "tests_sha256": "3c78d9e675335d63edcc7d0c74be3cd412264c4459cc22348ddc451b0eea101c",
+  "tests_source": "HEAD",
+  "tree_sha": "4d8070a718364c3d08515cad3d7c13f3d9467e0e",
+  "verdict": "REJECT",
+  "work_order": "WO-02.r1a"
+}
