@@ -15,10 +15,10 @@
   "ui_paths": [
     "/dashboard"
   ],
-  "current": "WO-02",
+  "current": "TESTS.r19",
   "n_wo_initial": 6,
   "icap": 12,
-  "interventions": 1,
+  "interventions": 2,
   "baseline_reqs": [
     "REQ-01",
     "REQ-04",
@@ -90,12 +90,12 @@
     "REQ-68"
   ],
   "removed_reqs": [],
-  "clarified_reqs": [
-    "REQ-41",
-    "REQ-68",
-    "REQ-16"
+  "clarified_reqs": [],
+  "retest_reqs": [
+    "REQ-02",
+    "REQ-29",
+    "REQ-32"
   ],
-  "retest_reqs": [],
   "last_accepted_sha": "7d63e20292ae0fac921b264d22be8f2c68800db5",
   "stage_init_sha": "80e5bb0f68721dca8815c15c0c6ef3d73a42dc92",
   "dispatch_message_id": "queue-stage-4",
@@ -105,6 +105,7 @@
     "WO-01",
     "WO-01.r1a",
     "WO-02",
+    "WO-02.r1a",
     "WO-03",
     "WO-04",
     "WO-05",
@@ -137,7 +138,7 @@
         "REQ-32",
         "REQ-67"
       ],
-      "status": "IN_PROGRESS",
+      "status": "SUPERSEDED",
       "restore": "last_accepted",
       "accepted_sha": null,
       "parent": null
@@ -200,6 +201,20 @@
       "accepted_sha": "7d63e20292ae0fac921b264d22be8f2c68800db5",
       "parent": "WO-01",
       "mutation": "ok"
+    },
+    "WO-02.r1a": {
+      "reqs": [
+        "REQ-02",
+        "REQ-03",
+        "REQ-06",
+        "REQ-29",
+        "REQ-32",
+        "REQ-67"
+      ],
+      "status": "PENDING",
+      "restore": "keep",
+      "accepted_sha": null,
+      "parent": "WO-02"
     }
   },
   "spec_queue": [],
