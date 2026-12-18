@@ -5,6 +5,7 @@ import uuid
 
 from api import API
 from errors import ApiError
+from planner import _allocate, starting_plan
 from state import State
 from storage import Store
 from validation import version
@@ -22,6 +23,8 @@ class PlanRuleTests(unittest.TestCase):
                 {"deployment_id": "d1", "team_id": "t1", "criticality": 3,
                  "windows": list(range(7))},
                 {"deployment_id": "d2", "team_id": "t1", "criticality": 3,
+                 "windows": list(range(7))},
+                {"deployment_id": "d3", "team_id": "t1", "criticality": 3,
                  "windows": list(range(7))},
             ],
             "feed_token": self.tokens["feed"], "scanner_token": self.tokens["scanner"],
@@ -83,6 +86,49 @@ class PlanRuleTests(unittest.TestCase):
         slots = {("heron", row["package"], version(row["version"], "heron"))
                  for row in upgrades}
         self.assertEqual(len(slots), 1)
+
+    def test_shared_slot_uses_greatest_aggregate_gain(self):
+        def option(deployment_id, value, target):
+            upgrade = {"deployment_id": deployment_id, "ecosystem": "heron",
+                       "package": "libz", "version": target}
+            return value, 0, version(target, "heron"), upgrade
+
+        candidates = {}
+        for deployment_id, first, second in (("d1", 100, 80), ("d2", 10, 60),
+                                             ("d3", 10, 60)):
+            identity = (deployment_id, "heron", "libz")
+            one, two = option(deployment_id, first, "2.0"), option(deployment_id, second, "3.0")
+            candidates[identity] = {
+                ("shared", "heron", "libz", version("2.0", "heron")): one,
+                ("shared", "heron", "libz", version("3.0", "heron")): two,
+            }
+
+        upgrades = _allocate(candidates, 1)
+        self.assertEqual([(row["deployment_id"], row["version"]) for row in upgrades],
+                         [("d1", "3.0"), ("d2", "3.0"), ("d3", "3.0")])
+
+    def test_starting_policy_skips_unavailable_slot_and_keeps_released_text(self):
+        for value in ("1.0", "1.5", "0!2.0.0", "3.0"):
+            self.release(value)
+        self.advisory("A1", [("1.0", "1.5")], 100)
+        self.advisory("A2", [("1.5", "3.0")], 90)
+        self.scan("d1", "1.0")
+        self.scan("d2", "1.5")
+        self.scan("d3", "1.0")
+        status, _ = self.call("POST", "/deployments/d3/changes", "ops",
+                              {"day": 0, "criticality": 1})
+        self.assertEqual(status, 200)
+        status, _ = self.call("POST", "/yanks", "feed", {
+            "ecosystem": "heron", "package": "libz", "version": "1.5", "day": 1})
+        self.assertEqual(status, 200)
+
+        upgrades = starting_plan(self.state, 1, 1)
+        self.assertEqual(upgrades, [
+            {"deployment_id": "d1", "ecosystem": "heron", "package": "libz",
+             "version": "0!2.0.0"},
+            {"deployment_id": "d3", "ecosystem": "heron", "package": "libz",
+             "version": "0!2.0.0"},
+        ])
 
     def test_freezes_are_inclusive_overlapping_and_separate(self):
         for value in ("1.0", "2.0"):
