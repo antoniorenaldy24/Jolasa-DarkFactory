@@ -1,0 +1,280 @@
+{
+  "attempt": 1,
+  "commit_sha": "ec09149724d50730862c6b0c98145a2d067a18e5",
+  "exit_codes": {
+    "airgap_boot": 0,
+    "diff_audit": 0,
+    "docker_build": 0,
+    "isolated_suite": 1,
+    "mutation_smoke": null,
+    "sla_probe": null,
+    "static_scan": 0
+  },
+  "gate_sha256": "bf97ece56e630c472cabfdc565954e1241a954c13af0cc5721f43a9d40e7c2ad",
+  "hmac": null,
+  "key": "S2/WO-05/A1/VERIFY",
+  "metrics": {
+    "durations_s": {
+      "airgap_boot": 2.033,
+      "diff_audit": 0.147,
+      "docker_build": 1.542,
+      "isolated_suite": 77.438,
+      "static_scan": 0.042
+    },
+    "failing_ids": [
+      "verification.stage-2.test_wo05::test_req58_dashboard_served_without_token_same_host_and_testids",
+      "verification.stage-2.test_wo05::test_req59_open_error_visibility_and_refresh_retains_token_and_filter",
+      "verification.stage-2.test_wo05::test_req59_open_error_visibility_and_refresh_retains_token_and_filter",
+      "verification.stage-2.test_wo05::test_req60_summary_fields_match_api_as_plain_decimals",
+      "verification.stage-2.test_wo05::test_req60_summary_fields_match_api_as_plain_decimals",
+      "verification.stage-2.test_wo05::test_req61_ecosystem_select_options_and_filtering",
+      "verification.stage-2.test_wo05::test_req61_ecosystem_select_options_and_filtering",
+      "verification.stage-2.test_wo05::test_req62_exposure_rows_first_50_order_fields_and_state_precedence",
+      "verification.stage-2.test_wo05::test_req62_exposure_rows_first_50_order_fields_and_state_precedence",
+      "verification.stage-2.test_wo05::test_req63_no_fleet_visible_before_successful_open",
+      "verification.stage-2.test_wo05::test_req63_no_fleet_visible_before_successful_open"
+    ],
+    "failing_reqs": [
+      "REQ-58",
+      "REQ-59",
+      "REQ-60",
+      "REQ-61",
+      "REQ-62",
+      "REQ-63"
+    ],
+    "failing_tests_by_req": {
+      "REQ-58": [
+        "verification/stage-2/test_wo05.py::test_req58_dashboard_served_without_token_same_host_and_testids"
+      ],
+      "REQ-59": [
+        "verification/stage-2/test_wo05.py::test_req59_open_error_visibility_and_refresh_retains_token_and_filter"
+      ],
+      "REQ-60": [
+        "verification/stage-2/test_wo05.py::test_req60_summary_fields_match_api_as_plain_decimals"
+      ],
+      "REQ-61": [
+        "verification/stage-2/test_wo05.py::test_req61_ecosystem_select_options_and_filtering"
+      ],
+      "REQ-62": [
+        "verification/stage-2/test_wo05.py::test_req62_exposure_rows_first_50_order_fields_and_state_precedence"
+      ],
+      "REQ-63": [
+        "verification/stage-2/test_wo05.py::test_req63_no_fleet_visible_before_successful_open"
+      ]
+    },
+    "mutant_details": {},
+    "mutants": {},
+    "mutation": "ok",
+    "organizer_checks_ok": true,
+    "requests_by_failing_test": {
+      "verification.stage-2.test_wo05::test_req58_dashboard_served_without_token_same_host_and_testids": 77,
+      "verification.stage-2.test_wo05::test_req59_open_error_visibility_and_refresh_retains_token_and_filter": 76,
+      "verification.stage-2.test_wo05::test_req60_summary_fields_match_api_as_plain_decimals": 77,
+      "verification.stage-2.test_wo05::test_req61_ecosystem_select_options_and_filtering": 76,
+      "verification.stage-2.test_wo05::test_req62_exposure_rows_first_50_order_fields_and_state_precedence": 78,
+      "verification.stage-2.test_wo05::test_req63_no_fleet_visible_before_successful_open": 76
+    },
+    "requests_seen": 460,
+    "sla": {
+      "concurrency": 50,
+      "flaky_first": false,
+      "limit_s": 1.0,
+      "paths": [
+        "/exposures",
+        "/summary"
+      ],
+      "runs": [],
+      "skip_reason": "suite_failed",
+      "source": "state",
+      "status": "SKIPPED"
+    },
+    "structured_failures": [
+      {
+        "exc_class": "Failed",
+        "excerpt": "/df-plugins/df_req.py:665: in page\n    pytest.fail(f\"PAGE_ERROR: {', '.join(page_errs[:5])}\")\nE   Failed: PAGE_ERROR: Invalid or unexpected token",
+        "has_test_frame": false,
+        "kind": "setup_error",
+        "message": "failed on teardown with \"Failed: PAGE_ERROR: Invalid or unexpected token\"",
+        "nodeid": "verification.stage-2.test_wo05::test_req58_dashboard_served_without_token_same_host_and_testids",
+        "test_frames": []
+      },
+      {
+        "exc_class": "AssertionError",
+        "excerpt": "/test_wo05.py:198: in test_req63_no_fleet_visible_before_successful_open\n    wait_for(lambda: page.locator('[data-testid\u003d\"dashboard-error\"]').is_visible())\nverification/stage-2/test_wo05.py:100: in wait_for\n    raise AssertionError(\"condition not met before timeout\")\nE   AssertionError: condition not met before timeout",
+        "has_test_frame": true,
+        "kind": "failure",
+        "message": "AssertionError: condition not met before timeout",
+        "nodeid": "verification.stage-2.test_wo05::test_req63_no_fleet_visible_before_successful_open",
+        "test_frames": [
+          "verification/stage-2/test_wo05.py:198",
+          "verification/stage-2/test_wo05.py:100"
+        ]
+      },
+      {
+        "exc_class": "Failed",
+        "excerpt": "/df-plugins/df_req.py:665: in page\n    pytest.fail(f\"PAGE_ERROR: {', '.join(page_errs[:5])}\")\nE   Failed: PAGE_ERROR: Invalid or unexpected token",
+        "has_test_frame": false,
+        "kind": "setup_error",
+        "message": "failed on teardown with \"Failed: PAGE_ERROR: Invalid or unexpected token\"",
+        "nodeid": "verification.stage-2.test_wo05::test_req63_no_fleet_visible_before_successful_open",
+        "test_frames": []
+      },
+      {
+        "exc_class": "AssertionError",
+        "excerpt": "in test_req59_open_error_visibility_and_refresh_retains_token_and_filter\n    wait_for(lambda: page.locator('[data-testid\u003d\"dashboard-error\"]').is_visible())\nverification/stage-2/test_wo05.py:100: in wait_for\n    raise AssertionError(\"condition not met before timeout\")\nE   AssertionError: condition not met before timeout",
+        "has_test_frame": true,
+        "kind": "failure",
+        "message": "AssertionError: condition not met before timeout",
+        "nodeid": "verification.stage-2.test_wo05::test_req59_open_error_visibility_and_refresh_retains_token_and_filter",
+        "test_frames": [
+          "verification/stage-2/test_wo05.py:207",
+          "verification/stage-2/test_wo05.py:100"
+        ]
+      },
+      {
+        "exc_class": "Failed",
+        "excerpt": "/df-plugins/df_req.py:665: in page\n    pytest.fail(f\"PAGE_ERROR: {', '.join(page_errs[:5])}\")\nE   Failed: PAGE_ERROR: Invalid or unexpected token",
+        "has_test_frame": false,
+        "kind": "setup_error",
+        "message": "failed on teardown with \"Failed: PAGE_ERROR: Invalid or unexpected token\"",
+        "nodeid": "verification.stage-2.test_wo05::test_req59_open_error_visibility_and_refresh_retains_token_and_filter",
+        "test_frames": []
+      },
+      {
+        "exc_class": "AssertionError",
+        "excerpt": "ummary_fields_match_api_as_plain_decimals\n    wait_open(page)\nverification/stage-2/test_wo05.py:120: in wait_open\n    wait_for(lambda: fleet_visible(page))\nverification/stage-2/test_wo05.py:100: in wait_for\n    raise AssertionError(\"condition not met before timeout\")\nE   AssertionError: condition not met before timeout",
+        "has_test_frame": true,
+        "kind": "failure",
+        "message": "AssertionError: condition not met before timeout",
+        "nodeid": "verification.stage-2.test_wo05::test_req60_summary_fields_match_api_as_plain_decimals",
+        "test_frames": [
+          "verification/stage-2/test_wo05.py:251",
+          "verification/stage-2/test_wo05.py:120",
+          "verification/stage-2/test_wo05.py:100"
+        ]
+      },
+      {
+        "exc_class": "Failed",
+        "excerpt": "/df-plugins/df_req.py:665: in page\n    pytest.fail(f\"PAGE_ERROR: {', '.join(page_errs[:5])}\")\nE   Failed: PAGE_ERROR: Invalid or unexpected token",
+        "has_test_frame": false,
+        "kind": "setup_error",
+        "message": "failed on teardown with \"Failed: PAGE_ERROR: Invalid or unexpected token\"",
+        "nodeid": "verification.stage-2.test_wo05::test_req60_summary_fields_match_api_as_plain_decimals",
+        "test_frames": []
+      },
+      {
+        "exc_class": "AssertionError",
+        "excerpt": "61_ecosystem_select_options_and_filtering\n    wait_open(page)\nverification/stage-2/test_wo05.py:120: in wait_open\n    wait_for(lambda: fleet_visible(page))\nverification/stage-2/test_wo05.py:100: in wait_for\n    raise AssertionError(\"condition not met before timeout\")\nE   AssertionError: condition not met before timeout",
+        "has_test_frame": true,
+        "kind": "failure",
+        "message": "AssertionError: condition not met before timeout",
+        "nodeid": "verification.stage-2.test_wo05::test_req61_ecosystem_select_options_and_filtering",
+        "test_frames": [
+          "verification/stage-2/test_wo05.py:278",
+          "verification/stage-2/test_wo05.py:120",
+          "verification/stage-2/test_wo05.py:100"
+        ]
+      },
+      {
+        "exc_class": "Failed",
+        "excerpt": "/df-plugins/df_req.py:665: in page\n    pytest.fail(f\"PAGE_ERROR: {', '.join(page_errs[:5])}\")\nE   Failed: PAGE_ERROR: Invalid or unexpected token",
+        "has_test_frame": false,
+        "kind": "setup_error",
+        "message": "failed on teardown with \"Failed: PAGE_ERROR: Invalid or unexpected token\"",
+        "nodeid": "verification.stage-2.test_wo05::test_req61_ecosystem_select_options_and_filtering",
+        "test_frames": []
+      },
+      {
+        "exc_class": "AssertionError",
+        "excerpt": "irst_50_order_fields_and_state_precedence\n    wait_open(page)\nverification/stage-2/test_wo05.py:120: in wait_open\n    wait_for(lambda: fleet_visible(page))\nverification/stage-2/test_wo05.py:100: in wait_for\n    raise AssertionError(\"condition not met before timeout\")\nE   AssertionError: condition not met before timeout",
+        "has_test_frame": true,
+        "kind": "failure",
+        "message": "AssertionError: condition not met before timeout",
+        "nodeid": "verification.stage-2.test_wo05::test_req62_exposure_rows_first_50_order_fields_and_state_precedence",
+        "test_frames": [
+          "verification/stage-2/test_wo05.py:310",
+          "verification/stage-2/test_wo05.py:120",
+          "verification/stage-2/test_wo05.py:100"
+        ]
+      }
+    ],
+    "tests_failed": 11,
+    "tests_total": 75
+  },
+  "reason": "NONE",
+  "route": "REPAIR",
+  "run_id": "gate-d6c516ae8f-t1",
+  "schema": "df.receipt/1.2",
+  "scope": [
+    "REQ-01",
+    "REQ-02",
+    "REQ-03",
+    "REQ-06",
+    "REQ-07",
+    "REQ-08",
+    "REQ-09",
+    "REQ-10",
+    "REQ-12",
+    "REQ-13",
+    "REQ-14",
+    "REQ-15",
+    "REQ-16",
+    "REQ-17",
+    "REQ-18",
+    "REQ-19",
+    "REQ-20",
+    "REQ-21",
+    "REQ-22",
+    "REQ-23",
+    "REQ-24",
+    "REQ-25",
+    "REQ-26",
+    "REQ-27",
+    "REQ-28",
+    "REQ-30",
+    "REQ-31",
+    "REQ-32",
+    "REQ-33",
+    "REQ-34",
+    "REQ-36",
+    "REQ-37",
+    "REQ-38",
+    "REQ-39",
+    "REQ-40",
+    "REQ-41",
+    "REQ-42",
+    "REQ-43",
+    "REQ-46",
+    "REQ-47",
+    "REQ-11",
+    "REQ-48",
+    "REQ-49",
+    "REQ-50",
+    "REQ-51",
+    "REQ-52",
+    "REQ-53",
+    "REQ-54",
+    "REQ-56",
+    "REQ-29",
+    "REQ-35",
+    "REQ-04",
+    "REQ-05",
+    "REQ-55",
+    "REQ-57",
+    "REQ-44",
+    "REQ-58",
+    "REQ-59",
+    "REQ-60",
+    "REQ-61",
+    "REQ-62",
+    "REQ-63"
+  ],
+  "scope_hash": "0c8082541df65356",
+  "signature": "f48521b64ee8511c",
+  "stage": 2,
+  "tests_sha256": "bf8c0ecff75fa1e6480975ea782858b7af117e64e277871a90430ad25b661e33",
+  "tests_source": "HEAD",
+  "tree_sha": "9a6f69850f2933f10fdd78aa041fe4a634fcb455",
+  "verdict": "REJECT",
+  "work_order": "WO-05"
+}
