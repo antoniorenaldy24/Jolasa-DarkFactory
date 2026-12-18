@@ -1,17 +1,25 @@
 ---
-stage: 2
-work_order: WO-SCORE-3
+stage: 3
+work_order: WO-01
 attempt: 1
-commit_sha: e00ac08f8da7da4d5a7e655fa2b5440cfe0d1780
-verdict: ACCEPT
-route: ACCEPTED
+commit_sha: 7eb4d392227ecb258166fb795fab78377f274ec0
+verdict: REJECT
+route: REPAIR
 reason: NONE
-tests_sha256: 68096771b677f0ca3c03f4d8dd279571e9ab1f7504d4729d0992e0b64b7ff5c6
-exit_codes: {"airgap_boot": 0, "diff_audit": 0, "docker_build": 0, "isolated_suite": 0, "mutation_smoke": 0, "sla_probe": 0, "static_scan": 0}
-metrics: {"durations_s": {"airgap_boot": 1.888, "diff_audit": 0.159, "docker_build": 20.56, "isolated_suite": 33.517, "mutation_smoke": 7.021, "static_scan": 0.048}, "failing_reqs": [], "mutant_details": {"M1": {"duration_s": 6.863, "rc": 1, "status": "killed"}, "M2": {"duration_s": 7.019, "rc": 1, "status": "killed"}, "M3": {"duration_s": 6.746, "rc": 1, "status": "killed"}}, "mutants": {"M1": "killed", "M2": "killed", "M3": "killed"}, "mutation": "ok", "organizer_checks_ok": true, "requests_seen": 2455, "tests_failed": 0, "tests_total": 71, "ui_audit": {"console_errors": 0, "external_requests": 0, "has_csp": true, "has_nosniff": true, "interactive_controls": 4, "is_html": true, "mobile_overflow_px": 0, "page_errors": 0, "status": 200, "unlabeled_inputs": 0}}
-receipt: review/stage-2/receipts/WO-SCORE-3-a1.json
+tests_sha256: d804246904a3dee008b6d8422fd4cf1ada1b6d924b3d30755be94452b0b49647
+exit_codes: {"airgap_boot": 0, "diff_audit": 0, "docker_build": 0, "isolated_suite": 1, "mutation_smoke": null, "sla_probe": null, "static_scan": 0}
+metrics: {"durations_s": {"airgap_boot": 1.701, "diff_audit": 0.09, "docker_build": 1.748, "isolated_suite": 23.367, "static_scan": 0.046}, "failing_reqs": ["REQ-64"], "mutant_details": {}, "mutants": {}, "mutation": "ok", "organizer_checks_ok": true, "requests_seen": 39, "tests_failed": 1, "tests_total": 60}
+receipt: review/stage-3/receipts/WO-01-a1.json
 ---
 
 ## DEFECTS
 
-none
+1. REQ-64 — Requirement-hold semantics not applied to plan eligibility.
+   Repro (black-box, fresh reset): release `libz` 1.0.0/1.1.0/1.2.0/1.3.0/2.0.0 (plain, day 0); release `app` 1.0.0 with `requires: [{package: "libz", range: {introduced: "1.2.0", fixed: "2.0.0"}}]`; publish advisory `A1` on `libz` `[1.0.0, 3.0.0)`; scan `d1` day 1 with `app 1.0.0` and `libz 1.0.0`; `POST /plans` `{day: 7, slots: 1}` as ops.
+   Expected: `201`, plan with one upgrade `d1` plain `libz` `1.2.0` (the oldest in-range version satisfying `app`'s requirement).
+   Actual: `201`, plan upgrades is `[]` (no upgrade offered despite `libz 1.2.0` satisfying the requirement).
+   Gate output:
+   ```
+   isolated_suite: FAIL(1)
+   [failure] test_req64_requirement_holds_absent_bounds_installed_release_and_plan_eligibility: assert 0 == 1  +  where 0 = len([])
+   ```
