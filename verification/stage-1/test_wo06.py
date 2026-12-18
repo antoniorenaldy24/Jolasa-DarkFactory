@@ -143,20 +143,20 @@ def test_req41_idempotency_key_required_on_every_mutation(http, base_url):
 
     assert release(http, base_url, "p1", "1.0.0", 0, k="a").status_code == 201
     assert release(http, base_url, "p2", "1.0.0", 0, k="b" * 200).status_code == 201
-    assert advisory(http, base_url, "A1", "libz", 0, k="a").status_code == 201
-    assert advisory(http, base_url, "A2", "libz", 0, k="b" * 200).status_code == 201
-    r = post(http, base_url, "/advisories/A1/exploited", "feed-1", {"day": 0}, k="a")
+    assert advisory(http, base_url, "A2", "libz", 0, k="c").status_code == 201
+    assert advisory(http, base_url, "A3", "libz", 0, k="d" * 200).status_code == 201
+    r = post(http, base_url, "/advisories/A1/exploited", "feed-1", {"day": 0}, k="e")
     assert r.status_code == 200
     assert r.json()["advisory"]["exploited_day"] == 0
-    assert scan(http, base_url, "d1", 0, [("libz", "1.0.0")], k="b" * 200).status_code == 200
-    assert scan(http, base_url, "d2", 0, [("libz", "1.0.0")], k="a").status_code == 200
-    assert change(http, base_url, "d1", {"day": 0, "criticality": 4}, k="b" * 200).status_code == 200
-    assert plan(http, base_url, 0, 0, k="a").status_code == 201
-    assert plan(http, base_url, 1, 0, k="b" * 200).status_code == 201
+    assert scan(http, base_url, "d1", 0, [("libz", "1.0.0")], k="f" * 200).status_code == 200
+    assert scan(http, base_url, "d2", 0, [("libz", "1.0.0")], k="g").status_code == 200
+    assert change(http, base_url, "d1", {"day": 0, "criticality": 4}, k="h" * 200).status_code == 200
+    assert plan(http, base_url, 0, 0, k="i").status_code == 201
+    assert plan(http, base_url, 1, 0, k="j" * 200).status_code == 201
     assert token_issue(http, base_url, {"role": "feed", "token": "feed-z", "day": 1},
-                       k="a").status_code == 200
+                       k="k").status_code == 200
     assert token_issue(http, base_url, {"role": "scanner", "token": "scan-z", "day": 1},
-                       k="b" * 200).status_code == 200
+                       k="l" * 200).status_code == 200
 
 
 @pytest.mark.req("REQ-42")
@@ -220,12 +220,12 @@ def test_req42_replay_refusals_scope_rotation_and_reuse(http, base_url):
     assert release(http, base_url, "p3", "1.0.0", 0, k=uniq(), token="feed-1").status_code == 401
 
     k_reuse_adv = uniq()
-    r1 = advisory(http, base_url, "A2", "libz", 0, k=k_reuse_adv)
+    r1 = advisory(http, base_url, "A2", "libz", 0, k=k_reuse_adv, token="feed-n")
     assert r1.status_code == 201
-    same_key_diff_body = advisory(http, base_url, "A3", "libz", 0, k=k_reuse_adv)
+    same_key_diff_body = advisory(http, base_url, "A3", "libz", 0, k=k_reuse_adv, token="feed-n")
     assert same_key_diff_body.status_code == 409
     assert err_code(same_key_diff_body) == "idempotency_key_reuse"
-    same_key_diff_path = post(http, base_url, "/advisories/A2/exploited", "feed-1",
+    same_key_diff_path = post(http, base_url, "/advisories/A2/exploited", "feed-n",
                               {"day": 0}, k=k_reuse_adv)
     assert same_key_diff_path.status_code == 409
     assert err_code(same_key_diff_path) == "idempotency_key_reuse"
@@ -233,13 +233,13 @@ def test_req42_replay_refusals_scope_rotation_and_reuse(http, base_url):
     assert get(http, base_url, "/advisories/A2", "ops-1").json()["advisory"]["exploited_day"] is None
 
     k_refuse = uniq()
-    ref1 = release(http, base_url, "libz", "1.0.0", 0, k=k_refuse)
+    ref1 = release(http, base_url, "libz", "1.0.0", 0, k=k_refuse, token="feed-n")
     assert ref1.status_code == 409
     assert err_code(ref1) == "already_released"
-    ref2 = release(http, base_url, "libz", "1.0.0", 0, k=k_refuse)
+    ref2 = release(http, base_url, "libz", "1.0.0", 0, k=k_refuse, token="feed-n")
     assert ref2.status_code == 409
     assert ref2.json() == ref1.json()
-    ref3 = release(http, base_url, "libz", "2.0.0", 0, k=k_refuse)
+    ref3 = release(http, base_url, "libz", "2.0.0", 0, k=k_refuse, token="feed-n")
     assert ref3.status_code == 409
     assert err_code(ref3) == "idempotency_key_reuse"
 
