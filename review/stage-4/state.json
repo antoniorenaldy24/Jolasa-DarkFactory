@@ -1,0 +1,11 @@
+{
+  "schema": "df.review/1.2",
+  "stage": 4,
+  "cap": 18,
+  "repairs_sent": 0,
+  "tests_version": 1,
+  "tests_sha256": "547050faf3f493d1625deec0e61f1a88719e7dd23b57b3aff172fb6150841a8b",
+  "rejected": [],
+  "signatures": {},
+  "verdicts": []
+}

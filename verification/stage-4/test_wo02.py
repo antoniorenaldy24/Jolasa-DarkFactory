@@ -1,0 +1,439 @@
+import uuid
+
+import pytest
+
+
+def auth(token):
+    return {"Authorization": f"Bearer {token}"}
+
+
+def ikey():
+    return {"Idempotency-Key": "k-" + uuid.uuid4().hex}
+
+
+def post(http, base_url, path, token, body, key=None):
+    headers = {}
+    if token is not None:
+        headers.update(auth(token))
+    headers.update(ikey() if key is None else {"Idempotency-Key": key})
+    if body is None:
+        headers["Content-Type"] = "application/json"
+        return http.post(base_url + path, data="null", headers=headers)
+    return http.post(base_url + path, json=body, headers=headers)
+
+
+def get(http, base_url, path, token, params=None):
+    headers = auth(token) if token is not None else {}
+    return http.get(base_url + path, headers=headers, params=params)
+
+
+def reset(http, base_url, body):
+    return http.post(base_url + "/_test/reset", json=body, timeout=10)
+
+
+def base_reset():
+    return {
+        "teams": [{"team_id": "t1", "token": "team-1"},
+                  {"team_id": "t2", "token": "team-2"}],
+        "deployments": [
+            {"deployment_id": "d1", "team_id": "t1", "criticality": 3,
+             "windows": [0, 1, 2, 3, 4, 5, 6]},
+            {"deployment_id": "d2", "team_id": "t2", "criticality": 2,
+             "windows": [0, 1, 2, 3, 4, 5, 6]},
+        ],
+        "feed_token": "feed-1",
+        "scanner_token": "scan-1",
+        "ops_token": "ops-1",
+    }
+
+
+def release(http, base_url, pkg, version, day=0, ecosystem=None, key=None):
+    body = {"package": pkg, "version": version, "day": day}
+    if ecosystem is not None:
+        body["ecosystem"] = ecosystem
+    return post(http, base_url, "/releases", "feed-1", body, key=key)
+
+
+def advisory(http, base_url, aid, pkg, ranges=None, severity=50, day=0, ecosystem=None,
+             likelihood=10, key=None):
+    body = {
+        "advisory_id": aid, "package": pkg,
+        "ranges": ranges or [{"introduced": "1.0.0", "fixed": "2.0.0"}],
+        "severity": severity, "likelihood": likelihood, "day": day,
+    }
+    if ecosystem is not None:
+        body["ecosystem"] = ecosystem
+    return post(http, base_url, "/advisories", "feed-1", body, key=key)
+
+
+def scan(http, base_url, dep, day, packages, key=None):
+    entries = [{"ecosystem": e, "package": p, "version": v} for e, p, v in packages]
+    return post(http, base_url, f"/deployments/{dep}/scans", "scan-1",
+                {"day": day, "packages": entries}, key=key)
+
+
+def amend(http, base_url, aid, body, token="feed-1", key=None):
+    return post(http, base_url, f"/advisories/{aid}/amendments", token, body, key=key)
+
+
+def withdraw(http, base_url, aid, body, token="feed-1", key=None):
+    return post(http, base_url, f"/advisories/{aid}/withdrawal", token, body, key=key)
+
+
+def exploit(http, base_url, aid, body, token="feed-1", key=None):
+    return post(http, base_url, f"/advisories/{aid}/exploited", token, body, key=key)
+
+
+def accept(http, base_url, body, token="team-1", key=None):
+    return post(http, base_url, "/acceptances", token, body, key=key)
+
+
+def change(http, base_url, dep, body, token="ops-1", key=None):
+    return post(http, base_url, f"/deployments/{dep}/changes", token, body, key=key)
+
+
+def err_code(resp):
+    return resp.json()["error"]["code"]
+
+
+def dep_packages(resp):
+    return [(p["ecosystem"], p["package"], p["version"])
+            for p in resp.json()["deployment"]["packages"]]
+
+
+def exposure_map(resp):
+    return {(e["deployment_id"], e["advisory_id"]): e for e in resp.json()["exposures"]}
+
+
+def exposures_at(http, base_url, day, token="ops-1", known=None):
+    params = {"as_of": day}
+    if known is not None:
+        params["known"] = known
+    resp = get(http, base_url, "/exposures", token, params=params)
+    assert resp.status_code == 200
+    return exposure_map(resp)
+
+
+@pytest.mark.req("REQ-02")
+def test_req02_deployment_installed_software_by_moment_and_late_scans(http, base_url):
+    assert reset(http, base_url, base_reset()).status_code == 204
+    for pkg, ver, eco in [
+        ("libz", "1.0.0", "wren"), ("libz", "2.0.0", "plain"),
+        ("libz", "3.0.0", "plain"), ("alpha", "1.0.0", "heron"),
+    ]:
+        assert release(http, base_url, pkg, ver, 0, ecosystem=eco).status_code == 201
+
+    assert scan(http, base_url, "d1", 19, [
+        ("wren", "libz", "1.0.0"), ("heron", "alpha", "1.0.0")]).status_code == 200
+    assert scan(http, base_url, "d1", 10, [("plain", "libz", "3.0.0")]).status_code == 200
+    assert scan(http, base_url, "d1", 15, [("plain", "libz", "1.0.0")]).status_code == 200
+    assert scan(http, base_url, "d1", 5, [("plain", "libz", "2.0.0")]).status_code == 200
+    assert scan(http, base_url, "d1", 10, [("plain", "libz", "2.0.0")]).status_code == 200
+
+    cur = get(http, base_url, "/deployments/d1", "ops-1")
+    assert cur.status_code == 200
+    assert cur.json()["deployment"]["last_scan_day"] == 19
+    assert dep_packages(cur) == [("heron", "alpha", "1.0.0"), ("wren", "libz", "1.0.0")]
+
+    for day in [4, 5, 9, 10, 14, 15, 18, 19]:
+        r = get(http, base_url, "/deployments/d1", "ops-1", params={"as_of": day})
+        assert r.status_code == 200
+
+    r4 = get(http, base_url, "/deployments/d1", "ops-1", params={"as_of": 4})
+    assert dep_packages(r4) == []
+    assert r4.json()["deployment"]["last_scan_day"] is None
+    r5 = get(http, base_url, "/deployments/d1", "ops-1", params={"as_of": 5})
+    assert dep_packages(r5) == [("plain", "libz", "2.0.0")]
+    assert r5.json()["deployment"]["last_scan_day"] == 5
+    r9 = get(http, base_url, "/deployments/d1", "ops-1", params={"as_of": 9})
+    assert dep_packages(r9) == [("plain", "libz", "2.0.0")]
+    assert r9.json()["deployment"]["last_scan_day"] == 5
+    r10 = get(http, base_url, "/deployments/d1", "ops-1", params={"as_of": 10})
+    assert dep_packages(r10) == [("plain", "libz", "2.0.0")]
+    assert r10.json()["deployment"]["last_scan_day"] == 10
+    r14 = get(http, base_url, "/deployments/d1", "ops-1", params={"as_of": 14})
+    assert dep_packages(r14) == [("plain", "libz", "2.0.0")]
+    assert r14.json()["deployment"]["last_scan_day"] == 10
+    r15 = get(http, base_url, "/deployments/d1", "ops-1", params={"as_of": 15})
+    assert dep_packages(r15) == [("plain", "libz", "1.0.0")]
+    assert r15.json()["deployment"]["last_scan_day"] == 15
+    r18 = get(http, base_url, "/deployments/d1", "ops-1", params={"as_of": 18})
+    assert dep_packages(r18) == [("plain", "libz", "1.0.0")]
+    assert r18.json()["deployment"]["last_scan_day"] == 15
+    r19 = get(http, base_url, "/deployments/d1", "ops-1", params={"as_of": 19})
+    assert dep_packages(r19) == [("heron", "alpha", "1.0.0"), ("wren", "libz", "1.0.0")]
+    assert r19.json()["deployment"]["last_scan_day"] == 19
+
+
+@pytest.mark.req("REQ-03")
+def test_req03_exposure_membership_uses_moment_installed_and_advisory_state(http, base_url):
+    assert reset(http, base_url, base_reset()).status_code == 204
+    for v in ["1.0.0", "1.2.0", "1.5.0", "2.0.0"]:
+        assert release(http, base_url, "libz", v, 0).status_code == 201
+    assert advisory(http, base_url, "A1", "libz",
+                    [{"introduced": "1.0.0", "fixed": "1.5.0"}], severity=50, day=2).status_code == 201
+    assert scan(http, base_url, "d1", 2, [("plain", "libz", "1.2.0")]).status_code == 200
+
+    assert ("d1", "A1") not in exposures_at(http, base_url, 1)
+    at2 = exposures_at(http, base_url, 2)
+    assert ("d1", "A1") in at2
+    assert at2[("d1", "A1")]["opened_day"] == 2
+    assert at2[("d1", "A1")]["version"] == "1.2.0"
+    assert at2[("d1", "A1")]["fix_by"] == 92
+
+    assert amend(http, base_url, "A1", {"day": 4, "ranges": [
+        {"introduced": "1.0.0", "fixed": "1.2.0"}]}).status_code == 200
+    assert ("d1", "A1") in exposures_at(http, base_url, 3)
+    assert ("d1", "A1") not in exposures_at(http, base_url, 4)
+
+    assert amend(http, base_url, "A1", {"day": 6, "ranges": [
+        {"introduced": "1.0.0", "fixed": "2.0.0"}]}).status_code == 200
+    at6 = exposures_at(http, base_url, 6)
+    assert at6[("d1", "A1")]["opened_day"] == 6
+    assert at6[("d1", "A1")]["fix_by"] == 96
+
+    assert amend(http, base_url, "A1", {"day": 7, "severity": 75}).status_code == 200
+    at7 = exposures_at(http, base_url, 7)
+    assert at7[("d1", "A1")]["opened_day"] == 6
+    assert at7[("d1", "A1")]["fix_by"] == 36
+    assert exposures_at(http, base_url, 6)[("d1", "A1")]["fix_by"] == 96
+    cur = exposure_map(get(http, base_url, "/exposures", "ops-1"))
+    assert cur[("d1", "A1")]["fix_by"] == 36
+
+    assert withdraw(http, base_url, "A1", {"day": 8}).status_code == 200
+    assert ("d1", "A1") in exposures_at(http, base_url, 7)
+    assert ("d1", "A1") not in exposures_at(http, base_url, 8)
+
+    assert scan(http, base_url, "d1", 3, [("plain", "libz", "1.0.0")]).status_code == 200
+    at2b = exposures_at(http, base_url, 2)
+    assert at2b[("d1", "A1")]["version"] == "1.2.0"
+    at3 = exposures_at(http, base_url, 3)
+    assert at3[("d1", "A1")]["version"] == "1.0.0"
+    assert at3[("d1", "A1")]["opened_day"] == 2
+    assert ("d1", "A1") in exposures_at(http, base_url, 6)
+    assert ("d1", "A1") not in exposures_at(http, base_url, 8)
+
+
+@pytest.mark.req("REQ-06")
+def test_req06_fix_by_tracks_read_day_severity_amendments_and_known(http, base_url):
+    assert reset(http, base_url, base_reset()).status_code == 204
+    assert release(http, base_url, "libz", "1.0.0", 0).status_code == 201
+    assert release(http, base_url, "libz", "2.0.0", 0).status_code == 201
+    for aid, sev in [("A90", 90), ("A89", 89), ("A69", 69), ("A39", 39),
+                     ("A0", 0), ("A-PRE", 39)]:
+        assert advisory(http, base_url, aid, "libz", severity=sev, day=0).status_code == 201
+    assert amend(http, base_url, "A-PRE", {"day": 5, "severity": 90}).status_code == 200
+    assert scan(http, base_url, "d1", 10, [("plain", "libz", "1.0.0")]).status_code == 200
+
+    cur = exposure_map(get(http, base_url, "/exposures", "ops-1"))
+    expected = {"A90": 17, "A89": 40, "A69": 100, "A39": 190, "A0": 190, "A-PRE": 17}
+    for aid, fix_by in expected.items():
+        assert cur[("d1", aid)]["opened_day"] == 10
+        assert cur[("d1", aid)]["fix_by"] == fix_by
+
+    assert change(http, base_url, "d1", {"day": 11, "criticality": 5}).status_code == 200
+    after_change = exposure_map(get(http, base_url, "/exposures", "ops-1"))
+    for aid, fix_by in expected.items():
+        assert after_change[("d1", aid)]["opened_day"] == 10
+        assert after_change[("d1", aid)]["fix_by"] == fix_by
+
+    assert amend(http, base_url, "A90", {"day": 12, "severity": 69}).status_code == 200
+    at11 = exposures_at(http, base_url, 11)
+    assert at11[("d1", "A90")]["fix_by"] == 17
+    cur12 = exposure_map(get(http, base_url, "/exposures", "ops-1"))
+    assert cur12[("d1", "A90")]["fix_by"] == 100
+
+    assert amend(http, base_url, "A89", {"day": 14, "severity": 39}).status_code == 200
+    at13 = exposures_at(http, base_url, 13)
+    assert at13[("d1", "A89")]["fix_by"] == 40
+    assert at13[("d1", "A90")]["fix_by"] == 100
+    cur14 = exposure_map(get(http, base_url, "/exposures", "ops-1"))
+    assert cur14[("d1", "A89")]["fix_by"] == 190
+    assert cur14[("d1", "A90")]["fix_by"] == 100
+    assert cur14[("d1", "A69")]["fix_by"] == 100
+    assert cur14[("d1", "A39")]["fix_by"] == 190
+    assert cur14[("d1", "A0")]["fix_by"] == 190
+    assert cur14[("d1", "A-PRE")]["fix_by"] == 17
+
+    assert scan(http, base_url, "d1", 11, [("plain", "libz", "2.0.0")]).status_code == 200
+    assert ("d1", "A90") not in exposures_at(http, base_url, 11)
+    k13 = exposures_at(http, base_url, 11, known=13)
+    assert k13[("d1", "A90")]["fix_by"] == 17
+    assert k13[("d1", "A90")]["opened_day"] == 10
+    assert k13[("d1", "A89")]["fix_by"] == 40
+    assert ("d1", "A90") not in exposures_at(http, base_url, 11, known=14)
+
+
+@pytest.mark.req("REQ-29")
+def test_req29_deployment_as_of_reconstruction_settings_packages_and_last_scan(http, base_url):
+    body = base_reset()
+    body["deployments"].append({"deployment_id": "d3", "team_id": "t1",
+                                "criticality": 2, "windows": [0]})
+    assert reset(http, base_url, body).status_code == 204
+    for pkg, ver in [("libz", "1.0.0"), ("libz", "2.0.0"), ("alpha", "1.0.0")]:
+        assert release(http, base_url, pkg, ver, 0).status_code == 201
+
+    assert change(http, base_url, "d1", {"day": 20, "criticality": 5,
+                                         "windows": [0, 2, 4]}).status_code == 200
+    assert change(http, base_url, "d1", {"day": 10, "criticality": 2,
+                                         "windows": [1, 3]}).status_code == 200
+    assert scan(http, base_url, "d1", 20, [("plain", "libz", "2.0.0")]).status_code == 200
+    assert scan(http, base_url, "d1", 10, [("plain", "libz", "1.0.0")]).status_code == 200
+    assert scan(http, base_url, "d1", 10, [("plain", "alpha", "1.0.0")]).status_code == 200
+    assert change(http, base_url, "d1", {"day": 10, "criticality": 4,
+                                         "windows": [5, 6]}).status_code == 200
+
+    cur = get(http, base_url, "/deployments/d1", "ops-1")
+    assert cur.status_code == 200
+    dep = cur.json()["deployment"]
+    assert dep["criticality"] == 5
+    assert dep["windows"] == [0, 2, 4]
+    assert dep["last_scan_day"] == 20
+    assert dep_packages(cur) == [("plain", "libz", "2.0.0")]
+
+    r9 = get(http, base_url, "/deployments/d1", "ops-1", params={"as_of": 9})
+    assert r9.status_code == 200
+    d9 = r9.json()["deployment"]
+    assert d9["criticality"] == 3
+    assert d9["windows"] == [0, 1, 2, 3, 4, 5, 6]
+    assert d9["last_scan_day"] is None
+    assert dep_packages(r9) == []
+
+    r10 = get(http, base_url, "/deployments/d1", "ops-1", params={"as_of": 10})
+    assert r10.status_code == 200
+    d10 = r10.json()["deployment"]
+    assert d10["criticality"] == 4
+    assert d10["windows"] == [5, 6]
+    assert d10["last_scan_day"] == 10
+    assert dep_packages(r10) == [("plain", "alpha", "1.0.0")]
+
+    r15 = get(http, base_url, "/deployments/d1", "ops-1", params={"as_of": 15})
+    assert r15.status_code == 200
+    d15 = r15.json()["deployment"]
+    assert d15["criticality"] == 4
+    assert d15["windows"] == [5, 6]
+    assert d15["last_scan_day"] == 10
+    assert dep_packages(r15) == [("plain", "alpha", "1.0.0")]
+
+    r20 = get(http, base_url, "/deployments/d1", "ops-1", params={"as_of": 20})
+    assert r20.status_code == 200
+    d20 = r20.json()["deployment"]
+    assert d20["criticality"] == 5
+    assert d20["windows"] == [0, 2, 4]
+    assert d20["last_scan_day"] == 20
+    assert dep_packages(r20) == [("plain", "libz", "2.0.0")]
+
+    d3 = get(http, base_url, "/deployments/d3", "team-1")
+    assert d3.status_code == 200
+    assert d3.json()["deployment"]["criticality"] == 2
+    assert d3.json()["deployment"]["windows"] == [0]
+    assert d3.json()["deployment"]["last_scan_day"] is None
+    assert dep_packages(d3) == []
+
+    for token in ["team-1", "team-2"]:
+        hidden = get(http, base_url, "/deployments/d2" if token == "team-1"
+                     else "/deployments/d1", token)
+        assert hidden.status_code == 404
+        assert err_code(hidden) == "not_found"
+    for bad in [-1, "20", 21, True]:
+        resp = get(http, base_url, "/deployments/d1", "ops-1", params={"as_of": bad})
+        assert resp.status_code == 422
+        assert err_code(resp) == "validation_failed"
+
+
+@pytest.mark.req("REQ-32")
+def test_req32_exposure_lifetime_opened_day_recurrence_and_same_day_events(http, base_url):
+    assert reset(http, base_url, base_reset()).status_code == 204
+    for v in ["1.0.0", "2.0.0"]:
+        assert release(http, base_url, "libz", v, 0).status_code == 201
+    assert advisory(http, base_url, "A1", "libz", day=0).status_code == 201
+    assert scan(http, base_url, "d1", 2, [("plain", "libz", "1.0.0")]).status_code == 200
+
+    at2 = exposures_at(http, base_url, 2)
+    assert at2[("d1", "A1")]["opened_day"] == 2
+    assert exposures_at(http, base_url, 4)[("d1", "A1")]["opened_day"] == 2
+
+    assert scan(http, base_url, "d1", 5, [("plain", "libz", "2.0.0")]).status_code == 200
+    assert ("d1", "A1") not in exposures_at(http, base_url, 5)
+    assert ("d1", "A1") not in exposures_at(http, base_url, 7)
+
+    assert scan(http, base_url, "d1", 8, [("plain", "libz", "1.0.0")]).status_code == 200
+    at8 = exposures_at(http, base_url, 8)
+    assert at8[("d1", "A1")]["opened_day"] == 8
+    at11 = exposures_at(http, base_url, 11)
+    assert at11[("d1", "A1")]["opened_day"] == 8
+    assert len([k for k in at11 if k == ("d1", "A1")]) == 1
+
+    assert withdraw(http, base_url, "A1", {"day": 12}).status_code == 200
+    assert ("d1", "A1") in exposures_at(http, base_url, 11)
+    assert ("d1", "A1") not in exposures_at(http, base_url, 12)
+    assert ("d1", "A1") not in exposure_map(get(http, base_url, "/exposures", "ops-1"))
+
+    assert advisory(http, base_url, "A2", "libz", day=15).status_code == 201
+    assert scan(http, base_url, "d1", 15, [("plain", "libz", "1.0.0")]).status_code == 200
+    assert exposures_at(http, base_url, 15)[("d1", "A2")]["opened_day"] == 15
+    assert withdraw(http, base_url, "A2", {"day": 15}).status_code == 200
+    assert ("d1", "A2") not in exposures_at(http, base_url, 15)
+    assert ("d1", "A2") not in exposure_map(get(http, base_url, "/exposures", "ops-1"))
+
+    assert scan(http, base_url, "d1", 16, [("plain", "libz", "1.0.0")]).status_code == 200
+    assert advisory(http, base_url, "A3", "libz", day=16).status_code == 201
+    at16a = exposures_at(http, base_url, 16)
+    assert at16a[("d1", "A3")]["opened_day"] == 16
+    assert scan(http, base_url, "d1", 16, [("plain", "libz", "2.0.0")]).status_code == 200
+    assert ("d1", "A3") not in exposures_at(http, base_url, 16)
+    assert ("d1", "A3") not in exposure_map(get(http, base_url, "/exposures", "ops-1"))
+
+    assert scan(http, base_url, "d1", 16, [("plain", "libz", "1.0.0")]).status_code == 200
+    assert ("d1", "A3") in exposures_at(http, base_url, 16)
+    assert scan(http, base_url, "d1", 9, [("plain", "libz", "2.0.0")]).status_code == 200
+    assert ("d1", "A1") in exposures_at(http, base_url, 8)
+    assert ("d1", "A1") not in exposures_at(http, base_url, 9)
+    assert ("d1", "A1") not in exposures_at(http, base_url, 11)
+    assert ("d1", "A1") in exposures_at(http, base_url, 2)
+
+
+@pytest.mark.req("REQ-67")
+def test_req67_day_then_acceptance_order_same_day_and_late_knowledge(http, base_url):
+    assert reset(http, base_url, base_reset()).status_code == 204
+    for v in ["1.0.0", "2.0.0"]:
+        assert release(http, base_url, "libz", v, 0).status_code == 201
+    assert advisory(http, base_url, "A1", "libz", severity=50, day=0).status_code == 201
+    assert scan(http, base_url, "d1", 5, [("plain", "libz", "1.0.0")]).status_code == 200
+    assert amend(http, base_url, "A1", {"day": 5, "severity": 60}).status_code == 200
+    assert exploit(http, base_url, "A1", {"day": 5, "since": 5}).status_code == 200
+    assert accept(http, base_url, {"deployment_id": "d1", "advisory_id": "A1",
+                                   "until": 9, "day": 5}).status_code == 201
+    assert amend(http, base_url, "A1", {"day": 5, "severity": 80}).status_code == 200
+
+    at5 = exposures_at(http, base_url, 5)
+    row5 = at5[("d1", "A1")]
+    assert row5["opened_day"] == 5
+    assert row5["fix_by"] == 35
+    assert row5["exploited"] is True
+    assert row5["accepted_until"] == 9
+    assert row5["overdue"] is False
+
+    assert scan(http, base_url, "d1", 6, [("plain", "libz", "2.0.0")]).status_code == 200
+    assert scan(http, base_url, "d1", 6, [("plain", "libz", "1.0.0")]).status_code == 200
+    assert amend(http, base_url, "A1", {"day": 6, "severity": 90}).status_code == 200
+
+    cur = exposure_map(get(http, base_url, "/exposures", "ops-1"))
+    assert cur[("d1", "A1")]["opened_day"] == 6
+    assert cur[("d1", "A1")]["fix_by"] == 13
+    assert cur[("d1", "A1")]["accepted_until"] == 9
+    assert cur[("d1", "A1")]["exploited"] is True
+    assert cur[("d1", "A1")]["overdue"] is False
+    assert exposures_at(http, base_url, 5)[("d1", "A1")]["opened_day"] == 5
+    assert exposures_at(http, base_url, 5)[("d1", "A1")]["fix_by"] == 35
+    assert exposures_at(http, base_url, 6)[("d1", "A1")]["opened_day"] == 6
+    assert exposures_at(http, base_url, 6)[("d1", "A1")]["fix_by"] == 13
+
+    assert withdraw(http, base_url, "A1", {"day": 8}).status_code == 200
+    assert ("d1", "A1") not in exposures_at(http, base_url, 8)
+    assert scan(http, base_url, "d1", 7, [("plain", "libz", "2.0.0")]).status_code == 200
+    assert ("d1", "A1") in exposures_at(http, base_url, 6)
+    assert exposures_at(http, base_url, 6)[("d1", "A1")]["opened_day"] == 6
+    assert ("d1", "A1") not in exposures_at(http, base_url, 7)
+    assert ("d1", "A1") not in exposures_at(http, base_url, 8)
+    assert ("d1", "A1") not in exposure_map(get(http, base_url, "/exposures", "ops-1"))
