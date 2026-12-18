@@ -1,0 +1,135 @@
+{
+  "attempt": 1,
+  "commit_sha": "9d065f64658386f1555da9fd76223c3836bee2d5",
+  "exit_codes": {
+    "airgap_boot": 0,
+    "diff_audit": 0,
+    "docker_build": 0,
+    "isolated_suite": 1,
+    "mutation_smoke": null,
+    "sla_probe": null,
+    "static_scan": 0
+  },
+  "gate_sha256": "bf97ece56e630c472cabfdc565954e1241a954c13af0cc5721f43a9d40e7c2ad",
+  "hmac": null,
+  "key": "S2/WO-01.r2a/A1/VERIFY",
+  "metrics": {
+    "durations_s": {
+      "airgap_boot": 2.22,
+      "diff_audit": 0.175,
+      "docker_build": 1.418,
+      "isolated_suite": 21.464,
+      "static_scan": 0.042
+    },
+    "failing_ids": [
+      "verification.stage-2.test_wo01::test_req50_heron_version_grammar"
+    ],
+    "failing_reqs": [
+      "REQ-50"
+    ],
+    "failing_tests_by_req": {
+      "REQ-50": [
+        "verification/stage-2/test_wo01.py::test_req50_heron_version_grammar"
+      ]
+    },
+    "mutant_details": {},
+    "mutants": {},
+    "mutation": "ok",
+    "organizer_checks_ok": true,
+    "requests_by_failing_test": {
+      "verification.stage-2.test_wo01::test_req50_heron_version_grammar": 15
+    },
+    "requests_seen": 566,
+    "sla": {
+      "concurrency": 50,
+      "flaky_first": false,
+      "limit_s": 1.0,
+      "paths": [
+        "/exposures",
+        "/summary"
+      ],
+      "runs": [],
+      "skip_reason": "suite_failed",
+      "source": "state",
+      "status": "SKIPPED"
+    },
+    "structured_failures": [
+      {
+        "exc_class": "AssertionError",
+        "excerpt": "verification/stage-2/test_wo01.py:501: in test_req50_heron_version_grammar\n    assert r.status_code \u003d\u003d 422, v\nE   AssertionError: 2\nE   assert 201 \u003d\u003d 422\nE    +  where 201 \u003d <Response [201]>.status_code",
+        "has_test_frame": true,
+        "kind": "failure",
+        "message": "AssertionError: 2\nassert 201 \u003d\u003d 422\n +  where 201 \u003d <Response [201]>.status_code",
+        "nodeid": "verification.stage-2.test_wo01::test_req50_heron_version_grammar",
+        "test_frames": [
+          "verification/stage-2/test_wo01.py:501"
+        ]
+      }
+    ],
+    "tests_failed": 1,
+    "tests_total": 51
+  },
+  "reason": "NONE",
+  "route": "REPAIR",
+  "run_id": "gate-ff3ee34bca-t1",
+  "schema": "df.receipt/1.2",
+  "scope": [
+    "REQ-01",
+    "REQ-02",
+    "REQ-03",
+    "REQ-06",
+    "REQ-07",
+    "REQ-08",
+    "REQ-09",
+    "REQ-10",
+    "REQ-12",
+    "REQ-13",
+    "REQ-14",
+    "REQ-15",
+    "REQ-16",
+    "REQ-17",
+    "REQ-18",
+    "REQ-19",
+    "REQ-20",
+    "REQ-21",
+    "REQ-22",
+    "REQ-23",
+    "REQ-24",
+    "REQ-25",
+    "REQ-26",
+    "REQ-27",
+    "REQ-28",
+    "REQ-30",
+    "REQ-31",
+    "REQ-32",
+    "REQ-33",
+    "REQ-34",
+    "REQ-36",
+    "REQ-37",
+    "REQ-38",
+    "REQ-39",
+    "REQ-40",
+    "REQ-41",
+    "REQ-42",
+    "REQ-43",
+    "REQ-46",
+    "REQ-47",
+    "REQ-11",
+    "REQ-48",
+    "REQ-49",
+    "REQ-50",
+    "REQ-51",
+    "REQ-52",
+    "REQ-53",
+    "REQ-54",
+    "REQ-56"
+  ],
+  "scope_hash": "d28e84ed736c835e",
+  "signature": "2d0928d07c1273dc",
+  "stage": 2,
+  "tests_sha256": "1002dde86d0815bca4a1e1572852f0563d8831aaaa9fe318c8c8c2f094e41d5f",
+  "tests_source": "HEAD",
+  "tree_sha": "b9fa8b3d6f0b9392f4ab8b4bf6b2da7dd5b0f3d3",
+  "verdict": "REJECT",
+  "work_order": "WO-01.r2a"
+}

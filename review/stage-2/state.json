@@ -2,7 +2,7 @@
   "schema": "df.review/1.2",
   "stage": 2,
   "cap": 18,
-  "repairs_sent": 2,
+  "repairs_sent": 3,
   "tests_version": 3,
   "tests_sha256": "1002dde86d0815bca4a1e1572852f0563d8831aaaa9fe318c8c8c2f094e41d5f",
   "rejected": [
@@ -15,6 +15,11 @@
       "tree": "cbbe00385224afab7f35801d26638c0681621045",
       "tests": "81ff99fc689a5bf10de49406c7721e29f3c03ad7a1e646213fd086270b68e983",
       "scope": "d28e84ed736c835e"
+    },
+    {
+      "tree": "b9fa8b3d6f0b9392f4ab8b4bf6b2da7dd5b0f3d3",
+      "tests": "1002dde86d0815bca4a1e1572852f0563d8831aaaa9fe318c8c8c2f094e41d5f",
+      "scope": "d28e84ed736c835e"
     }
   ],
   "signatures": {
@@ -25,18 +30,24 @@
     },
     "lineage:WO-01": {
       "k": 1,
-      "sig": "bf1199d018e0fba9",
-      "n_failed": 2,
-      "wo": "WO-01.r1a"
+      "sig": "2d0928d07c1273dc",
+      "n_failed": 1,
+      "wo": "WO-01.r2a"
     },
     "WO-01.r1a": {
       "k": 1,
       "sig": "bf1199d018e0fba9",
       "n_failed": 2
+    },
+    "WO-01.r2a": {
+      "k": 1,
+      "sig": "2d0928d07c1273dc",
+      "n_failed": 1
     }
   },
   "verdicts": [
     "review/stage-2/WO-01-a1.md",
-    "review/stage-2/WO-01.r1a-a1.md"
+    "review/stage-2/WO-01.r1a-a1.md",
+    "review/stage-2/WO-01.r2a-a1.md"
   ]
 }
