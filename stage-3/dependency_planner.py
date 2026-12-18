@@ -5,7 +5,8 @@ from dependencies import requirement_problem, unheld_requirements
 from validation import inside, version
 
 
-PREVENTIVE_MAX_TARGETS = 3
+PREVENTIVE_MAX_TARGETS = 10
+PREVENTIVE_ECOSYSTEMS = frozenset(("plain", "wren", "heron", "crane"))
 
 
 def _slot_key(upgrade: dict) -> tuple:
@@ -244,6 +245,8 @@ def _preventive(state, day: int, slots: int, upgrades: list[dict]) -> list[dict]
             continue
         for installed in deployment["packages"]:
             key = (installed["ecosystem"], installed["package"])
+            if key[0] not in PREVENTIVE_ECOSYSTEMS:
+                continue
             if _identity(deployment_id, key) in used \
                     or _identity(deployment_id, key) in exposed or key in avoid:
                 continue

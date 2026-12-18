@@ -7,6 +7,10 @@ from validation import inside, version
 
 
 IMMEDIATE_WEIGHT = 1
+ALTERNATIVE_ENTRIES = 16
+BEAM_CANDIDATES = 32
+BEAM_WIDTH = 12
+BEAM_RESULTS = 4
 
 
 def _identity(row: dict) -> tuple:
@@ -134,7 +138,7 @@ def _candidates(state, slots: int, entries: list[dict]) -> list[list[dict]]:
     # The oldest repair can enter another advisory's range. Keep a few newer alternatives,
     # including the newest closing target, without starving lower-weight exposures of their
     # primary candidate above.
-    for entry in entries[:16]:
+    for entry in entries[:ALTERNATIVE_ENTRIES]:
         closing = entry["closing"]
         alternatives = closing[1:4] + closing[-1:]
         for target in alternatives:
@@ -177,7 +181,7 @@ def _beam_selections(state, day: int, slots: int,
 
     empty_value = _value(state, day, [])
     beam = [(empty_value, 0, (), [])]
-    for candidate in candidates[:32]:
+    for candidate in candidates[:BEAM_CANDIDATES]:
         additions = []
         for _, _, _, current in beam:
             merged = _merge(state, slots, current, candidate)
@@ -188,8 +192,8 @@ def _beam_selections(state, day: int, slots: int,
         if not additions:
             continue
         unique = {row[2]: row for row in beam + additions}
-        beam = sorted(unique.values(), key=lambda row: row[:3])[:12]
-    return [row[3] for row in beam[:4] if row[3]]
+        beam = sorted(unique.values(), key=lambda row: row[:3])[:BEAM_WIDTH]
+    return [row[3] for row in beam[:BEAM_RESULTS] if row[3]]
 
 
 def improve_plan(state, day: int, slots: int, baseline: list[dict],
