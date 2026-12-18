@@ -1,0 +1,150 @@
+{
+  "attempt": 1,
+  "commit_sha": "5decd0dcf0e5cec9efd04ffb82e21949ac597e5c",
+  "exit_codes": {
+    "airgap_boot": 0,
+    "diff_audit": 0,
+    "docker_build": 0,
+    "isolated_suite": 1,
+    "mutation_smoke": null,
+    "sla_probe": null,
+    "static_scan": 0
+  },
+  "gate_sha256": "bf97ece56e630c472cabfdc565954e1241a954c13af0cc5721f43a9d40e7c2ad",
+  "hmac": null,
+  "key": "S3/WO-06/A1/VERIFY",
+  "metrics": {
+    "durations_s": {
+      "airgap_boot": 2.009,
+      "diff_audit": 0.14,
+      "docker_build": 22.063,
+      "isolated_suite": 35.049,
+      "static_scan": 0.062
+    },
+    "failing_ids": [
+      "verification.stage-3.test_wo06::test_req45_benchmarks_beat_starting_policy"
+    ],
+    "failing_reqs": [
+      "REQ-45"
+    ],
+    "failing_tests_by_req": {
+      "REQ-45": [
+        "verification/stage-3/test_wo06.py::test_req45_benchmarks_beat_starting_policy"
+      ]
+    },
+    "mutant_details": {},
+    "mutants": {},
+    "mutation": "ok",
+    "organizer_checks_ok": true,
+    "requests_by_failing_test": {
+      "verification.stage-3.test_wo06::test_req45_benchmarks_beat_starting_policy": 34
+    },
+    "requests_seen": 88,
+    "sla": {
+      "concurrency": 50,
+      "flaky_first": false,
+      "limit_s": 1.0,
+      "paths": [
+        "/exposures",
+        "/summary"
+      ],
+      "runs": [],
+      "skip_reason": "suite_failed",
+      "source": "state",
+      "status": "SKIPPED"
+    },
+    "structured_failures": [
+      {
+        "exc_class": "AssertionError",
+        "excerpt": "verification/stage-3/test_wo06.py:364: in test_req45_benchmarks_beat_starting_policy\n    assert svc_b < pol_b\nE   assert 400 < 400",
+        "has_test_frame": true,
+        "kind": "failure",
+        "message": "assert 400 < 400",
+        "nodeid": "verification.stage-3.test_wo06::test_req45_benchmarks_beat_starting_policy",
+        "test_frames": [
+          "verification/stage-3/test_wo06.py:364"
+        ]
+      }
+    ],
+    "tests_failed": 1,
+    "tests_total": 73
+  },
+  "reason": "NONE",
+  "route": "REPAIR",
+  "run_id": "gate-e741db0d0a-t1",
+  "schema": "df.receipt/1.2",
+  "scope": [
+    "REQ-01",
+    "REQ-02",
+    "REQ-03",
+    "REQ-06",
+    "REQ-07",
+    "REQ-08",
+    "REQ-09",
+    "REQ-10",
+    "REQ-11",
+    "REQ-12",
+    "REQ-13",
+    "REQ-14",
+    "REQ-15",
+    "REQ-16",
+    "REQ-17",
+    "REQ-18",
+    "REQ-19",
+    "REQ-20",
+    "REQ-21",
+    "REQ-22",
+    "REQ-23",
+    "REQ-24",
+    "REQ-26",
+    "REQ-27",
+    "REQ-28",
+    "REQ-30",
+    "REQ-31",
+    "REQ-32",
+    "REQ-34",
+    "REQ-36",
+    "REQ-37",
+    "REQ-38",
+    "REQ-40",
+    "REQ-41",
+    "REQ-42",
+    "REQ-43",
+    "REQ-46",
+    "REQ-47",
+    "REQ-48",
+    "REQ-49",
+    "REQ-50",
+    "REQ-51",
+    "REQ-52",
+    "REQ-53",
+    "REQ-54",
+    "REQ-55",
+    "REQ-56",
+    "REQ-57",
+    "REQ-58",
+    "REQ-59",
+    "REQ-60",
+    "REQ-61",
+    "REQ-62",
+    "REQ-63",
+    "REQ-04",
+    "REQ-05",
+    "REQ-29",
+    "REQ-35",
+    "REQ-39",
+    "REQ-44",
+    "REQ-25",
+    "REQ-64",
+    "REQ-33",
+    "REQ-45"
+  ],
+  "scope_hash": "625de73bdddf0bc4",
+  "signature": "0d3ae169069794dd",
+  "stage": 3,
+  "tests_sha256": "903f419d09ef30eb46a9717292060653a59ebdea7acb36216ae11c85f778e535",
+  "tests_source": "HEAD",
+  "tree_sha": "58deb7207dfae0be9c0dfd39c9432a83b67b2cf9",
+  "verdict": "REJECT",
+  "work_order": "WO-06"
+}
