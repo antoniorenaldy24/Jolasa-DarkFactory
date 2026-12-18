@@ -1,0 +1,145 @@
+{
+  "attempt": 1,
+  "commit_sha": "e4b315753776b10f868079c535b38680d829cc6b",
+  "exit_codes": {
+    "airgap_boot": 0,
+    "diff_audit": 0,
+    "docker_build": 0,
+    "isolated_suite": 1,
+    "mutation_smoke": null,
+    "sla_probe": null,
+    "static_scan": 0
+  },
+  "gate_sha256": "bf97ece56e630c472cabfdc565954e1241a954c13af0cc5721f43a9d40e7c2ad",
+  "hmac": null,
+  "key": "S3/WO-03/A1/VERIFY",
+  "metrics": {
+    "durations_s": {
+      "airgap_boot": 1.927,
+      "diff_audit": 0.119,
+      "docker_build": 1.917,
+      "isolated_suite": 28.699,
+      "static_scan": 0.053
+    },
+    "failing_ids": [
+      "verification.stage-3.test_wo03::test_req05_dependency_compatible_sets_and_grouped_slot_limits"
+    ],
+    "failing_reqs": [
+      "REQ-05"
+    ],
+    "failing_tests_by_req": {
+      "REQ-05": [
+        "verification/stage-3/test_wo03.py::test_req05_dependency_compatible_sets_and_grouped_slot_limits"
+      ]
+    },
+    "mutant_details": {},
+    "mutants": {},
+    "mutation": "ok",
+    "organizer_checks_ok": true,
+    "requests_by_failing_test": {
+      "verification.stage-3.test_wo03::test_req05_dependency_compatible_sets_and_grouped_slot_limits": 21
+    },
+    "requests_seen": 81,
+    "sla": {
+      "concurrency": 50,
+      "flaky_first": false,
+      "limit_s": 1.0,
+      "paths": [
+        "/exposures",
+        "/summary"
+      ],
+      "runs": [],
+      "skip_reason": "suite_failed",
+      "source": "state",
+      "status": "SKIPPED"
+    },
+    "structured_failures": [
+      {
+        "exc_class": "AssertionError",
+        "excerpt": "l_six\nE   AssertionError: assert {('d1', 'wren...bz', '1.5.0')} \u003d\u003d {('d1', 'wren...bz', '1.5.0')}\nE     \nE     Extra items in the right set:\nE     ('d3', 'wren', 'libz', '1.5.0')\nE     ('d3', 'wren', 'app', '2.0.0')\nE     ('d2', 'wren', 'libz', '1.5.0')\nE     ('d2', 'wren', 'app', '2.0.0')\nE     Use -v to get more diff",
+        "has_test_frame": true,
+        "kind": "failure",
+        "message": "AssertionError: assert {('d1', 'wren...bz', '1.5.0')} \u003d\u003d {('d1', 'wren...bz', '1.5.0')}\n  \n  Extra items in the right set:\n  ('d3', 'wren', 'libz', '1.5.0')\n  ('d3', 'wren', 'app', '2.0.0')\n  ('d2', 'wren', 'libz', '1.5.0')\n  ('d2', 'wren', 'app', '2.0.0')\n  Use -v to get more diff",
+        "nodeid": "verification.stage-3.test_wo03::test_req05_dependency_compatible_sets_and_grouped_slot_limits",
+        "test_frames": [
+          "verification/stage-3/test_wo03.py:321"
+        ]
+      }
+    ],
+    "tests_failed": 1,
+    "tests_total": 64
+  },
+  "reason": "NONE",
+  "route": "REPAIR",
+  "run_id": "gate-974ae9fe8a-t1",
+  "schema": "df.receipt/1.2",
+  "scope": [
+    "REQ-01",
+    "REQ-02",
+    "REQ-03",
+    "REQ-06",
+    "REQ-07",
+    "REQ-08",
+    "REQ-09",
+    "REQ-10",
+    "REQ-11",
+    "REQ-12",
+    "REQ-13",
+    "REQ-14",
+    "REQ-15",
+    "REQ-16",
+    "REQ-17",
+    "REQ-18",
+    "REQ-19",
+    "REQ-20",
+    "REQ-21",
+    "REQ-22",
+    "REQ-23",
+    "REQ-24",
+    "REQ-26",
+    "REQ-27",
+    "REQ-28",
+    "REQ-30",
+    "REQ-31",
+    "REQ-32",
+    "REQ-34",
+    "REQ-36",
+    "REQ-37",
+    "REQ-38",
+    "REQ-40",
+    "REQ-41",
+    "REQ-42",
+    "REQ-43",
+    "REQ-46",
+    "REQ-47",
+    "REQ-48",
+    "REQ-49",
+    "REQ-50",
+    "REQ-51",
+    "REQ-52",
+    "REQ-53",
+    "REQ-54",
+    "REQ-55",
+    "REQ-56",
+    "REQ-57",
+    "REQ-58",
+    "REQ-59",
+    "REQ-60",
+    "REQ-61",
+    "REQ-62",
+    "REQ-63",
+    "REQ-25",
+    "REQ-64",
+    "REQ-33",
+    "REQ-04",
+    "REQ-05"
+  ],
+  "scope_hash": "b94f41f02cd86fca",
+  "signature": "c21274d0056c04f3",
+  "stage": 3,
+  "tests_sha256": "e67dbde032eb4e76962b91d4c2cdae234a8859711cadf08bb000d474bab541c4",
+  "tests_source": "HEAD",
+  "tree_sha": "8df4234ef853a4a3033d1b4b165023964de7b741",
+  "verdict": "REJECT",
+  "work_order": "WO-03"
+}
