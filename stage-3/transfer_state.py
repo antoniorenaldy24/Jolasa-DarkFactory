@@ -10,7 +10,7 @@ from validation import (criticality, ecosystem, fields, identifier, idempotency_
 
 LISTS = ("teams", "deployments", "callers", "token_history", "releases", "advisories",
          "exposures", "plans", "yanks", "freezes", "idempotency")
-STATE_FIELDS = frozenset(("high_day", *LISTS))
+STATE_FIELDS = frozenset(("high_day", "as_of_floor", *LISTS))
 
 
 def canonical(value) -> str:
@@ -43,6 +43,8 @@ def unique(seen, value, label: str) -> None:
 def validate_state(state: dict) -> None:
     fields(state, STATE_FIELDS, STATE_FIELDS)
     high_day = integer(state["high_day"], 0)
+    if integer(state["as_of_floor"], 0) > high_day:
+        raise validation("snapshot historical-read floor exceeds its high-water mark")
     for name in LISTS:
         if not isinstance(state[name], list):
             raise validation(f"snapshot {name} must be a list")

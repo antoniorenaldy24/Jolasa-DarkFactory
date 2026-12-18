@@ -73,10 +73,18 @@ def restore(document: dict) -> dict:
             raise validation("snapshot digest does not match its state")
         state = _legacy_state(document["state"]) if document["format"] == LEGACY_FORMAT \
             else copy.deepcopy(document["state"])
-        if isinstance(state.get("releases"), list):
-            for item in state["releases"]:
+        releases = state.get("releases")
+        native_requirements = isinstance(releases, list) and any(
+            isinstance(item, dict) and "requires" in item for item in releases)
+        if isinstance(releases, list):
+            for item in releases:
                 if isinstance(item, dict):
                     item.setdefault("requires", [])
+        if "as_of_floor" not in state:
+            # Stage-2 documents predate historical reads. Older native stage-3
+            # documents are recognizable by their explicit release requirements.
+            unrestricted = document["format"] == LEGACY_FORMAT or native_requirements
+            state["as_of_floor"] = 0 if unrestricted else state.get("high_day", 0)
         validate_state(state)
         return _ordered(state)
     except ApiError:

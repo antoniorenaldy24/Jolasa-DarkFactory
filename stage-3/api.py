@@ -45,18 +45,18 @@ class API:
         return self.state.invoke(caller, path, source, key, lambda: action(body))
 
     @staticmethod
-    def _as_of(query: dict, high_day: int):
+    def _as_of(query: dict, high_day: int, minimum: int = 0):
         values = query.get("as_of")
         if values is None:
             return None
-        message = f"as_of must be an integer from 0 to {high_day}"
+        message = f"as_of must be an integer from {minimum} to {high_day}"
         if len(values) != 1 or not re.fullmatch(r"[0-9]+", values[0]):
             raise validation(message)
         try:
             day = int(values[0])
         except ValueError as exc:
             raise validation(message) from exc
-        if day > high_day:
+        if not minimum <= day <= high_day:
             raise validation(message)
         return day
 
@@ -87,7 +87,7 @@ class API:
             after = (identifier(parts[0], "deployment_id"),
                      identifier(parts[1], "advisory_id"))
         with self.state.lock:
-            as_of = self._as_of(query, self.state.high_day)
+            as_of = self._as_of(query, self.state.high_day, self.state.as_of_floor)
             if deployment_id is not None:
                 deployment = self.state.require_deployment(deployment_id)
                 if caller["kind"] == "team" and deployment["team_id"] != caller["team_id"]:
@@ -146,7 +146,7 @@ class API:
             self._allow(caller, "ops")
             query = parse_qs(urlsplit(target).query, keep_blank_values=True)
             with self.state.lock:
-                as_of = self._as_of(query, self.state.high_day)
+                as_of = self._as_of(query, self.state.high_day, self.state.as_of_floor)
                 viewed = self.state if as_of is None else historical_state(self.state, as_of)
                 return 200, viewed.summary()
         match = re.fullmatch(r"/advisories/([^/]+)/exploited", path)
@@ -184,7 +184,7 @@ class API:
                 if caller["kind"] == "team" and caller["team_id"] != row["team_id"]:
                     raise not_found("deployment not found")
                 query = parse_qs(urlsplit(target).query, keep_blank_values=True)
-                as_of = self._as_of(query, self.state.high_day)
+                as_of = self._as_of(query, self.state.high_day, self.state.as_of_floor)
                 viewed = self.state if as_of is None else historical_state(self.state, as_of)
                 return 200, {"deployment": viewed.deployment_view(
                     viewed.require_deployment(match.group(1)))}

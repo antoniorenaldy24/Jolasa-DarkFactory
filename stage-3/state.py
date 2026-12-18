@@ -25,6 +25,7 @@ class State:
 
     def _install(self, data: dict) -> None:
         self.high_day = data["high_day"]
+        self.as_of_floor = data.get("as_of_floor", 0)
         self.teams = {row["team_id"]: dict(row) for row in data["teams"]}
         self.deployments = {row["deployment_id"]: row for row in data["deployments"]}
         for row in self.deployments.values():

@@ -58,13 +58,14 @@ def decode_day(value) -> int:
 
 
 def _empty() -> dict:
-    return {"high_day": 0, "teams": [], "deployments": [], "callers": [],
+    return {"high_day": 0, "as_of_floor": 0, "teams": [], "deployments": [], "callers": [],
             "token_history": [], "releases": [], "advisories": [], "exposures": [],
             "plans": [], "yanks": [], "freezes": [], "idempotency": []}
 
 
 def _normalize(data: dict) -> dict:
     """Add defaults to documents produced by an earlier-stage database."""
+    data.setdefault("as_of_floor", 0)
     for release in data["releases"]:
         release.setdefault("requires", [])
     for deployment in data["deployments"]:
@@ -126,8 +127,10 @@ class Store:
         row = self.db.execute("SELECT value FROM meta WHERE key='high_day'").fetchone()
         if row is None:
             return _empty()
+        floor = self.db.execute("SELECT value FROM meta WHERE key='as_of_floor'").fetchone()
         data = {
             "high_day": int(row[0]),
+            "as_of_floor": int(floor[0]) if floor is not None else 0,
             "teams": [{"team_id": r[0], "token": r[1]} for r in
                       self.db.execute("SELECT team_id, token FROM teams")],
             "deployments": [json.loads(r[0]) for r in
@@ -196,6 +199,8 @@ class Store:
                                 [(r["caller_id"], r["key"], r["path"], r["body"], r["status"],
                                   dump(r["response"])) for r in data["idempotency"]])
             self.db.execute("INSERT INTO meta VALUES ('high_day', ?)", (str(data["high_day"]),))
+            self.db.execute("INSERT INTO meta VALUES ('as_of_floor', ?)",
+                            (str(data.get("as_of_floor", 0)),))
 
     def mutate(self, high_day: int, *, teams=(), deployments=(), releases=(), advisories=(),
                exposures=(), remove_exposures=(), plans=(), yanks=(), freezes=(), callers=(),
