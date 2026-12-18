@@ -84,7 +84,8 @@ def _can_add(state, slots: int, upgrades: list[dict], candidate: dict, used: set
     return requirement_problem(state, deployment, upgrades + [candidate]) is None
 
 
-def _find_set(state, slots: int, upgrades: list[dict], entry: dict, used: set):
+def _find_set(state, slots: int, upgrades: list[dict], entry: dict, used: set,
+              preferred: dict | None = None):
     """Find a compatible set with the fewest upgrades that closes one exposure."""
     deployment = entry["deployment"]
     deployment_id = deployment["deployment_id"]
@@ -101,7 +102,11 @@ def _find_set(state, slots: int, upgrades: list[dict], entry: dict, used: set):
     def newer(key: tuple) -> list[dict]:
         if key in blocked or key not in running:
             return []
-        return _targets(state, key, running[key])
+        targets = _targets(state, key, running[key])
+        wanted = preferred.get(_identity(deployment_id, key)) if preferred else None
+        if wanted is not None:
+            targets.sort(key=lambda row: row["version"] != wanted)
+        return targets
 
     def signature(chosen: dict):
         return frozenset((key, version(text, key[0])) for key, text in chosen.items())
@@ -157,12 +162,50 @@ def _repair(state, slots: int, upgrades: list[dict], entry: dict, used: set):
     return None
 
 
+def _optimized_upgrades(state, day: int, slots: int, entries: list[dict]) -> list[dict]:
+    """Choose high-value targets first, then make each one dependency-compatible."""
+    from planner import _action_options, _allocate
+
+    grouped = {}
+    for entry in entries:
+        exposure = entry["exposure"]
+        identity = _identity(entry["deployment"]["deployment_id"], entry["key"])
+        group = grouped.setdefault(identity, {"deployment": entry["deployment"],
+                                              "installed": entry["installed"], "exposures": []})
+        group["exposures"].append(exposure)
+    candidates = {}
+    for identity, group in grouped.items():
+        deployment = group["deployment"]
+        options = _action_options(state, day, deployment, identity[1], identity[2],
+                                  group["exposures"], group["installed"])
+        if options:
+            candidates[identity] = options
+
+    upgrades, used = [], set()
+    desired = _allocate(candidates, slots)
+    preferred = {_identity(row["deployment_id"], (row["ecosystem"], row["package"])):
+                 row["version"] for row in desired}
+    for candidate in desired:
+        deployment_id = candidate["deployment_id"]
+        key = (candidate["ecosystem"], candidate["package"])
+        entry = {"deployment": state.deployments[deployment_id], "key": key,
+                 "closing": [{"version": candidate["version"]}]}
+        additions = _find_set(state, slots, upgrades, entry, used, preferred)
+        if additions:
+            upgrades.extend(additions)
+            used.update(_identity(row["deployment_id"],
+                                  (row["ecosystem"], row["package"])) for row in additions)
+    return upgrades
+
+
 def dependency_plan(state, day: int, slots: int, allow_repairs: bool = True) -> list[dict]:
-    """Apply the dependency-aware starting walk, with optional compatible repairs."""
+    """Optimize target value, then complete the dependency-aware starting walk."""
     if slots == 0:
         return []
     entries = _entries(state, day)
-    upgrades, used = [], set()
+    upgrades = _optimized_upgrades(state, day, slots, entries) if allow_repairs else []
+    used = {_identity(row["deployment_id"], (row["ecosystem"], row["package"]))
+            for row in upgrades}
     while True:
         # A full plan can still accept upgrades that reuse its shared slot groups.
         added = False

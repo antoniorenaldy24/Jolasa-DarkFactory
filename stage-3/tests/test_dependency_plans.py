@@ -173,6 +173,28 @@ class DependencyPlanTests(unittest.TestCase):
                           for deployment_id in ("d1", "d2", "d3")
                           for package, value in (("app", "2.0.0"), ("libz", "1.5.0"))})
 
+    def test_optimized_target_closes_all_exposures_with_dependency_set(self):
+        self.release("libz", "1.0.0")
+        self.release("libz", "2.0.0")
+        self.release("app", "1.0.0")
+        for value in ("1.1.0", "1.2.0"):
+            self.release("app", value, [{"package": "libz", "range": {
+                "introduced": "2.0.0", "fixed": None}}])
+        self.advisory(package="app", fixed="1.1.0")
+        self.assertEqual(self.call("POST", "/advisories", "feed", {
+            "advisory_id": "A2", "package": "app",
+            "ranges": [{"introduced": "1.0.0", "fixed": "1.2.0"}],
+            "severity": 70, "likelihood": 120, "day": 0,
+        })[0], 201)
+        self.scan([("plain", "app", "1.0.0"), ("plain", "libz", "1.0.0")], day=0)
+
+        baseline = starting_plan(self.state, 0, 2)
+        self.assertEqual({(row["package"], row["version"]) for row in baseline},
+                         {("app", "1.1.0"), ("libz", "2.0.0")})
+        upgrades = make_plan(self.state, 0, 2)
+        self.assertEqual({(row["package"], row["version"]) for row in upgrades},
+                         {("app", "1.2.0"), ("libz", "2.0.0")})
+
     def test_starting_policy_chooses_a_set_with_the_fewest_upgrades(self):
         for value in ("1.0.0", "1.1.0", "2.0.0"):
             self.release("libz", value)
