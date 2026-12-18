@@ -246,26 +246,20 @@ def test_req04_plain_per_upgrade_slots_and_same_name_ecosystem_independence(http
     assert scan(http, base_url, "d3", 1, [("libd", "2.0", "heron")]).status_code == 200
     p = plan(http, base_url, 7, 1)
     assert len(slot_groups(p)) == 1
-    assert upgrade_set(p) <= {
-        ("d1", "heron", "libd", "2.0"),
-        ("d2", "heron", "libd", "2.0"),
-        ("d1", "heron", "libd", "2.1"),
-        ("d2", "heron", "libd", "2.1"),
-        ("d3", "heron", "libd", "2.1"),
-    }
-    assert len(p["upgrades"]) <= 2
+    assert upgrade_set(p) in (
+        {("d1", "heron", "libd", "2.0"), ("d2", "heron", "libd", "2.0")},
+        {("d1", "heron", "libd", "2.1"), ("d2", "heron", "libd", "2.1"),
+         ("d3", "heron", "libd", "2.1")},
+    )
     p = plan(http, base_url, 14, 2)
     assert {u["deployment_id"] for u in p["upgrades"]} == {"d1", "d2", "d3"}
     assert len(slot_groups(p)) <= 2
-    assert upgrade_set(p) <= {
-        ("d1", "heron", "libd", "2.0"),
-        ("d2", "heron", "libd", "2.0"),
-        ("d3", "heron", "libd", "2.1"),
-    } or upgrade_set(p) == {
-        ("d1", "heron", "libd", "2.1"),
-        ("d2", "heron", "libd", "2.1"),
-        ("d3", "heron", "libd", "2.1"),
-    }
+    assert upgrade_set(p) in (
+        {("d1", "heron", "libd", "2.0"), ("d2", "heron", "libd", "2.0"),
+         ("d3", "heron", "libd", "2.1")},
+        {("d1", "heron", "libd", "2.1"), ("d2", "heron", "libd", "2.1"),
+         ("d3", "heron", "libd", "2.1")},
+    )
 
 
 @pytest.mark.req("REQ-04")
@@ -533,7 +527,7 @@ def test_req57_single_day_freezes_and_freeze_created_after_earlier_plan(http, ba
     p10 = plan(http, base_url, 10, 2)
     assert {u["deployment_id"] for u in p10["upgrades"]} == {"d2"}
 
-    assert freeze(http, base_url, "team-2",
+    assert freeze(http, base_url, "team-1",
                   {"deployment_id": "d2", "from": 11, "until": 11, "day": 11}).status_code == 201
     p11 = plan(http, base_url, 11, 2)
     assert {u["deployment_id"] for u in p11["upgrades"]} == {"d1"}
