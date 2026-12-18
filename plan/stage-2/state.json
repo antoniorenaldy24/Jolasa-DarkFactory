@@ -15,7 +15,7 @@
   "ui_paths": [
     "/dashboard"
   ],
-  "current": "WO-SCORE-3",
+  "current": "CRAFT",
   "n_wo_initial": 6,
   "icap": 12,
   "interventions": 6,
@@ -78,11 +78,11 @@
   "retest_reqs": [
     "REQ-44"
   ],
-  "last_accepted_sha": "36691b157be85af877f82b91bfa287f17e44e925",
+  "last_accepted_sha": "e00ac08f8da7da4d5a7e655fa2b5440cfe0d1780",
   "stage_init_sha": "db05dd80a217f5303bb5007ed3762beb71346920",
   "dispatch_message_id": "queue-stage-2",
   "stage_opened_at": 1797590083.612,
-  "craft_review": "PENDING",
+  "craft_review": "IN_REVIEW",
   "wo_order": [
     "WO-01",
     "WO-01.r1a",
@@ -481,10 +481,11 @@
         "REQ-42",
         "REQ-43"
       ],
-      "status": "IN_PROGRESS",
+      "status": "ACCEPTED",
       "restore": "keep",
-      "accepted_sha": null,
-      "parent": null
+      "accepted_sha": "e00ac08f8da7da4d5a7e655fa2b5440cfe0d1780",
+      "parent": null,
+      "mutation": "ok"
     }
   },
   "spec_queue": [
@@ -515,12 +516,12 @@
     "sha256": "139991199f69c2d32d943a17aebf4abe6b893a2aaf74b5dc673ccf52ca86ff8f"
   },
   "score": {
-    "phase": "RUNNING",
+    "phase": "DONE",
     "k": 3,
     "cap": 3,
-    "best_sha": "36691b157be85af877f82b91bfa287f17e44e925",
-    "best_tree": "d76902135b5361a9328038183e6457c0f853fc97",
-    "best_value": -142420.0,
+    "best_sha": "e00ac08f8da7da4d5a7e655fa2b5440cfe0d1780",
+    "best_tree": "333c1d5dd7ba59fd6a2658d881900ab5c2f9e5f7",
+    "best_value": -141615.0,
     "bench_tree": "6e0eed23af7c41077ac5d1c975e07dc2ca9bcbe3",
     "history": [
       {
@@ -532,6 +533,11 @@
         "k": 2,
         "outcome": "IMPROVED",
         "value": -142420.0
+      },
+      {
+        "k": 3,
+        "outcome": "IMPROVED",
+        "value": -141615.0
       }
     ]
   }
