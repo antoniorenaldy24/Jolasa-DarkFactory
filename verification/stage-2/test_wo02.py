@@ -98,19 +98,26 @@ def test_req29_deployment_packages_ecosystem_order_and_fields(http, base_url):
         "deployment_id": "d1", "team_id": "t1", "criticality": 3,
         "windows": [0, 3, 6], "packages": [], "last_scan_day": None}
 
-    r_scan = scan(http, base_url, "d1", 4, [
+    scan_pkgs = [
         ("zlib", "1.0.0", "wren"),
         ("a-lib", "1.0.0", "heron"),
         ("libz", "1.0.0", "wren"),
         ("libz", "1.0.0", "crane"),
         ("libz", "1.0.0", None),
-        ("M2", "1.0.0", "crane"),
         ("m10", "1.0.0", "heron"),
         ("m2", "1.0.0", "heron"),
         ("a-lib", "1.0.0", None),
-        ("A-lib", "1.0.0", "wren"),
-    ])
-    assert r_scan.status_code == 200
+        ("zlib", "1.0.0", "plain"),
+        ("m10", "1.0.0", "crane"),
+        ("m2", "1.0.0", "crane"),
+        ("a-lib", "1.0.0", "wren"),
+    ]
+    for pkg, ver, eco in scan_pkgs:
+        r_rel = release(http, base_url, pkg, ver, 0, eco)
+        assert r_rel.status_code == 201, (pkg, ver, eco, r_rel.text)
+
+    r_scan = scan(http, base_url, "d1", 4, scan_pkgs)
+    assert r_scan.status_code == 200, r_scan.text
     dep_scan = r_scan.json()["deployment"]
     assert {k: dep_scan[k] for k in ("deployment_id", "team_id", "criticality",
                                      "windows", "last_scan_day")} == {
@@ -118,14 +125,16 @@ def test_req29_deployment_packages_ecosystem_order_and_fields(http, base_url):
         "windows": [0, 3, 6], "last_scan_day": 4}
 
     expected = [
-        {"ecosystem": "crane", "package": "M2", "version": "1.0.0"},
         {"ecosystem": "crane", "package": "libz", "version": "1.0.0"},
+        {"ecosystem": "crane", "package": "m10", "version": "1.0.0"},
+        {"ecosystem": "crane", "package": "m2", "version": "1.0.0"},
         {"ecosystem": "heron", "package": "a-lib", "version": "1.0.0"},
         {"ecosystem": "heron", "package": "m10", "version": "1.0.0"},
         {"ecosystem": "heron", "package": "m2", "version": "1.0.0"},
         {"ecosystem": "plain", "package": "a-lib", "version": "1.0.0"},
         {"ecosystem": "plain", "package": "libz", "version": "1.0.0"},
-        {"ecosystem": "wren", "package": "A-lib", "version": "1.0.0"},
+        {"ecosystem": "plain", "package": "zlib", "version": "1.0.0"},
+        {"ecosystem": "wren", "package": "a-lib", "version": "1.0.0"},
         {"ecosystem": "wren", "package": "libz", "version": "1.0.0"},
         {"ecosystem": "wren", "package": "zlib", "version": "1.0.0"},
     ]
