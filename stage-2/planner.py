@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import heapq
+import math
 
 from exposures import fix_by
 from validation import inside, version
@@ -14,6 +15,23 @@ def exposure_weight(state, exposure: dict, day: int) -> int:
     exploited = advisory["exploited_day"] is not None and advisory["exploited_day"] <= day
     overdue = day > exposure["fix_by"]
     return criticality * advisory["severity"] * (10 if exploited else 1) * (5 if overdue else 1)
+
+
+def _expected_weight(state, exposure: dict, day: int, future: int) -> float:
+    """Risk-adjust future loss by the chance of exploitation not yet observed."""
+    weight = exposure_weight(state, exposure, future)
+    advisory = state.advisories[exposure["advisory_id"]]
+    if future == day or advisory["exploited_day"] is not None:
+        return weight
+    probability = advisory["likelihood"] / 1000
+
+    def cumulative(at: int) -> float:
+        elapsed = at - advisory["published_day"]
+        return 0.0 if elapsed <= 0 else 1 - math.exp(-elapsed / 10)
+
+    before = cumulative(day)
+    chance = probability * (cumulative(future) - before) / (1 - probability * before)
+    return weight * (1 + 9 * chance)
 
 
 def _frozen(state, day: int) -> set[str]:
@@ -101,7 +119,7 @@ def _action_options(state, day: int, deployment: dict, ecosystem: str, name: str
                              if (day + offset) % 7 in deployment["windows"])
     days = range(day, next_window)
     current = {exposure["advisory_id"]: exposure for exposure in exposures}
-    current_cost = sum(exposure_weight(state, exposure, future)
+    current_cost = sum(_expected_weight(state, exposure, day, future)
                        for exposure in exposures for future in days)
     options = {}
     installed_version = version(installed, ecosystem)
@@ -125,7 +143,7 @@ def _action_options(state, day: int, deployment: dict, ecosystem: str, name: str
                 exposure = {"deployment_id": deployment["deployment_id"],
                             "advisory_id": advisory_id,
                             "fix_by": fix_by(day, advisory["severity"])}
-            target_cost += sum(exposure_weight(state, exposure, future) for future in days)
+            target_cost += sum(_expected_weight(state, exposure, day, future) for future in days)
         upgrade = {"deployment_id": deployment["deployment_id"], "ecosystem": ecosystem,
                    "package": name, "version": target}
         option = (current_cost - target_cost, row["day"], target_version, upgrade)
@@ -191,6 +209,47 @@ def _allocate(candidates: dict[tuple, dict[tuple, tuple]], slots: int) -> list[d
     return [option[3] for _, option in sorted(chosen.items(), key=lambda row: _order(row[1]))]
 
 
+def _preventive_upgrades(state, day: int, slots: int, upgrades: list[dict]) -> list[dict]:
+    """Spend otherwise unused slots moving never-advised packages off old releases."""
+    used = {(row["deployment_id"], row["ecosystem"], row["package"]) for row in upgrades}
+    slot_keys = {_slot_key(row) for row in upgrades}
+    frozen = _frozen(state, day)
+    groups = {}
+    for deployment in state.deployments.values():
+        deployment_id = deployment["deployment_id"]
+        if deployment_id in frozen or day % 7 not in deployment["windows"]:
+            continue
+        for installed in deployment["packages"]:
+            ecosystem, name = installed["ecosystem"], installed["package"]
+            identity = (deployment_id, ecosystem, name)
+            if identity in used or state.by_package.get((ecosystem, name)):
+                continue
+            installed_version = version(installed["version"], ecosystem)
+            targets = [row for row in state.releases_for(ecosystem, name)
+                       if not _yanked(state, row)
+                       and version(row["version"], ecosystem) > installed_version]
+            if not targets:
+                continue
+            target = max(targets, key=lambda row: version(row["version"], ecosystem))
+            upgrade = {"deployment_id": deployment_id, "ecosystem": ecosystem,
+                       "package": name, "version": target["version"]}
+            groups.setdefault(_slot_key(upgrade), []).append(
+                (deployment["criticality"], identity, upgrade))
+    ordered = sorted(groups.items(), key=lambda pair: (
+        -sum(value for value, _, _ in pair[1]),
+        min((row["deployment_id"], row["ecosystem"], row["package"], row["version"])
+            for _, _, row in pair[1])))
+    for slot_key, rows in ordered:
+        if slot_key not in slot_keys and len(slot_keys) >= slots:
+            continue
+        for _, identity, upgrade in rows:
+            if identity not in used:
+                upgrades.append(upgrade)
+                used.add(identity)
+        slot_keys.add(slot_key)
+    return upgrades
+
+
 def make_plan(state, day: int, slots: int) -> list[dict]:
     """Maximize exposure loss avoided, coordinating targets that can share a slot."""
     if slots == 0:
@@ -213,4 +272,5 @@ def make_plan(state, day: int, slots: int) -> list[dict]:
         options = _action_options(state, day, deployment, ecosystem, name, exposures, installed)
         if options:
             candidates[(deployment_id, ecosystem, name)] = options
-    return _allocate(candidates, slots)
+    upgrades = _allocate(candidates, slots)
+    return _preventive_upgrades(state, day, slots, upgrades)
