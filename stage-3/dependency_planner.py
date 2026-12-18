@@ -101,7 +101,12 @@ def _find_set(state, slots: int, upgrades: list[dict], entry: dict, used: set):
     def newer(key: tuple) -> list[dict]:
         if key in blocked or key not in running:
             return []
-        return _targets(state, key, running[key])
+        rows = _targets(state, key, running[key])
+        preferred = entry.get("target_order", {}).get(key)
+        if preferred:
+            rank = {text: index for index, text in enumerate(preferred)}
+            rows.sort(key=lambda row: rank.get(row["version"], len(rank)))
+        return rows
 
     def signature(chosen: dict):
         return frozenset((key, version(text, key[0])) for key, text in chosen.items())

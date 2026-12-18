@@ -215,6 +215,28 @@ class DependencyPlanTests(unittest.TestCase):
             "deployment_id": "d1", "ecosystem": "plain", "package": "libz",
             "version": "3.0.0",
         }])
+    def test_compatible_set_uses_dependency_target_that_closes_both_exposures(self):
+        for value in ("1.0.0", "2.0.0", "2.1.0"):
+            self.release("lib", value)
+        self.release("app", "1.0.0", [{"package": "lib", "range": {
+            "introduced": "1.0.0", "fixed": "2.0.0"}}])
+        self.release("app", "1.1.0", [{"package": "lib", "range": {
+            "introduced": "2.0.0", "fixed": "3.0.0"}}])
+        for advisory_id, package, fixed, severity in (
+                ("ADV-APP", "app", "1.1.0", 90), ("ADV-LIB", "lib", "2.1.0", 80)):
+            self.assertEqual(self.call("POST", "/advisories", "feed", {
+                "advisory_id": advisory_id, "ecosystem": "plain", "package": package,
+                "ranges": [{"introduced": "1.0.0", "fixed": fixed}],
+                "severity": severity, "likelihood": 120, "day": 0,
+            })[0], 201)
+        self.scan([("plain", "app", "1.0.0"), ("plain", "lib", "1.0.0")], day=1)
+
+        starting = starting_plan(self.state, 1, 2)
+        self.assertEqual({(row["package"], row["version"]) for row in starting},
+                         {("app", "1.1.0"), ("lib", "2.0.0")})
+        optimized = make_plan(self.state, 1, 2)
+        self.assertEqual({(row["package"], row["version"]) for row in optimized},
+                         {("app", "1.1.0"), ("lib", "2.1.0")})
 
 
 if __name__ == "__main__":
