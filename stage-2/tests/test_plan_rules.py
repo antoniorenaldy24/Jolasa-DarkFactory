@@ -117,6 +117,37 @@ class PlanRuleTests(unittest.TestCase):
                                     "version": "2.0"}]})
         self.assertEqual(status, 200)
 
+    def test_shared_slot_budget_and_second_team_single_day_freeze(self):
+        self.tokens["team2"] = uuid.uuid4().hex
+        self.assertEqual(self.call("POST", "/_test/reset", body={
+            "teams": [{"team_id": "t1", "token": self.tokens["team"]},
+                      {"team_id": "t2", "token": self.tokens["team2"]}],
+            "deployments": [
+                {"deployment_id": "d1", "team_id": "t1", "criticality": 3,
+                 "windows": list(range(7))},
+                {"deployment_id": "d2", "team_id": "t1", "criticality": 3,
+                 "windows": list(range(7))},
+                {"deployment_id": "d3", "team_id": "t2", "criticality": 3,
+                 "windows": list(range(7))},
+            ],
+            "feed_token": self.tokens["feed"], "scanner_token": self.tokens["scanner"],
+            "ops_token": self.tokens["ops"],
+        })[0], 204)
+        for value in ("1.0", "2.0", "2.1"):
+            self.release(value)
+        self.advisory("A1", [("1.0", "2.0")], 75)
+        for deployment_id in ("d1", "d2", "d3"):
+            self.scan(deployment_id)
+        upgrades = self.plan(0, 2)
+        self.assertEqual(len(upgrades), 3)
+        shared = {(row["ecosystem"], row["package"], version(row["version"], "heron"))
+                  for row in upgrades}
+        self.assertLessEqual(len(shared), 2)
+        status, answer = self.call("POST", "/freezes", "team2", {
+            "deployment_id": "d3", "from": 11, "until": 11, "day": 11})
+        self.assertEqual((status, answer), (201, {"freeze": {
+            "deployment_id": "d3", "from": 11, "until": 11, "day": 11}}))
+
 
 if __name__ == "__main__":
     unittest.main()
