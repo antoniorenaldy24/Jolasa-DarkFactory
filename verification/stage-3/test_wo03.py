@@ -330,3 +330,156 @@ def test_req05_dependency_compatible_sets_and_grouped_slot_limits(http, base_url
     assert len(pg3["upgrades"]) == 6
     assert len(slot_groups(pg3)) == 2
     assert len(slot_groups(pg3)) < 3
+
+
+def assert_plan_echo(resp, day, slots):
+    assert resp.status_code == 201
+    body = resp.json()
+    assert "plan" in body
+    p = body["plan"]
+    assert p["day"] == day
+    assert p["slots"] == slots
+    assert isinstance(p["upgrades"], list)
+    for u in p["upgrades"]:
+        for k in ("deployment_id", "ecosystem", "package", "version"):
+            assert k in u and isinstance(u[k], str)
+    return p
+
+
+@pytest.mark.req("REQ-04")
+def test_req04_multiple_requirements_version_order_and_cross_deployment_independence(http, base_url):
+    assert reset(http, base_url, base_reset()).status_code == 204
+    assert release(http, base_url, "libz", "1.0.0", 0).status_code == 201
+    assert release(http, base_url, "libz", "1.5.0", 0).status_code == 201
+    assert release(http, base_url, "libz", "2.0.0", 0).status_code == 201
+    assert release(http, base_url, "util", "1.0.0", 0).status_code == 201
+    assert release(http, base_url, "util", "2.0.0", 0).status_code == 201
+    assert release(http, base_url, "app", "1.0.0", 0).status_code == 201
+    assert release(http, base_url, "app", "3.0.0", 0, None, [
+        req("libz", "1.5.0", "2.0.0"),
+        req("util", "2.0.0", None),
+    ]).status_code == 201
+    assert advisory(http, base_url, "A1", "app",
+                    [{"introduced": "1.0.0", "fixed": "3.0.0"}]).status_code == 201
+    assert scan(http, base_url, "d1", 1, [
+        ("plain", "app", "1.0.0"),
+        ("plain", "libz", "1.0.0"),
+        ("plain", "util", "1.0.0"),
+    ]).status_code == 200
+    p_two = assert_plan_echo(plan(http, base_url, 7, 2), 7, 2)
+    assert p_two["upgrades"] == []
+    p_three = assert_plan_echo(plan(http, base_url, 8, 3), 8, 3)
+    assert upgrade_set(p_three) == {
+        ("d1", "plain", "app", "3.0.0"),
+        ("d1", "plain", "libz", "1.5.0"),
+        ("d1", "plain", "util", "2.0.0"),
+    }
+    assert len(p_three["upgrades"]) == 3
+
+    assert reset(http, base_url, base_reset()).status_code == 204
+    for v in ("1.0.0", "1.9.5", "1.10.0"):
+        assert release(http, base_url, "libz", v, 0, "wren").status_code == 201
+    assert release(http, base_url, "app", "1.0.0", 0, "wren",
+                   [req("libz", "1.0.0", "1.10.0")]).status_code == 201
+    assert advisory(http, base_url, "A1", "libz",
+                    [{"introduced": "1.0.0", "fixed": "1.9.5"}], "wren").status_code == 201
+    assert scan(http, base_url, "d1", 1, [
+        ("wren", "app", "1.0.0"),
+        ("wren", "libz", "1.0.0"),
+    ]).status_code == 200
+    p_ord = assert_plan_echo(plan(http, base_url, 7, 1), 7, 1)
+    assert upgrade_set(p_ord) == {("d1", "wren", "libz", "1.9.5")}
+    assert not any(u["version"] == "1.10.0" for u in p_ord["upgrades"])
+
+    assert reset(http, base_url, base_reset()).status_code == 204
+    assert release(http, base_url, "libz", "1.5.0", 0, "wren").status_code == 201
+    assert release(http, base_url, "libz", "2.0.0", 0, "wren").status_code == 201
+    assert release(http, base_url, "app", "1.0.0", 0, "wren").status_code == 201
+    assert release(http, base_url, "app", "2.0.0", 0, "wren",
+                   [req("libz", "1.5.0", "2.0.0")]).status_code == 201
+    assert advisory(http, base_url, "A1", "app",
+                    [{"introduced": "1.0.0", "fixed": "2.0.0"}], "wren").status_code == 201
+    assert scan(http, base_url, "d1", 1, [
+        ("wren", "app", "1.0.0"),
+        ("wren", "libz", "1.5.0+build.1"),
+    ]).status_code == 200
+    p_equiv = assert_plan_echo(plan(http, base_url, 7, 1), 7, 1)
+    assert upgrade_set(p_equiv) == {("d1", "wren", "app", "2.0.0")}
+
+    assert reset(http, base_url, base_reset()).status_code == 204
+    assert release(http, base_url, "libz", "1.0.0", 0).status_code == 201
+    assert release(http, base_url, "libz", "2.0.0", 0).status_code == 201
+    assert release(http, base_url, "app", "1.0.0", 0, None,
+                   [req("libz", "1.0.0", "2.0.0")]).status_code == 201
+    assert advisory(http, base_url, "A1", "libz",
+                    [{"introduced": "1.0.0", "fixed": "2.0.0"}]).status_code == 201
+    assert scan(http, base_url, "d1", 1, [
+        ("plain", "app", "1.0.0"),
+        ("plain", "libz", "1.0.0"),
+    ]).status_code == 200
+    assert scan(http, base_url, "d2", 1, [
+        ("plain", "libz", "1.0.0"),
+    ]).status_code == 200
+    p_cross = assert_plan_echo(plan(http, base_url, 7, 2), 7, 2)
+    ups_cross = p_cross["upgrades"]
+    assert ("d2", "plain", "libz", "2.0.0") in upgrade_set(p_cross)
+    assert not any(u["deployment_id"] == "d1" and u["package"] == "libz"
+                   and u["version"] == "2.0.0" for u in ups_cross)
+    assert not any(u["deployment_id"] == "d1" and u["package"] == "app" for u in ups_cross)
+
+
+@pytest.mark.req("REQ-05")
+def test_req05_multi_exposure_grouped_slots_and_set_only_closure(http, base_url):
+    assert reset(http, base_url, base_reset()).status_code == 204
+    assert release(http, base_url, "libz", "1.0.0", 0).status_code == 201
+    assert release(http, base_url, "libz", "1.5.0", 0).status_code == 201
+    assert release(http, base_url, "libz", "2.0.0", 0).status_code == 201
+    assert release(http, base_url, "app", "1.0.0", 0, None,
+                   [req("libz", "1.0.0", "2.0.0")]).status_code == 201
+    assert release(http, base_url, "app", "2.0.0", 0, None,
+                   [req("libz", "1.5.0", "2.0.0")]).status_code == 201
+    assert release(http, base_url, "util", "1.0.0", 0).status_code == 201
+    assert release(http, base_url, "util", "2.0.0", 0).status_code == 201
+    assert advisory(http, base_url, "A1", "app",
+                    [{"introduced": "1.0.0", "fixed": "2.0.0"}]).status_code == 201
+    assert advisory(http, base_url, "A2", "util",
+                    [{"introduced": "1.0.0", "fixed": "2.0.0"}]).status_code == 201
+    assert scan(http, base_url, "d1", 1, [
+        ("plain", "app", "1.0.0"),
+        ("plain", "libz", "1.0.0"),
+        ("plain", "util", "1.0.0"),
+    ]).status_code == 200
+    p0 = assert_plan_echo(plan(http, base_url, 7, 0), 7, 0)
+    assert p0["upgrades"] == []
+    p3 = assert_plan_echo(plan(http, base_url, 8, 3), 8, 3)
+    assert upgrade_set(p3) == {
+        ("d1", "plain", "app", "2.0.0"),
+        ("d1", "plain", "libz", "1.5.0"),
+        ("d1", "plain", "util", "2.0.0"),
+    }
+    assert len(p3["upgrades"]) == 3
+    assert len(slot_groups(p3)) == 3
+
+    assert reset(http, base_url, base_reset()).status_code == 204
+    assert release(http, base_url, "libz", "1.0.0", 0, "wren").status_code == 201
+    assert release(http, base_url, "libz", "1.5.0", 0, "wren").status_code == 201
+    assert release(http, base_url, "libz", "2.0.0", 0, "wren").status_code == 201
+    assert release(http, base_url, "app", "1.0.0", 0, "wren").status_code == 201
+    assert release(http, base_url, "app", "2.0.0", 0, "wren",
+                   [req("libz", "1.5.0", "2.0.0")]).status_code == 201
+    assert advisory(http, base_url, "A1", "app",
+                    [{"introduced": "1.0.0", "fixed": "2.0.0"}], "wren").status_code == 201
+    assert scan(http, base_url, "d1", 1, [
+        ("wren", "app", "1.0.0"),
+        ("wren", "libz", "1.0.0"),
+    ]).status_code == 200
+    p_one = assert_plan_echo(plan(http, base_url, 7, 1), 7, 1)
+    assert p_one["upgrades"] == []
+    p_set = assert_plan_echo(plan(http, base_url, 8, 2), 8, 2)
+    assert upgrade_set(p_set) == {
+        ("d1", "wren", "app", "2.0.0"),
+        ("d1", "wren", "libz", "1.5.0"),
+    }
+    assert not any(u["version"] == "2.0.0" and u["package"] == "libz"
+                   for u in p_set["upgrades"])
+    assert len(slot_groups(p_set)) == 2
