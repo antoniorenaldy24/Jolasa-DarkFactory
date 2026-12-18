@@ -1,4 +1,4 @@
-"""Deterministic risk-ranked planner for daily upgrade plans."""
+"""Deterministic daily planning, with the documented starting policy retained as a baseline."""
 from __future__ import annotations
 
 from validation import inside, version
@@ -13,22 +13,27 @@ def exposure_weight(state, exposure: dict, day: int) -> int:
     return criticality * advisory["severity"] * (10 if exploited else 1) * (5 if overdue else 1)
 
 
-def make_plan(state, day: int, slots: int) -> list[dict]:
+def _closing(state, exposure: dict, installed: str) -> list[str]:
+    advisory = state.advisories[exposure["advisory_id"]]
+    return [row["version"] for row in state.releases.get(exposure["package"], {}).values()
+            if version(row["version"]) > version(installed)
+            and not inside(row["version"], advisory["ranges"])]
+
+
+def starting_plan(state, day: int, slots: int) -> list[dict]:
+    """The section 14 starting policy, kept for deterministic benchmark comparisons."""
     if slots == 0:
         return []
     candidates = []
     for (deployment_id, advisory_id), exposure in state.exposures.items():
         deployment = state.deployments.get(deployment_id)
-        advisory = state.advisories.get(advisory_id)
-        if deployment is None or advisory is None or day % 7 not in deployment["windows"]:
+        if deployment is None or day % 7 not in deployment["windows"]:
             continue
         installed = next((row["version"] for row in deployment["packages"]
                           if row["package"] == exposure["package"]), None)
         if installed is None:
             continue
-        closing = [row["version"] for row in state.releases.get(exposure["package"], {}).values()
-                   if version(row["version"]) > version(installed)
-                   and not inside(row["version"], advisory["ranges"])]
+        closing = _closing(state, exposure, installed)
         if closing:
             candidates.append((exposure_weight(state, exposure, day), deployment_id,
                                advisory_id, exposure["package"], closing))
@@ -38,9 +43,61 @@ def make_plan(state, day: int, slots: int) -> list[dict]:
         pair = (deployment_id, name)
         if pair in used:
             continue
-        target = min(closing, key=version)
-        upgrades.append({"deployment_id": deployment_id, "package": name, "version": target})
+        upgrades.append({"deployment_id": deployment_id, "package": name,
+                         "version": min(closing, key=version)})
         used.add(pair)
         if len(upgrades) == slots:
             break
     return upgrades
+
+
+def _best_action(state, day: int, deployment: dict, name: str,
+                 exposures: list[dict], installed: str):
+    """Choose one target for all advisories on a deployment/package, not just the first one."""
+    next_window = day + next(offset for offset in range(1, 8)
+                             if (day + offset) % 7 in deployment["windows"])
+    costs = [(exposure, sum(exposure_weight(state, exposure, future)
+                            for future in range(day, next_window)))
+             for exposure in exposures]
+    best = None
+    installed_version = version(installed)
+    for row in state.releases.get(name, {}).values():
+        target = row["version"]
+        target_version = version(target)
+        if target_version <= installed_version:
+            continue
+        closed = [cost for exposure, cost in costs
+                  if not inside(target, state.advisories[exposure["advisory_id"]]["ranges"])]
+        if not closed:
+            continue
+        value = sum(closed)
+        key = (value, target_version)
+        if best is None or key > best[0]:
+            best = (key, target)
+    if best is None:
+        return None
+    return best[0][0], {"deployment_id": deployment["deployment_id"],
+                        "package": name, "version": best[1]}
+
+
+def make_plan(state, day: int, slots: int) -> list[dict]:
+    """Maximize exposure loss avoided before each deployment's next maintenance window."""
+    if slots == 0:
+        return []
+    grouped = {}
+    for (deployment_id, _), exposure in state.exposures.items():
+        deployment = state.deployments.get(deployment_id)
+        if deployment is not None and day % 7 in deployment["windows"]:
+            grouped.setdefault((deployment_id, exposure["package"]), []).append(exposure)
+    actions = []
+    for (deployment_id, name), exposures in grouped.items():
+        deployment = state.deployments[deployment_id]
+        installed = next((row["version"] for row in deployment["packages"]
+                          if row["package"] == name), None)
+        if installed is None:
+            continue
+        action = _best_action(state, day, deployment, name, exposures, installed)
+        if action is not None:
+            actions.append(action)
+    actions.sort(key=lambda row: (-row[0], row[1]["deployment_id"], row[1]["package"]))
+    return [action for _, action in actions[:slots]]

@@ -6,6 +6,7 @@ import uuid
 
 from api import API
 from errors import ApiError
+from planner import starting_plan
 from state import State
 from storage import Store
 
@@ -98,7 +99,7 @@ class PlanTests(unittest.TestCase):
 
         plan = self.plan(7, 2)
         self.assertEqual(plan["upgrades"], [
-            {"deployment_id": "d1", "package": "libz", "version": "1.1.0"},
+            {"deployment_id": "d1", "package": "libz", "version": "1.2.0"},
             {"deployment_id": "d1", "package": "liba", "version": "1.1.0"},
         ])
         pairs = [(row["deployment_id"], row["package"]) for row in plan["upgrades"]]
@@ -108,7 +109,7 @@ class PlanTests(unittest.TestCase):
 
         plan = self.plan(8, 10)
         self.assertEqual(plan["upgrades"], [
-            {"deployment_id": "d2", "package": "libz", "version": "1.1.0"},
+            {"deployment_id": "d2", "package": "libz", "version": "1.2.0"},
         ])
 
     def test_same_day_window_upgrade_requires_a_closing_target(self):
@@ -125,7 +126,7 @@ class PlanTests(unittest.TestCase):
 
         plan = self.plan(7, 10)
         self.assertEqual(plan["upgrades"], [
-            {"deployment_id": "d1", "package": "liba", "version": "2.0.0"},
+            {"deployment_id": "d1", "package": "liba", "version": "2.5.0"},
         ])
 
     def test_spare_slots_do_not_use_nonclosing_targets(self):
@@ -169,21 +170,28 @@ class PlanTests(unittest.TestCase):
         before_exposures = self.exposures()
         self.assertEqual([row["advisory_id"] for row in before_exposures], ["A1", "A2"])
 
+        baseline = starting_plan(self.state, 7, 1)
+        self.assertEqual(baseline, [
+            {"deployment_id": "d1", "package": "libz", "version": "1.2.0"},
+        ])
         plan = self.plan(7, 1)
         self.assertEqual(plan["upgrades"], [
-            {"deployment_id": "d1", "package": "libz", "version": "1.2.0"},
+            {"deployment_id": "d1", "package": "libz", "version": "2.0.0"},
         ])
         self.assertEqual(self.deployment("d1"), before_deployment)
         self.assertEqual(self.exposures(), before_exposures)
 
-        self.scan("d1", (("libz", "1.2.0"),), day=8)
-        rows = self.exposures()
-        self.assertEqual(len(rows), 1)
-        self.assertEqual((rows[0]["advisory_id"], rows[0]["version"],
-                          rows[0]["opened_day"], rows[0]["fix_by"]),
-                         ("A2", "1.2.0", 0, 30))
-        self.scan("d1", (("libz", "2.0.0"),), day=9)
+        self.scan("d1", (("libz", "2.0.0"),), day=8)
         self.assertEqual(self.exposures(), [])
+    def test_zero_severity_exposure_still_fills_an_available_slot(self):
+        self.install([("d1", list(range(7)))])
+        self.release("libz", "1.0.0")
+        self.release("libz", "2.0.0")
+        self.advisory("A0", "libz", "2.0.0", severity=0)
+        self.scan("d1", (("libz", "1.0.0"),))
+        self.assertEqual(self.plan(0, 1)["upgrades"], [
+            {"deployment_id": "d1", "package": "libz", "version": "2.0.0"},
+        ])
 
 
 if __name__ == "__main__":

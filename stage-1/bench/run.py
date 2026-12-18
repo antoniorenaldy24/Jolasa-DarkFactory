@@ -1,4 +1,4 @@
-"""Run deterministic quarters and report negated post-plan loss for each seed."""
+"""Compare deterministic quarters against the section 14 policy using negated loss."""
 from __future__ import annotations
 
 import copy
@@ -11,11 +11,11 @@ MATERIALS = Path(os.environ["MATERIALS_DIR"])
 sys.path.insert(0, str(MATERIALS))
 
 import world_1  # noqa: E402
+from local import starting_loss  # noqa: E402
 
 
-def play(base_url: str, quarter: dict) -> dict:
+def _play(service, quarter: dict) -> dict:
     """Play one fresh service through a quarter, retaining partial-loss diagnostics."""
-    service = world_1.Http(base_url)
     broken = 0
     late = 0
     loss = 0
@@ -33,6 +33,14 @@ def play(base_url: str, quarter: dict) -> dict:
     return {"value": -loss if not broken else 0, "broken": broken, "late": late}
 
 
+def play(base_url: str, quarter: dict) -> dict:
+    return _play(world_1.Http(base_url), quarter)
+
+
+def play_starting_policy(quarter: dict) -> dict:
+    return {"value": -starting_loss(quarter), "broken": 0, "late": 0}
+
+
 def mean(values: list[int]) -> float:
     return sum(values) / len(values) if values else 0.0
 
@@ -42,23 +50,25 @@ def main() -> None:
     baseline = os.environ.get("BASELINE_BASE_URL")
     seeds = [int(value) for value in os.environ.get("SEEDS", "1").split(",") if value.strip()]
     entries = []
+    profiles = ((12, 3, 12, 30, 18), (16, 4, 16, 40, 21), (20, 5, 20, 50, 24))
     for seed in seeds:
+        deployments, teams, packages, advisories, days = profiles[seed % len(profiles)]
         quarter = world_1.make_quarter(
-            seed, deployments=16, teams=4, packages=16, advisories=40, days=21
+            seed, deployments=deployments, teams=teams, packages=packages,
+            advisories=advisories, days=days
         )
         entry = {"seed": seed, **play(target, quarter)}
-        if baseline:
-            entry["baseline_value"] = play(baseline, quarter)["value"]
+        baseline_result = play(baseline, quarter) if baseline else play_starting_policy(quarter)
+        entry["baseline_value"] = baseline_result["value"]
         entries.append(entry)
     result = {
         "seeds": len(entries),
         "per_seed": entries,
         "value": mean([entry["value"] for entry in entries]),
+        "baseline_value": mean([entry["baseline_value"] for entry in entries]),
         "broken": sum(entry["broken"] for entry in entries),
         "late": sum(entry["late"] for entry in entries),
     }
-    if baseline:
-        result["baseline_value"] = mean([entry["baseline_value"] for entry in entries])
     out = Path(os.environ["OUT"])
     out.mkdir(parents=True, exist_ok=True)
     encoded = json.dumps(result, separators=(",", ":"), allow_nan=False)
