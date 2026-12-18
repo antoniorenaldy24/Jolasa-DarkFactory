@@ -210,154 +210,213 @@ def test_req25_release_requires_representation_validation_and_prior_behavior(htt
 
 @pytest.mark.req("REQ-64")
 def test_req64_requirement_holds_absent_bounds_installed_release_and_plan_eligibility(http, base_url):
+    # Part 1: requirements of the upgraded package itself. app 2.0.0 requires libz in
+    # [1.2.0, 2.0.0); its upgrade closes app's exposure exactly when libz is run in range.
+    part1_cases = [
+        (None, False),
+        ("1.1.0", False),
+        ("1.2.0", True),
+        ("1.3.0", True),
+        ("2.0.0", False),
+        ("2.1.0", False),
+    ]
+    for b_version, holds in part1_cases:
+        assert reset(http, base_url, base_reset()).status_code == 204
+        assert release(http, base_url, {"package": "app", "version": "1.0.0", "day": 0}).status_code == 201
+        assert release(http, base_url, {
+            "package": "app", "version": "2.0.0", "day": 0,
+            "requires": [{"package": "libz",
+                          "range": {"introduced": "1.2.0", "fixed": "2.0.0"}}],
+        }).status_code == 201
+        packages = [{"package": "app", "version": "1.0.0"}]
+        if b_version is not None:
+            assert release(http, base_url, {"package": "libz", "version": b_version, "day": 0}).status_code == 201
+            packages.append({"package": "libz", "version": b_version})
+        assert advisory(http, base_url, {
+            "advisory_id": "A1", "package": "app",
+            "ranges": [{"introduced": "1.0.0", "fixed": "2.0.0"}],
+            "severity": 50, "likelihood": 10, "day": 0}).status_code == 201
+        assert scan(http, base_url, "d1", {"day": 1, "packages": packages}).status_code == 200
+        p = plan(http, base_url, {"day": 7, "slots": 1})
+        assert p.status_code == 201
+        plan_body = p.json()["plan"]
+        assert plan_body["day"] == 7
+        assert plan_body["slots"] == 1
+        ups = plan_body["upgrades"]
+        if holds:
+            assert len(ups) == 1, (b_version, ups)
+            assert {k: ups[0][k] for k in ("deployment_id", "ecosystem", "package", "version")} == {
+                "deployment_id": "d1", "ecosystem": "plain", "package": "app", "version": "2.0.0"}
+        else:
+            assert ups == [], (b_version, ups)
+
+    # Part 2: requirements imposed on the upgraded package by another installed package.
+    # app 1.0.0 requires libz in [1.2.0, 2.0.0); upgrading libz to close its exposure is
+    # allowed only when the target version is inside that range.
+    part2_cases = [
+        ("1.1.0", False),
+        ("1.2.0", True),
+        ("1.5.0", True),
+        ("2.0.0", False),
+        ("2.1.0", False),
+    ]
+    for target, holds in part2_cases:
+        assert reset(http, base_url, base_reset()).status_code == 204
+        assert release(http, base_url, {
+            "package": "app", "version": "1.0.0", "day": 0,
+            "requires": [{"package": "libz",
+                          "range": {"introduced": "1.2.0", "fixed": "2.0.0"}}],
+        }).status_code == 201
+        assert release(http, base_url, {"package": "libz", "version": "1.0.0", "day": 0}).status_code == 201
+        assert release(http, base_url, {"package": "libz", "version": target, "day": 0}).status_code == 201
+        assert advisory(http, base_url, {
+            "advisory_id": "A1", "package": "libz",
+            "ranges": [{"introduced": "1.0.0", "fixed": "1.1.0"}],
+            "severity": 50, "likelihood": 10, "day": 0}).status_code == 201
+        assert scan(http, base_url, "d1", {"day": 1, "packages": [
+            {"package": "app", "version": "1.0.0"},
+            {"package": "libz", "version": "1.0.0"},
+        ]}).status_code == 200
+        p = plan(http, base_url, {"day": 7, "slots": 1})
+        assert p.status_code == 201
+        ups = p.json()["plan"]["upgrades"]
+        if holds:
+            assert len(ups) == 1, (target, ups)
+            assert {k: ups[0][k] for k in ("deployment_id", "ecosystem", "package", "version")} == {
+                "deployment_id": "d1", "ecosystem": "plain", "package": "libz", "version": target}
+        else:
+            assert ups == [], (target, ups)
+
+    # Part 3a: change the requiring package's installed release from one that requires libz
+    # to one that requires nothing.
     assert reset(http, base_url, base_reset()).status_code == 204
-    assert release(http, base_url, {"package": "libz", "version": "1.0.0", "day": 0}).status_code == 201
-    assert release(http, base_url, {"package": "libz", "version": "1.1.0", "day": 0}).status_code == 201
-    assert release(http, base_url, {"package": "libz", "version": "1.2.0", "day": 0}).status_code == 201
-    assert release(http, base_url, {"package": "libz", "version": "1.3.0", "day": 0}).status_code == 201
-    assert release(http, base_url, {"package": "libz", "version": "2.0.0", "day": 0}).status_code == 201
     assert release(http, base_url, {
         "package": "app", "version": "1.0.0", "day": 0,
         "requires": [{"package": "libz",
                       "range": {"introduced": "1.2.0", "fixed": "2.0.0"}}],
     }).status_code == 201
+    assert release(http, base_url, {"package": "libz", "version": "1.0.0", "day": 0}).status_code == 201
+    assert release(http, base_url, {"package": "libz", "version": "1.1.0", "day": 0}).status_code == 201
     assert advisory(http, base_url, {
         "advisory_id": "A1", "package": "libz",
-        "ranges": [{"introduced": "1.0.0", "fixed": "3.0.0"}],
+        "ranges": [{"introduced": "1.0.0", "fixed": "1.1.0"}],
         "severity": 50, "likelihood": 10, "day": 0}).status_code == 201
     assert scan(http, base_url, "d1", {"day": 1, "packages": [
         {"package": "app", "version": "1.0.0"},
         {"package": "libz", "version": "1.0.0"},
     ]}).status_code == 200
-    p1 = plan(http, base_url, {"day": 7, "slots": 1})
-    assert p1.status_code == 201
-    ups1 = p1.json()["plan"]["upgrades"]
-    assert len(ups1) == 1
-    assert ups1[0]["deployment_id"] == "d1"
-    assert ups1[0]["ecosystem"] == "plain"
-    assert ups1[0]["package"] == "libz"
-    assert ups1[0]["version"] == "1.2.0"
+    p_old = plan(http, base_url, {"day": 7, "slots": 1})
+    assert p_old.status_code == 201
+    assert p_old.json()["plan"]["upgrades"] == []
+    assert release(http, base_url, {"package": "app", "version": "1.5.0", "day": 8}).status_code == 201
+    assert scan(http, base_url, "d1", {"day": 8, "packages": [
+        {"package": "app", "version": "1.5.0"},
+        {"package": "libz", "version": "1.0.0"},
+    ]}).status_code == 200
+    p_new = plan(http, base_url, {"day": 9, "slots": 1})
+    assert p_new.status_code == 201
+    ups_new = p_new.json()["plan"]["upgrades"]
+    assert len(ups_new) == 1, ups_new
+    assert {k: ups_new[0][k] for k in ("deployment_id", "ecosystem", "package", "version")} == {
+        "deployment_id": "d1", "ecosystem": "plain", "package": "libz", "version": "1.1.0"}
 
+    # Part 3b: a released but not installed requiring version imposes nothing; installing it
+    # does impose its requirements.
     assert reset(http, base_url, base_reset()).status_code == 204
+    assert release(http, base_url, {"package": "app", "version": "1.0.0", "day": 0}).status_code == 201
     assert release(http, base_url, {"package": "libz", "version": "1.0.0", "day": 0}).status_code == 201
     assert release(http, base_url, {"package": "libz", "version": "1.1.0", "day": 0}).status_code == 201
+    assert advisory(http, base_url, {
+        "advisory_id": "A1", "package": "libz",
+        "ranges": [{"introduced": "1.0.0", "fixed": "1.1.0"}],
+        "severity": 50, "likelihood": 10, "day": 0}).status_code == 201
+    assert scan(http, base_url, "d1", {"day": 1, "packages": [
+        {"package": "app", "version": "1.0.0"},
+        {"package": "libz", "version": "1.0.0"},
+    ]}).status_code == 200
+    p_before = plan(http, base_url, {"day": 7, "slots": 1})
+    assert p_before.status_code == 201
+    ups_before = p_before.json()["plan"]["upgrades"]
+    assert len(ups_before) == 1, ups_before
+    assert {k: ups_before[0][k] for k in ("deployment_id", "ecosystem", "package", "version")} == {
+        "deployment_id": "d1", "ecosystem": "plain", "package": "libz", "version": "1.1.0"}
     assert release(http, base_url, {
-        "package": "app", "version": "1.0.0", "day": 0,
+        "package": "app", "version": "1.1.0", "day": 8,
+        "requires": [{"package": "libz",
+                      "range": {"introduced": "2.0.0", "fixed": "3.0.0"}}],
+    }).status_code == 201
+    assert scan(http, base_url, "d1", {"day": 8, "packages": [
+        {"package": "app", "version": "1.1.0"},
+        {"package": "libz", "version": "1.0.0"},
+    ]}).status_code == 200
+    p_after = plan(http, base_url, {"day": 9, "slots": 1})
+    assert p_after.status_code == 201
+    assert p_after.json()["plan"]["upgrades"] == []
+
+    # Part 4: the requirement names the package in the requiring package's ecosystem; a
+    # same-named package in another ecosystem does not satisfy it.
+    assert reset(http, base_url, base_reset()).status_code == 204
+    assert release(http, base_url, {"package": "app", "version": "1.0.0", "day": 0}).status_code == 201
+    assert release(http, base_url, {
+        "package": "app", "version": "2.0.0", "day": 0,
         "requires": [{"package": "libz",
                       "range": {"introduced": "1.2.0", "fixed": "2.0.0"}}],
     }).status_code == 201
+    assert release(http, base_url, {"package": "libz", "version": "1.3.0", "day": 0},
+                   ecosystem="wren").status_code == 201
+    assert release(http, base_url, {"package": "libz", "version": "1.3.0", "day": 0}).status_code == 201
     assert advisory(http, base_url, {
-        "advisory_id": "A1", "package": "libz",
+        "advisory_id": "A1", "package": "app",
         "ranges": [{"introduced": "1.0.0", "fixed": "2.0.0"}],
         "severity": 50, "likelihood": 10, "day": 0}).status_code == 201
     assert scan(http, base_url, "d1", {"day": 1, "packages": [
         {"package": "app", "version": "1.0.0"},
-        {"package": "libz", "version": "1.0.0"},
+        {"ecosystem": "wren", "package": "libz", "version": "1.3.0"},
     ]}).status_code == 200
-    p2 = plan(http, base_url, {"day": 7, "slots": 1})
-    assert p2.status_code == 201
-    assert p2.json()["plan"]["upgrades"] == []
-
-    assert reset(http, base_url, base_reset()).status_code == 204
-    assert release(http, base_url, {"package": "libz", "version": "1.0.0", "day": 0}).status_code == 201
-    assert release(http, base_url, {"package": "libz", "version": "2.0.0", "day": 0}).status_code == 201
-    assert release(http, base_url, {"package": "libz", "version": "2.1.0", "day": 0}).status_code == 201
-    assert release(http, base_url, {
-        "package": "app", "version": "1.0.0", "day": 0,
-        "requires": [{"package": "libz",
-                      "range": {"introduced": "1.2.0", "fixed": "2.0.0"}}],
-    }).status_code == 201
-    assert advisory(http, base_url, {
-        "advisory_id": "A1", "package": "libz",
-        "ranges": [{"introduced": "1.0.0", "fixed": "3.0.0"}],
-        "severity": 50, "likelihood": 10, "day": 0}).status_code == 201
-    assert scan(http, base_url, "d1", {"day": 1, "packages": [
-        {"package": "app", "version": "1.0.0"},
-        {"package": "libz", "version": "1.0.0"},
-    ]}).status_code == 200
-    p3 = plan(http, base_url, {"day": 7, "slots": 1})
-    assert p3.status_code == 201
-    assert p3.json()["plan"]["upgrades"] == []
-
-    assert reset(http, base_url, base_reset()).status_code == 204
-    assert release(http, base_url, {"package": "app", "version": "1.0.0", "day": 0}).status_code == 201
-    assert release(http, base_url, {
-        "package": "app", "version": "2.0.0", "day": 0,
-        "requires": [{"package": "libz",
-                      "range": {"introduced": "1.2.0", "fixed": "2.0.0"}}],
-    }).status_code == 201
-    assert release(http, base_url, {"package": "libz", "version": "1.3.0", "day": 0}).status_code == 201
-    assert advisory(http, base_url, {
-        "advisory_id": "A1", "package": "app",
-        "ranges": [{"introduced": "1.0.0", "fixed": "3.0.0"}],
-        "severity": 50, "likelihood": 10, "day": 0}).status_code == 201
-    assert scan(http, base_url, "d1", {"day": 1, "packages": [
-        {"package": "app", "version": "1.0.0"},
-    ]}).status_code == 200
-    p4 = plan(http, base_url, {"day": 7, "slots": 1})
-    assert p4.status_code == 201
-    assert p4.json()["plan"]["upgrades"] == []
+    p_wrong_eco = plan(http, base_url, {"day": 7, "slots": 1})
+    assert p_wrong_eco.status_code == 201
+    assert p_wrong_eco.json()["plan"]["upgrades"] == []
     assert scan(http, base_url, "d1", {"day": 8, "packages": [
         {"package": "app", "version": "1.0.0"},
+        {"ecosystem": "wren", "package": "libz", "version": "1.3.0"},
         {"package": "libz", "version": "1.3.0"},
     ]}).status_code == 200
-    p4b = plan(http, base_url, {"day": 9, "slots": 1})
-    assert p4b.status_code == 201
-    ups4b = p4b.json()["plan"]["upgrades"]
-    assert len(ups4b) == 1
-    assert ups4b[0]["deployment_id"] == "d1"
-    assert ups4b[0]["ecosystem"] == "plain"
-    assert ups4b[0]["package"] == "app"
-    assert ups4b[0]["version"] == "2.0.0"
+    p_right_eco = plan(http, base_url, {"day": 9, "slots": 1})
+    assert p_right_eco.status_code == 201
+    ups_eco = p_right_eco.json()["plan"]["upgrades"]
+    assert len(ups_eco) == 1, ups_eco
+    assert {k: ups_eco[0][k] for k in ("deployment_id", "ecosystem", "package", "version")} == {
+        "deployment_id": "d1", "ecosystem": "plain", "package": "app", "version": "2.0.0"}
 
-    assert reset(http, base_url, base_reset()).status_code == 204
-    assert release(http, base_url, {"package": "libz", "version": "1.0.0", "day": 0}).status_code == 201
-    assert release(http, base_url, {"package": "libz", "version": "1.1.0", "day": 0}).status_code == 201
-    assert release(http, base_url, {
-        "package": "app", "version": "1.0.0", "day": 0,
-        "requires": [{"package": "libz",
-                      "range": {"introduced": "1.2.0", "fixed": "2.0.0"}}],
-    }).status_code == 201
-    assert release(http, base_url, {"package": "app", "version": "1.1.0", "day": 0}).status_code == 201
-    assert advisory(http, base_url, {
-        "advisory_id": "A1", "package": "libz",
-        "ranges": [{"introduced": "1.0.0", "fixed": "3.0.0"}],
-        "severity": 50, "likelihood": 10, "day": 0}).status_code == 201
-    assert scan(http, base_url, "d1", {"day": 1, "packages": [
-        {"package": "app", "version": "1.1.0"},
-        {"package": "libz", "version": "1.0.0"},
-    ]}).status_code == 200
-    p5 = plan(http, base_url, {"day": 7, "slots": 1})
-    assert p5.status_code == 201
-    ups5 = p5.json()["plan"]["upgrades"]
-    assert len(ups5) == 1
-    assert ups5[0]["deployment_id"] == "d1"
-    assert ups5[0]["ecosystem"] == "plain"
-    assert ups5[0]["package"] == "libz"
-    assert ups5[0]["version"] == "1.1.0"
-
-    assert reset(http, base_url, base_reset()).status_code == 204
-    assert release(http, base_url, {"package": "libz", "version": "1.0.0", "day": 0}).status_code == 201
-    assert release(http, base_url, {"package": "libz", "version": "1.2.0", "day": 0}).status_code == 201
-    assert release(http, base_url, {"package": "app", "version": "1.0.0", "day": 0}).status_code == 201
-    assert release(http, base_url, {
-        "package": "app", "version": "2.0.0", "day": 0,
-        "requires": [{"package": "libz",
-                      "range": {"introduced": "1.2.0", "fixed": "2.0.0"}}],
-    }).status_code == 201
-    assert advisory(http, base_url, {
-        "advisory_id": "A1", "package": "app",
-        "ranges": [{"introduced": "1.0.0", "fixed": "3.0.0"}],
-        "severity": 50, "likelihood": 10, "day": 0}).status_code == 201
-    assert scan(http, base_url, "d1", {"day": 1, "packages": [
-        {"package": "app", "version": "1.0.0"},
-        {"package": "libz", "version": "1.0.0"},
-    ]}).status_code == 200
-    p6 = plan(http, base_url, {"day": 7, "slots": 2})
-    assert p6.status_code == 201
-    ups6 = p6.json()["plan"]["upgrades"]
-    assert {(u["deployment_id"], u["ecosystem"], u["package"], u["version"]) for u in ups6} == {
-        ("d1", "plain", "app", "2.0.0"),
-        ("d1", "plain", "libz", "1.2.0"),
-    }
-    assert len(ups6) == 2
+    # Part 5: nullable range bounds in requirements.
+    nullable_cases = [
+        ({"introduced": None, "fixed": "2.0.0"}, "1.9.9", True),
+        ({"introduced": None, "fixed": "2.0.0"}, "2.0.0", False),
+        ({"introduced": "1.2.0", "fixed": None}, "1.2.0", True),
+        ({"introduced": "1.2.0", "fixed": None}, "1.1.0", False),
+    ]
+    for req_range, b_version, holds in nullable_cases:
+        assert reset(http, base_url, base_reset()).status_code == 204
+        assert release(http, base_url, {"package": "app", "version": "1.0.0", "day": 0}).status_code == 201
+        assert release(http, base_url, {
+            "package": "app", "version": "2.0.0", "day": 0,
+            "requires": [{"package": "libz", "range": req_range}],
+        }).status_code == 201
+        assert release(http, base_url, {"package": "libz", "version": b_version, "day": 0}).status_code == 201
+        assert advisory(http, base_url, {
+            "advisory_id": "A1", "package": "app",
+            "ranges": [{"introduced": "1.0.0", "fixed": "2.0.0"}],
+            "severity": 50, "likelihood": 10, "day": 0}).status_code == 201
+        assert scan(http, base_url, "d1", {"day": 1, "packages": [
+            {"package": "app", "version": "1.0.0"},
+            {"package": "libz", "version": b_version},
+        ]}).status_code == 200
+        p_null = plan(http, base_url, {"day": 7, "slots": 1})
+        assert p_null.status_code == 201
+        ups_null = p_null.json()["plan"]["upgrades"]
+        if holds:
+            assert len(ups_null) == 1, (req_range, b_version, ups_null)
+            assert {k: ups_null[0][k] for k in ("deployment_id", "ecosystem", "package", "version")} == {
+                "deployment_id": "d1", "ecosystem": "plain", "package": "app", "version": "2.0.0"}
+        else:
+            assert ups_null == [], (req_range, b_version, ups_null)
