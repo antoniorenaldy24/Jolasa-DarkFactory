@@ -83,9 +83,11 @@ def _best_action(state, day: int, deployment: dict, name: str,
                             "fix_by": fix_by(day, advisory["severity"])}
             target_cost += sum(exposure_weight(state, exposure, future) for future in days)
         value = current_cost - target_cost
+        release_day = row["day"]
         if (best is None or value > best[0]
-                or (value == best[0] and target_version > best[1])):
-            best = (value, target_version, target)
+                or (value == best[0] and (release_day > best[3]
+                    or (release_day == best[3] and target_version < best[1])))):
+            best = (value, target_version, target, release_day)
     if best is None:
         return None
     return best[0], {"deployment_id": deployment["deployment_id"],
