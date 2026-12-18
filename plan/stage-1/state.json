@@ -13,7 +13,7 @@
     "/summary"
   ],
   "ui_paths": [],
-  "current": "WO-SCORE-3",
+  "current": "CRAFT",
   "n_wo_initial": 8,
   "icap": 16,
   "interventions": 9,
@@ -31,7 +31,7 @@
   "stage_init_sha": null,
   "dispatch_message_id": "7531d419-f796-45c5-bb02-092b42f9e4ab",
   "stage_opened_at": 1797530751.437,
-  "craft_review": "PENDING",
+  "craft_review": "IN_REVIEW",
   "wo_order": [
     "WO-01",
     "WO-01.r1a",
@@ -468,7 +468,7 @@
         "REQ-44",
         "REQ-45"
       ],
-      "status": "IN_PROGRESS",
+      "status": "SUPERSEDED",
       "restore": "keep",
       "accepted_sha": null,
       "parent": null
@@ -509,7 +509,7 @@
     "sha256": "d4caff16bb9f7b76014c7469a11d3678c7acbaed2305a2c6f5fd1270f30e0c4e"
   },
   "score": {
-    "phase": "RUNNING",
+    "phase": "DONE",
     "k": 3,
     "cap": 3,
     "best_sha": "6a809705491547615cf19bb32ffd7e58d75fcc05",
@@ -526,6 +526,11 @@
         "k": 2,
         "outcome": "IMPROVED",
         "value": -108670.0
+      },
+      {
+        "k": 3,
+        "outcome": "GATE_ABORT",
+        "value": null
       }
     ]
   }
