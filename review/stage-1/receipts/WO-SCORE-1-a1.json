@@ -1,0 +1,148 @@
+{
+  "attempt": 1,
+  "commit_sha": "d5daea681b9123a02366979fce3662476b113b5c",
+  "exit_codes": {
+    "airgap_boot": 0,
+    "diff_audit": 0,
+    "docker_build": 0,
+    "isolated_suite": 1,
+    "mutation_smoke": null,
+    "sla_probe": null,
+    "static_scan": 0
+  },
+  "gate_sha256": "bf97ece56e630c472cabfdc565954e1241a954c13af0cc5721f43a9d40e7c2ad",
+  "hmac": null,
+  "key": "S1/WO-SCORE-1/A1/VERIFY",
+  "metrics": {
+    "durations_s": {
+      "airgap_boot": 2.148,
+      "diff_audit": 0.202,
+      "docker_build": 16.84,
+      "isolated_suite": 31.906,
+      "static_scan": 0.034
+    },
+    "failing_ids": [
+      "verification.stage-1.test_wo04::test_req05_plan_full_whenever_eligible_exposure_closure_exists",
+      "verification.stage-1.test_wo04::test_req37_plan_does_not_install_and_reported_upgrade_closes_exposure"
+    ],
+    "failing_reqs": [
+      "REQ-05",
+      "REQ-37"
+    ],
+    "failing_tests_by_req": {
+      "REQ-05": [
+        "verification/stage-1/test_wo04.py::test_req05_plan_full_whenever_eligible_exposure_closure_exists"
+      ],
+      "REQ-37": [
+        "verification/stage-1/test_wo04.py::test_req37_plan_does_not_install_and_reported_upgrade_closes_exposure"
+      ]
+    },
+    "mutant_details": {},
+    "mutants": {},
+    "mutation": "ok",
+    "organizer_checks_ok": true,
+    "requests_by_failing_test": {
+      "verification.stage-1.test_wo04::test_req05_plan_full_whenever_eligible_exposure_closure_exists": 15,
+      "verification.stage-1.test_wo04::test_req37_plan_does_not_install_and_reported_upgrade_closes_exposure": 8
+    },
+    "requests_seen": 5319,
+    "sla": {
+      "concurrency": 50,
+      "flaky_first": false,
+      "limit_s": 1.0,
+      "paths": [
+        "/exposures",
+        "/summary"
+      ],
+      "runs": [],
+      "skip_reason": "suite_failed",
+      "source": "state",
+      "status": "SKIPPED"
+    },
+    "structured_failures": [
+      {
+        "exc_class": "AssertionError",
+        "excerpt": "n(p9[\"upgrades\"]) \u003d\u003d 5\nE   AssertionError: assert 6 \u003d\u003d 5\nE    +  where 6 \u003d len([{'deployment_id': 'd1', 'package': 'libz', 'version': '2.0.0'}, {'deployment_id': 'd2', 'package': 'libz', 'version':..._id': 'd5', 'package': 'libz', 'version': '2.0.0'}, {'deployment_id': 'd6', 'package': 'harmless', 'version': '2.0.0'}])",
+        "has_test_frame": true,
+        "kind": "failure",
+        "message": "AssertionError: assert 6 \u003d\u003d 5\n +  where 6 \u003d len([{'deployment_id': 'd1', 'package': 'libz', 'version': '2.0.0'}, {'deployment_id': 'd2', 'package': 'libz', 'version':..._id': 'd5', 'package': 'libz', 'version': '2.0.0'}, {'deployment_id': 'd6', 'package': 'harmless', 'version': '2.0.0'}])",
+        "nodeid": "verification.stage-1.test_wo04::test_req05_plan_full_whenever_eligible_exposure_closure_exists",
+        "test_frames": [
+          "verification/stage-1/test_wo04.py:254"
+        ]
+      },
+      {
+        "exc_class": "AssertionError",
+        "excerpt": "verification/stage-1/test_wo04.py:294: in test_req37_plan_does_not_install_and_reported_upgrade_closes_exposure\n    assert p[\"upgrades\"][0][\"version\"] \u003d\u003d \"2.0.0\"\nE   AssertionError: assert '3.0.0' \u003d\u003d '2.0.0'\nE     \nE     - 2.0.0\nE     ? ^\nE     + 3.0.0\nE     ? ^",
+        "has_test_frame": true,
+        "kind": "failure",
+        "message": "AssertionError: assert '3.0.0' \u003d\u003d '2.0.0'\n  \n  - 2.0.0\n  ? ^\n  + 3.0.0\n  ? ^",
+        "nodeid": "verification.stage-1.test_wo04::test_req37_plan_does_not_install_and_reported_upgrade_closes_exposure",
+        "test_frames": [
+          "verification/stage-1/test_wo04.py:294"
+        ]
+      }
+    ],
+    "tests_failed": 2,
+    "tests_total": 46
+  },
+  "reason": "NONE",
+  "route": "REPAIR",
+  "run_id": "gate-637e2868fa-t1",
+  "schema": "df.receipt/1.2",
+  "scope": [
+    "REQ-44",
+    "REQ-45",
+    "REQ-09",
+    "REQ-11",
+    "REQ-14",
+    "REQ-17",
+    "REQ-19",
+    "REQ-22",
+    "REQ-25",
+    "REQ-26",
+    "REQ-27",
+    "REQ-28",
+    "REQ-30",
+    "REQ-36",
+    "REQ-01",
+    "REQ-02",
+    "REQ-03",
+    "REQ-07",
+    "REQ-08",
+    "REQ-10",
+    "REQ-12",
+    "REQ-13",
+    "REQ-15",
+    "REQ-16",
+    "REQ-23",
+    "REQ-24",
+    "REQ-06",
+    "REQ-18",
+    "REQ-20",
+    "REQ-21",
+    "REQ-29",
+    "REQ-31",
+    "REQ-32",
+    "REQ-33",
+    "REQ-34",
+    "REQ-35",
+    "REQ-04",
+    "REQ-05",
+    "REQ-37",
+    "REQ-38",
+    "REQ-39",
+    "REQ-40",
+    "REQ-41",
+    "REQ-42",
+    "REQ-43"
+  ],
+  "scope_hash": "2d85cea64172f1f8",
+  "signature": "f413dc29fc4e05d5",
+  "stage": 1,
+  "tests_sha256": "6dd0afc5b57129c5c566aa6429e289ad8f57fa3617cafd2730bcf380af70017e",
+  "tests_source": "HEAD",
+  "tree_sha": "ab1a5168b5d56c883ff63276489e9694ad39bc23",
+  "verdict": "REJECT",
+  "work_order": "WO-SCORE-1"
+}
