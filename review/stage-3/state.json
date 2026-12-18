@@ -2,7 +2,7 @@
   "schema": "df.review/1.2",
   "stage": 3,
   "cap": 18,
-  "repairs_sent": 1,
+  "repairs_sent": 2,
   "tests_version": 2,
   "tests_sha256": "6eac6ea1a37de5efcccb6c676ab2d273684a03c58ad7e6b3f1a33659c0f821ca",
   "rejected": [
@@ -15,6 +15,11 @@
       "tree": "e9b9f30a4d0c627ad7ca080541086f3dd66352a2",
       "tests": "d804246904a3dee008b6d8422fd4cf1ada1b6d924b3d30755be94452b0b49647",
       "scope": "6766d9b22fe36c02"
+    },
+    {
+      "tree": "426c0daade226031ce3a185e42f76d42584ab306",
+      "tests": "6eac6ea1a37de5efcccb6c676ab2d273684a03c58ad7e6b3f1a33659c0f821ca",
+      "scope": "82f5c9120754291b"
     }
   ],
   "signatures": {
@@ -28,11 +33,23 @@
       "sig": "9e97e54ee0635f13",
       "n_failed": 1,
       "wo": "WO-01"
+    },
+    "WO-02": {
+      "k": 1,
+      "sig": "755cc592bfb1dbdf",
+      "n_failed": 1
+    },
+    "lineage:WO-02": {
+      "k": 1,
+      "sig": "755cc592bfb1dbdf",
+      "n_failed": 1,
+      "wo": "WO-02"
     }
   },
   "verdicts": [
     "review/stage-3/WO-01-a1.md",
     "review/stage-3/WO-01-a2.md",
-    "review/stage-3/WO-01.r1a-a1.md"
+    "review/stage-3/WO-01.r1a-a1.md",
+    "review/stage-3/WO-02-a1.md"
   ]
 }
