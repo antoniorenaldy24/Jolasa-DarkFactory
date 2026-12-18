@@ -15,7 +15,7 @@
   "ui_paths": [
     "/dashboard"
   ],
-  "current": "WO-06.r1c",
+  "current": "WO-SCORE-1",
   "n_wo_initial": 6,
   "icap": 12,
   "interventions": 4,
@@ -91,7 +91,7 @@
   "retest_reqs": [
     "REQ-33"
   ],
-  "last_accepted_sha": "296429d162a88a26e8520add211e87888cc38c6e",
+  "last_accepted_sha": "132cc200d866cd286e3fb127e701822d410f8316",
   "stage_init_sha": "650beece0012352827ef3dd879ae525a0d0f4cb7",
   "dispatch_message_id": "queue-stage-3",
   "stage_opened_at": 1797606323.343,
@@ -108,7 +108,8 @@
     "WO-06.r1a",
     "WO-06.r2a",
     "WO-06.r1b",
-    "WO-06.r1c"
+    "WO-06.r1c",
+    "WO-SCORE-1"
   ],
   "wo": {
     "WO-01": {
@@ -216,10 +217,11 @@
       "reqs": [
         "REQ-45"
       ],
-      "status": "IN_PROGRESS",
+      "status": "ACCEPTED",
       "restore": "last_accepted",
-      "accepted_sha": null,
-      "parent": "WO-06"
+      "accepted_sha": "132cc200d866cd286e3fb127e701822d410f8316",
+      "parent": "WO-06",
+      "mutation": "ok"
     },
     "WO-06.r2a": {
       "reqs": [
@@ -230,6 +232,78 @@
       "accepted_sha": "d06f3e68d18cecf33344528ef4df69021842148b",
       "parent": "WO-06.r1a",
       "mutation": "ok"
+    },
+    "WO-SCORE-1": {
+      "reqs": [
+        "REQ-25",
+        "REQ-64",
+        "REQ-33",
+        "REQ-04",
+        "REQ-05",
+        "REQ-35",
+        "REQ-39",
+        "REQ-29",
+        "REQ-44",
+        "REQ-45",
+        "REQ-01",
+        "REQ-02",
+        "REQ-03",
+        "REQ-06",
+        "REQ-07",
+        "REQ-08",
+        "REQ-09",
+        "REQ-10",
+        "REQ-11",
+        "REQ-12",
+        "REQ-13",
+        "REQ-14",
+        "REQ-15",
+        "REQ-16",
+        "REQ-17",
+        "REQ-18",
+        "REQ-19",
+        "REQ-20",
+        "REQ-21",
+        "REQ-22",
+        "REQ-23",
+        "REQ-24",
+        "REQ-26",
+        "REQ-27",
+        "REQ-28",
+        "REQ-30",
+        "REQ-31",
+        "REQ-32",
+        "REQ-34",
+        "REQ-36",
+        "REQ-37",
+        "REQ-38",
+        "REQ-40",
+        "REQ-41",
+        "REQ-42",
+        "REQ-43",
+        "REQ-46",
+        "REQ-47",
+        "REQ-48",
+        "REQ-49",
+        "REQ-50",
+        "REQ-51",
+        "REQ-52",
+        "REQ-53",
+        "REQ-54",
+        "REQ-55",
+        "REQ-56",
+        "REQ-57",
+        "REQ-58",
+        "REQ-59",
+        "REQ-60",
+        "REQ-61",
+        "REQ-62",
+        "REQ-63"
+      ],
+      "status": "IN_PROGRESS",
+      "restore": "keep",
+      "accepted_sha": null,
+      "parent": null
     }
   },
   "spec_queue": [
@@ -251,5 +325,15 @@
   "materials": {
     "files": 4,
     "sha256": "e68cb62d369e3d959526dae182c6dd349a2ce31624582cf173396fd21df8cffe"
+  },
+  "score": {
+    "phase": "RUNNING",
+    "k": 1,
+    "cap": 3,
+    "best_sha": "132cc200d866cd286e3fb127e701822d410f8316",
+    "best_tree": "7ccb3a8d22462f9dd9a534d7d3413d4fec1fab19",
+    "best_value": -121177.0,
+    "bench_tree": "534203949f730561759a6511217b2032e30928c9",
+    "history": []
   }
 }
