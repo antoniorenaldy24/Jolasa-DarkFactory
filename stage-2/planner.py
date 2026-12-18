@@ -80,8 +80,8 @@ def starting_plan(state, day: int, slots: int) -> list[dict]:
 
 
 def _best_action(state, day: int, deployment: dict, ecosystem: str, name: str,
-                 exposures: list[dict], installed: str):
-    """Choose the target with the lowest residual exposure cost before the next window."""
+                 exposures: list[dict], installed: str, allowed_slots=None):
+    """Choose the lowest-residual-cost target, optionally within existing slots."""
     next_window = day + next(offset for offset in range(1, 8)
                              if (day + offset) % 7 in deployment["windows"])
     days = range(day, next_window)
@@ -95,6 +95,10 @@ def _best_action(state, day: int, deployment: dict, ecosystem: str, name: str,
             continue
         target = row["version"]
         target_version = version(target, ecosystem)
+        upgrade = {"deployment_id": deployment["deployment_id"], "ecosystem": ecosystem,
+                   "package": name, "version": target}
+        if allowed_slots is not None and _slot_key(upgrade) not in allowed_slots:
+            continue
         if target_version <= installed_version:
             continue
         if all(inside(target, state.advisories[exposure["advisory_id"]]["ranges"], ecosystem)
@@ -116,11 +120,10 @@ def _best_action(state, day: int, deployment: dict, ecosystem: str, name: str,
         if (best is None or value > best[0]
                 or (value == best[0] and (release_day > best[3]
                     or (release_day == best[3] and target_version < best[1])))):
-            best = (value, target_version, target, release_day)
+            best = (value, target_version, target, release_day, upgrade)
     if best is None:
         return None
-    return best[0], {"deployment_id": deployment["deployment_id"], "ecosystem": ecosystem,
-                     "package": name, "version": best[2]}
+    return best[0], best[4]
 
 
 def make_plan(state, day: int, slots: int) -> list[dict]:
@@ -136,12 +139,15 @@ def make_plan(state, day: int, slots: int) -> list[dict]:
             identity = (deployment_id, exposure["ecosystem"], exposure["package"])
             grouped.setdefault(identity, []).append(exposure)
     actions = []
+    pending = {}
     for (deployment_id, ecosystem, name), exposures in grouped.items():
         deployment = state.deployments[deployment_id]
         installed = next((row["version"] for row in deployment["packages"]
                           if row["ecosystem"] == ecosystem and row["package"] == name), None)
         if installed is None:
             continue
+        identity = (deployment_id, ecosystem, name)
+        pending[identity] = (deployment, exposures, installed)
         action = _best_action(state, day, deployment, ecosystem, name, exposures, installed)
         if action is not None:
             actions.append(action)
@@ -151,7 +157,15 @@ def make_plan(state, day: int, slots: int) -> list[dict]:
     for _, action in actions:
         slot_key = _slot_key(action)
         if slot_key not in slot_keys and len(slot_keys) >= slots:
-            continue
+            identity = (action["deployment_id"], action["ecosystem"], action["package"])
+            deployment, exposures, installed = pending[identity]
+            alternative = _best_action(state, day, deployment, action["ecosystem"],
+                                       action["package"], exposures, installed,
+                                       allowed_slots=slot_keys)
+            if alternative is None:
+                continue
+            action = alternative[1]
+            slot_key = _slot_key(action)
         upgrades.append(action)
         slot_keys.add(slot_key)
     return upgrades
