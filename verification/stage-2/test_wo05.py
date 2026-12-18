@@ -150,9 +150,29 @@ def expected_rows(api_rows):
     return out
 
 
+def rows_match(page, api_rows, limit=50):
+    expected = expected_rows(api_rows[:limit])
+    got = read_rows(page)
+    if got is None or len(got) != len(expected):
+        return False
+    if [g["id"] for g in got] != [e["id"] for e in expected]:
+        return False
+    for g, e in zip(got, expected):
+        fields = g["fields"]
+        if fields.get(g["id"] + "-package") != e["package"]:
+            return False
+        if fields.get(g["id"] + "-version") != e["version"]:
+            return False
+        if fields.get(g["id"] + "-due") != e["due"]:
+            return False
+        if fields.get(g["id"] + "-state") != e["state"]:
+            return False
+    return True
+
+
 def check_rows(page, api_rows, limit=50):
     expected = expected_rows(api_rows[:limit])
-    wait_for(lambda: (read_rows(page) or []) and len(read_rows(page)) == len(expected))
+    wait_for(lambda: rows_match(page, api_rows, limit))
     got = read_rows(page)
     assert len(got) == len(expected)
     assert [g["id"] for g in got] == [e["id"] for e in expected]
@@ -177,11 +197,16 @@ def test_req58_dashboard_served_without_token_same_host_and_testids(http, base_u
     page.goto(base_url + "/dashboard")
     for tid in ("dashboard-token", "dashboard-open", "dashboard-refresh", "exposures-ecosystem"):
         assert page.locator(f'[data-testid="{tid}"]').count() >= 1, tid
-    assert page.locator('[data-testid="dashboard-token"]').first.evaluate("el => el.tagName") == "INPUT"
+    token_input = page.locator('[data-testid="dashboard-token"]').first
+    assert token_input.evaluate("el => el.tagName") == "INPUT"
+    assert token_input.evaluate("el => el.type") == "text"
     assert page.locator('[data-testid="dashboard-open"]').first.evaluate("el => el.tagName") == "BUTTON"
     assert page.locator('[data-testid="dashboard-refresh"]').first.evaluate("el => el.tagName") == "BUTTON"
     assert page.locator('[data-testid="exposures-ecosystem"]').first.evaluate("el => el.tagName") == "SELECT"
     assert page.locator('[data-testid="exposures"]').count() >= 1
+    token_input.fill("ops-1")
+    page.locator('[data-testid="dashboard-open"]').click()
+    wait_open(page)
     assert requests, "expected page requests"
     for url in requests:
         assert url.startswith(base_url + "/") or url == base_url, url
@@ -191,11 +216,13 @@ def test_req58_dashboard_served_without_token_same_host_and_testids(http, base_u
 def test_req63_no_fleet_visible_before_successful_open(http, base_url, page):
     build_fleet(http, base_url)
     page.goto(base_url + "/dashboard")
+    page.wait_for_timeout(400)
     assert no_fleet_visible(page)
     assert not page.locator('[data-testid="dashboard-error"]').is_visible()
     page.locator('[data-testid="dashboard-token"]').fill("team-1")
     page.locator('[data-testid="dashboard-open"]').click()
     wait_for(lambda: page.locator('[data-testid="dashboard-error"]').is_visible())
+    page.wait_for_timeout(400)
     assert no_fleet_visible(page)
 
 
@@ -223,13 +250,25 @@ def test_req59_open_error_visibility_and_refresh_retains_token_and_filter(http, 
     page.select_option('[data-testid="exposures-ecosystem"]', "heron")
     heron = get(http, base_url, "/exposures", "ops-1", {"ecosystem": "heron"}).json()["exposures"]
     check_rows(page, heron)
+    summary_before = get(http, base_url, "/summary", "ops-1").json()
+
+    r = post(http, base_url, "/advisories/AH1/exploited", "feed-1", {"day": 20})
+    assert r.status_code == 200
+    heron_after = get(http, base_url, "/exposures", "ops-1", {"ecosystem": "heron"}).json()["exposures"]
+    summary_after = get(http, base_url, "/summary", "ops-1").json()
+    assert summary_after["exploited_open"] > summary_before["exploited_open"]
+    assert any(e["advisory_id"] == "AH1" and e["exploited"] for e in heron_after)
+    assert [e["exploited"] for e in heron_after] != [e["exploited"] for e in heron]
 
     page.locator('[data-testid="dashboard-refresh"]').click()
     wait_open(page)
-    wait_for(lambda: (read_rows(page) or []) and len(read_rows(page)) == len(heron[:50]))
+    wait_for(lambda: rows_match(page, heron_after))
     assert page.locator('[data-testid="dashboard-token"]').input_value() == "ops-1"
     assert page.locator('[data-testid="exposures-ecosystem"]').input_value() == "heron"
-    check_rows(page, heron)
+    check_rows(page, heron_after)
+    assert not page.locator('[data-testid="dashboard-error"]').is_visible()
+    assert page.locator('[data-testid="summary-exploited-open"]').inner_text().strip() == str(
+        summary_after["exploited_open"])
 
     page.locator('[data-testid="dashboard-token"]').fill("team-1")
     page.locator('[data-testid="dashboard-refresh"]').click()
@@ -270,6 +309,20 @@ def test_req60_summary_fields_match_api_as_plain_decimals(http, base_url, page):
         assert text.isdigit(), (tid, text)
         assert text == str(summary[field]), (tid, text, summary[field])
 
+    r = post(http, base_url, "/releases", "feed-1",
+             {"ecosystem": "plain", "package": "daymove2", "version": "1.0.0", "day": 30})
+    assert r.status_code == 201
+    summary2 = get(http, base_url, "/summary", "ops-1").json()
+    assert summary2["day"] == 30
+    assert summary2["day"] != summary["day"]
+    page.locator('[data-testid="dashboard-refresh"]').click()
+    wait_for(lambda: page.locator('[data-testid="summary-day"]').inner_text().strip() == "30")
+    for tid, field in mapping.items():
+        text = page.locator(f'[data-testid="{tid}"]').inner_text().strip()
+        assert text.isdigit(), (tid, text)
+        assert text == str(summary2[field]), (tid, text, summary2[field])
+    assert not page.locator('[data-testid="dashboard-error"]').is_visible()
+
 
 @pytest.mark.req("REQ-61")
 def test_req61_ecosystem_select_options_and_filtering(http, base_url, page):
@@ -285,7 +338,7 @@ def test_req61_ecosystem_select_options_and_filtering(http, base_url, page):
     assert set(values) == {"", "plain", "wren", "heron", "crane"}
     assert values.count("") == 1
 
-    for eco in ("", "plain", "wren", "heron", "crane"):
+    for eco in ("wren", "plain", "heron", "crane", "", "heron", ""):
         page.select_option('[data-testid="exposures-ecosystem"]', eco)
         params = {"ecosystem": eco} if eco else None
         rows = get(http, base_url, "/exposures", "ops-1", params).json()["exposures"]
@@ -293,6 +346,8 @@ def test_req61_ecosystem_select_options_and_filtering(http, base_url, page):
         check_rows(page, rows)
         if eco:
             assert all(e["ecosystem"] == eco for e in rows)
+        else:
+            assert len({e["ecosystem"] for e in rows}) > 1
 
 
 @pytest.mark.req("REQ-62")

@@ -1,60 +1,72 @@
 {
-  "console_errors": [
-    "Failed to load resource: the server responded with a status of 401 (Unauthorized)"
-  ],
-  "content_type": "application/json; charset\u003dutf-8",
-  "control_breakdown": {},
+  "console_errors": [],
+  "content_type": "text/html; charset\u003dutf-8",
+  "control_breakdown": {
+    "button": 2,
+    "form": 0,
+    "input": 2,
+    "link": 0
+  },
   "external_requests": [],
-  "has_csp": false,
-  "has_h1": false,
+  "has_csp": true,
+  "has_h1": true,
   "has_nosniff": true,
-  "has_title": false,
-  "has_viewport": false,
-  "interactive_controls": 0,
-  "is_html": false,
+  "has_title": true,
+  "has_viewport": true,
+  "interactive_controls": 4,
+  "is_html": true,
   "mobile_overflow_px": 0,
   "page_errors": [],
   "pages": [
     {
-      "console_errors": [
-        "Failed to load resource: the server responded with a status of 401 (Unauthorized)"
-      ],
-      "content_type": "application/json; charset\u003dutf-8",
-      "control_breakdown": {},
+      "console_errors": [],
+      "content_type": "text/html; charset\u003dutf-8",
+      "control_breakdown": {
+        "button": 2,
+        "form": 0,
+        "input": 2,
+        "link": 0
+      },
       "external_requests": [],
-      "has_csp": false,
-      "has_h1": false,
+      "has_csp": true,
+      "has_h1": true,
       "has_nosniff": true,
-      "has_title": false,
-      "has_viewport": false,
-      "interactive_controls": 0,
-      "is_html": false,
+      "has_title": true,
+      "has_viewport": true,
+      "interactive_controls": 4,
+      "is_html": true,
       "mobile_overflow_px": 0,
       "page_errors": [],
       "path": "/dashboard",
-      "previews": {},
-      "status": 401,
-      "text_length": 0,
+      "previews": {
+        "ui-preview-mobile.jpg": 16242,
+        "ui-preview.jpg": 23390
+      },
+      "status": 200,
+      "text_length": 128,
       "unlabeled_inputs": 0,
       "url": "http://sut:8080/dashboard"
     }
   ],
   "path": "/dashboard",
-  "previews": {},
-  "status": 401,
+  "previews": {
+    "ui-preview-mobile.jpg": 16242,
+    "ui-preview.jpg": 23390
+  },
+  "status": 200,
   "summary": {
-    "console_errors": 1,
+    "console_errors": 0,
     "external_requests": 0,
-    "has_csp": false,
+    "has_csp": true,
     "has_nosniff": true,
-    "interactive_controls": 0,
-    "is_html": false,
+    "interactive_controls": 4,
+    "is_html": true,
     "mobile_overflow_px": 0,
     "page_errors": 0,
-    "status": 401,
+    "status": 200,
     "unlabeled_inputs": 0
   },
-  "text_length": 0,
+  "text_length": 128,
   "unlabeled_inputs": 0,
   "url": "http://sut:8080/dashboard"
 }
