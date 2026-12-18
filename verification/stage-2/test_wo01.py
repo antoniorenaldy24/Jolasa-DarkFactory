@@ -167,6 +167,7 @@ def test_req47_every_package_record_carries_ecosystem(http, base_url):
     assert {k: r_rel.json()["release"][k] for k in ("ecosystem", "package", "version", "day")} == {
         "ecosystem": "heron", "package": "libz", "version": "1.9", "day": 0}
     assert release(http, base_url, "libz", "2.0", 0, "heron").status_code == 201
+    assert release(http, base_url, "plainpkg", "1.0.0", 0).status_code == 201
 
     r_adv = advisory(http, base_url, "A1", "libz",
                      [{"introduced": "1.9", "fixed": "2.0"}], 50, 0, "heron")
@@ -178,22 +179,25 @@ def test_req47_every_package_record_carries_ecosystem(http, base_url):
         "ranges": [{"introduced": "1.9", "fixed": "2.0"}],
         "severity": 50, "likelihood": 10, "published_day": 0, "exploited_day": None}
 
-    r_scan = scan(http, base_url, "d1", 1, [("libz", "1.9", "heron")])
+    r_scan = scan(http, base_url, "d1", 1, [("libz", "1.9", "heron"),
+                                            ("plainpkg", "1.0.0")])
     assert r_scan.status_code == 200
     dep = r_scan.json()["deployment"]
     assert {k: dep[k] for k in ("deployment_id", "team_id", "criticality",
                                 "windows", "last_scan_day")} == {
         "deployment_id": "d1", "team_id": "t1", "criticality": 3,
         "windows": [0, 1, 2, 3, 4, 5, 6], "last_scan_day": 1}
-    assert len(dep["packages"]) == 1
-    assert {k: dep["packages"][0][k] for k in ("ecosystem", "package", "version")} == {
-        "ecosystem": "heron", "package": "libz", "version": "1.9"}
+    assert [{k: p[k] for k in ("ecosystem", "package", "version")}
+            for p in dep["packages"]] == [
+        {"ecosystem": "heron", "package": "libz", "version": "1.9"},
+        {"ecosystem": "plain", "package": "plainpkg", "version": "1.0.0"}]
 
     r_get = get(http, base_url, "/deployments/d1", "team-1")
     assert r_get.status_code == 200
-    assert {k: r_get.json()["deployment"]["packages"][0][k]
-            for k in ("ecosystem", "package", "version")} == {
-        "ecosystem": "heron", "package": "libz", "version": "1.9"}
+    assert [{k: p[k] for k in ("ecosystem", "package", "version")}
+            for p in r_get.json()["deployment"]["packages"]] == [
+        {"ecosystem": "heron", "package": "libz", "version": "1.9"},
+        {"ecosystem": "plain", "package": "plainpkg", "version": "1.0.0"}]
 
     rows = [e for e in exposures(http, base_url) if e["deployment_id"] == "d1"
             and e["advisory_id"] == "A1"]
@@ -202,7 +206,7 @@ def test_req47_every_package_record_carries_ecosystem(http, base_url):
                                     "package", "version", "opened_day", "fix_by",
                                     "exploited", "overdue")} == {
         "deployment_id": "d1", "advisory_id": "A1", "ecosystem": "heron",
-        "package": "libz", "version": "1.9", "opened_day": 1, "fix_by": 31,
+        "package": "libz", "version": "1.9", "opened_day": 1, "fix_by": 91,
         "exploited": False, "overdue": False}
 
     r_plan = post(http, base_url, "/plans", "ops-1", {"day": 2, "slots": 1})
@@ -211,6 +215,67 @@ def test_req47_every_package_record_carries_ecosystem(http, base_url):
     assert len(ups) == 1
     assert {k: ups[0][k] for k in ("deployment_id", "ecosystem", "package", "version")} == {
         "deployment_id": "d1", "ecosystem": "heron", "package": "libz", "version": "2.0"}
+
+
+@pytest.mark.req("REQ-02")
+def test_req02_latest_scan_only_with_ecosystem_entries(http, base_url):
+    setup(http, base_url)
+    assert release(http, base_url, "libz", "1.0.0", 0).status_code == 201
+    assert release(http, base_url, "libz", "1.1.0", 0).status_code == 201
+    assert release(http, base_url, "other", "1.0.0", 0).status_code == 201
+    assert release(http, base_url, "wrenpkg", "1.0.0", 0, "wren").status_code == 201
+    assert advisory(http, base_url, "ADV", "libz",
+                    [{"introduced": "1.0.0", "fixed": "1.1.0"}], 50, 0).status_code == 201
+
+    r = scan(http, base_url, "d1", 1, [("libz", "1.0.0")])
+    assert r.status_code == 200
+    sp = r.json()["deployment"]["packages"]
+    assert len(sp) == 1
+    assert {k: sp[0][k] for k in ("ecosystem", "package", "version")} == {
+        "ecosystem": "plain", "package": "libz", "version": "1.0.0"}
+    dep = get(http, base_url, "/deployments/d1", "ops-1")
+    assert dep.status_code == 200
+    assert [{k: p[k] for k in ("ecosystem", "package", "version")}
+            for p in dep.json()["deployment"]["packages"]] == [
+        {"ecosystem": "plain", "package": "libz", "version": "1.0.0"}]
+    rows = [e for e in exposures(http, base_url)
+            if e["deployment_id"] == "d1" and e["advisory_id"] == "ADV"]
+    assert len(rows) == 1
+    assert rows[0]["ecosystem"] == "plain"
+    assert rows[0]["version"] == "1.0.0"
+
+    plan = post(http, base_url, "/plans", "ops-1", {"day": 2, "slots": 5})
+    assert plan.status_code == 201
+    dep = get(http, base_url, "/deployments/d1", "ops-1")
+    assert [{k: p[k] for k in ("ecosystem", "package", "version")}
+            for p in dep.json()["deployment"]["packages"]] == [
+        {"ecosystem": "plain", "package": "libz", "version": "1.0.0"}]
+
+    r = scan(http, base_url, "d1", 3, [("libz", "1.1.0"), ("other", "1.0.0"),
+                                       ("wrenpkg", "1.0.0", "wren")])
+    assert r.status_code == 200
+    dep = get(http, base_url, "/deployments/d1", "ops-1")
+    assert [{k: p[k] for k in ("ecosystem", "package", "version")}
+            for p in dep.json()["deployment"]["packages"]] == [
+        {"ecosystem": "plain", "package": "libz", "version": "1.1.0"},
+        {"ecosystem": "plain", "package": "other", "version": "1.0.0"},
+        {"ecosystem": "wren", "package": "wrenpkg", "version": "1.0.0"}]
+    assert not any(e["deployment_id"] == "d1" and e["advisory_id"] == "ADV"
+                   for e in exposures(http, base_url))
+
+    r = scan(http, base_url, "d1", 4, [])
+    assert r.status_code == 200
+    assert get(http, base_url, "/deployments/d1", "ops-1").json()["deployment"]["packages"] == []
+    assert not any(e["deployment_id"] == "d1" for e in exposures(http, base_url))
+
+    r = scan(http, base_url, "d1", 5, [("libz", "1.0.0")])
+    assert r.status_code == 200
+    rp = get(http, base_url, "/deployments/d1", "ops-1").json()["deployment"]["packages"]
+    assert len(rp) == 1
+    assert {k: rp[0][k] for k in ("ecosystem", "package", "version")} == {
+        "ecosystem": "plain", "package": "libz", "version": "1.0.0"}
+    assert any(e["deployment_id"] == "d1" and e["advisory_id"] == "ADV"
+               for e in exposures(http, base_url))
 
 
 @pytest.mark.req("REQ-11")
@@ -235,7 +300,9 @@ def test_req11_version_syntax_all_positions_and_overlong(http, base_url):
     r_long_ok = release(http, base_url, "libz", "1.0.0+" + "a" * 58, 0, "wren")
     assert r_long_ok.status_code == 201
 
-    assert release(http, base_url, "libz", "1.0.0", 0, "wren").status_code == 201
+    dup_w = release(http, base_url, "libz", "1.0.0", 0, "wren")
+    assert dup_w.status_code == 409
+    assert err_code(dup_w) == "already_released"
     r_bad_range = advisory(http, base_url, "BR", "libz",
                            [{"introduced": "1.0", "fixed": "2.0.0"}], 50, 0, "wren")
     assert r_bad_range.status_code == 422
@@ -365,7 +432,7 @@ def test_req48_wren_version_grammar(http, base_url):
 @pytest.mark.req("REQ-49")
 def test_req49_wren_ordering_range_membership_and_equivalence(http, base_url):
     setup(http, base_url)
-    chain = ["1.0.0-alpha", "1.0.0-alpha.1", "1.0.0-alpha.beta", "1.0.0-beta",
+    chain = ["1.0.0-alpha", "1.0.0-alpha.beta", "1.0.0-alpha.1", "1.0.0-beta",
              "1.0.0-beta.2", "1.0.0-beta.11", "1.0.0-rc.1", "1.0.0-1",
              "1.0.0-1.alpha", "1.0.0-1.1", "1.0.0-2", "1.0.0-11",
              "1.0.0+b1", "1.9.0", "1.10.0"]
@@ -382,6 +449,10 @@ def test_req49_wren_ordering_range_membership_and_equivalence(http, base_url):
     r_build = advisory(http, base_url, "RB", "libz",
                        [{"introduced": "1.0.0-alpha", "fixed": "1.0.0+b1"}], 50, 0, "wren")
     assert r_build.status_code == 201
+    rev = advisory(http, base_url, "RREV", "libz",
+                   [{"introduced": "1.0.0-alpha.1", "fixed": "1.0.0-alpha.beta"}], 50, 0, "wren")
+    assert rev.status_code == 422
+    assert err_code(rev) == "validation_failed"
 
     day = 1
     for i in range(len(chain) - 1):
@@ -397,7 +468,7 @@ def test_req49_wren_ordering_range_membership_and_equivalence(http, base_url):
                if e["deployment_id"] == "d1"}
         assert f"R{i:02d}" not in ids, (lo, hi)
 
-    assert scan(http, base_url, "d1", day, [("libz", "1.0.0", "wren")]).status_code == 200
+    assert scan(http, base_url, "d1", day, [("libz", "1.0.0-11", "wren")]).status_code == 200
     assert any(e["advisory_id"] == "RB" for e in exposures(http, base_url))
     assert scan(http, base_url, "d1", day + 1, [("libz", "1.0.0+b2", "wren")]).status_code == 200
     assert not any(e["advisory_id"] == "RB" for e in exposures(http, base_url))
@@ -421,8 +492,9 @@ def test_req50_heron_version_grammar(http, base_url):
         assert r.json()["release"]["version"] == v
     invalid = ["2", "1.2.3.4.5.6", "2.0rc", "2.0.post", "2.0.dev",
                "2.0rc1.post2", "2.0a1b2", "2.0.alpha1", "!2.0", "01!2.0",
-               "2.0-rc1", "2.0c1", "2.0post1", "2.0rc01", "2.0.post01",
-               "2.0.dev01", "2.0.1.2.3.4", "2.0RC1", "2.0.Post1", "2..0",
+               "2.0-rc1", "2.0c1", "2.0post1", "2.0rc01", "2.0a01",
+               "2.0b01", "2.0.post01", "2.0.dev01", "2.01", "2.0.01",
+               "2.0.1.2.3.4", "2.0RC1", "2.0.Post1", "2..0",
                "2.0.", "v2.0", "2.0+1"]
     for v in invalid:
         r = release(http, base_url, "badheron", v, 0, "heron")
@@ -449,11 +521,12 @@ def test_req50_heron_version_grammar(http, base_url):
 def test_req51_heron_ordering_and_equivalence(http, base_url):
     setup(http, base_url)
     chain = ["1.0.dev0", "1.0a1", "1.0a2", "1.0b1", "1.0rc1", "1.0",
-             "1.0.post1", "1.0.post2", "1.0.1", "1.1", "2.0", "1!0.3"]
+             "1.0.post1", "1.0.post2", "1.0.1", "1.1", "2.0", "1!0.2",
+             "1!0.3", "1!0.4"]
     for v in chain:
         r = release(http, base_url, "libz", v, 0, "heron")
         assert r.status_code == 201, v
-    for alt in ["2.0.0", "2.0.0.0.0", "0!2.0"]:
+    for alt in ["2.0.0", "2.0.0.0.0", "0!2.0", "1!0.3.0"]:
         dup = release(http, base_url, "libz", alt, 0, "heron")
         assert dup.status_code == 409, alt
         assert err_code(dup) == "already_released"
@@ -465,6 +538,16 @@ def test_req51_heron_ordering_and_equivalence(http, base_url):
         r = advisory(http, base_url, f"H{i:02d}", "libz",
                      [{"introduced": chain[i], "fixed": chain[i + 1]}], 50, 0, "heron")
         assert r.status_code == 201, (chain[i], chain[i + 1])
+    for aid, lo, hi in [("HREV1", "1!0.3", "1.0a1"),
+                        ("HREV2", "1!0.3", "2.0"),
+                        ("HREV3", "1.0.post1", "1.0")]:
+        rev = advisory(http, base_url, aid, "libz",
+                       [{"introduced": lo, "fixed": hi}], 50, 0, "heron")
+        assert rev.status_code == 422, (lo, hi)
+        assert err_code(rev) == "validation_failed"
+    hep = advisory(http, base_url, "HEP", "libz",
+                   [{"introduced": "2.0", "fixed": "1!0.3"}], 50, 0, "heron")
+    assert hep.status_code == 201
     day = 1
     for i in range(len(chain) - 1):
         lo, hi = chain[i], chain[i + 1]
@@ -478,12 +561,39 @@ def test_req51_heron_ordering_and_equivalence(http, base_url):
         ids = {e["advisory_id"] for e in exposures(http, base_url)
                if e["deployment_id"] == "d1"}
         assert f"H{i:02d}" not in ids, (lo, hi)
+    assert scan(http, base_url, "d1", day, [("libz", "1!0.2", "heron")]).status_code == 200
+    day += 1
+    ids = {e["advisory_id"] for e in exposures(http, base_url)
+           if e["deployment_id"] == "d1"}
+    assert "HEP" in ids
+    assert scan(http, base_url, "d1", day, [("libz", "1!0.3.0", "heron")]).status_code == 200
+    day += 1
+    ids = {e["advisory_id"] for e in exposures(http, base_url)
+           if e["deployment_id"] == "d1"}
+    assert "HEP" not in ids
+    assert scan(http, base_url, "d1", day, [("libz", "1.0.1", "heron")]).status_code == 200
+    day += 1
+    ids = {e["advisory_id"] for e in exposures(http, base_url)
+           if e["deployment_id"] == "d1"}
+    assert "HEP" in ids
+    assert scan(http, base_url, "d1", day, [("libz", "1!0.4", "heron")]).status_code == 200
+    day += 1
+    ids = {e["advisory_id"] for e in exposures(http, base_url)
+           if e["deployment_id"] == "d1"}
+    assert "HEP" not in ids
     assert scan(http, base_url, "d1", day, [("libz", "1.0a1", "heron")]).status_code == 200
     plan = post(http, base_url, "/plans", "ops-1", {"day": day + 1, "slots": 1})
     assert plan.status_code == 201
     ups = [u for u in plan.json()["plan"]["upgrades"] if u["deployment_id"] == "d1"]
     assert len(ups) == 1
-    assert ups[0]["version"] == "1.0a2"
+    assert {k: ups[0][k] for k in ("deployment_id", "ecosystem", "package")} == {
+        "deployment_id": "d1", "ecosystem": "heron", "package": "libz"}
+    assert ups[0]["version"] in set(chain[2:])
+    assert scan(http, base_url, "d1", day + 2,
+                [("libz", ups[0]["version"], "heron")]).status_code == 200
+    ids = {e["advisory_id"] for e in exposures(http, base_url)
+           if e["deployment_id"] == "d1"}
+    assert "H01" not in ids
 
 
 @pytest.mark.req("REQ-52")
