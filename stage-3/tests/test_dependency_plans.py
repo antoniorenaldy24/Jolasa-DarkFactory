@@ -213,6 +213,39 @@ class DependencyPlanTests(unittest.TestCase):
         self.assertEqual({(row["package"], row["version"])
                           for row in make_plan(self.state, 0, 3)}, expected)
 
+    def test_zero_slots_never_emit_a_coordinated_set(self):
+        for value in ("1.0.0", "1.5.0", "2.0.0"):
+            self.release("libz", value)
+        self.release("app", "1.0.0", [{"package": "libz", "range": {
+            "introduced": "1.0.0", "fixed": "2.0.0"}}])
+        self.release("app", "2.0.0", [{"package": "libz", "range": {
+            "introduced": "1.5.0", "fixed": "2.0.0"}}])
+        for value in ("1.0.0", "2.0.0"):
+            self.release("util", value)
+        self.advisory(package="app", fixed="2.0.0")
+        self.assertEqual(self.call("POST", "/advisories", "feed", {
+            "advisory_id": "A2", "package": "util",
+            "ranges": [{"introduced": "1.0.0", "fixed": "2.0.0"}],
+            "severity": 75, "likelihood": 120, "day": 0,
+        })[0], 201)
+        self.scan([("plain", "app", "1.0.0"), ("plain", "libz", "1.0.0"),
+                   ("plain", "util", "1.0.0")])
+        status, answer = self.call("POST", "/plans", "ops", {"day": 7, "slots": 0})
+        self.assertEqual(status, 201)
+        self.assertEqual(answer["plan"]["upgrades"], [])
+
+    def test_too_small_grouped_set_does_not_emit_preventive_upgrade(self):
+        for value in ("1.0.0", "1.5.0", "2.0.0"):
+            self.release("libz", value, ecosystem="wren")
+        self.release("app", "1.0.0", ecosystem="wren")
+        self.release("app", "2.0.0", [{"package": "libz", "range": {
+            "introduced": "1.5.0", "fixed": "2.0.0"}}], ecosystem="wren")
+        self.advisory(package="app", fixed="2.0.0", ecosystem="wren")
+        self.scan([("wren", "app", "1.0.0"), ("wren", "libz", "1.0.0")])
+        status, answer = self.call("POST", "/plans", "ops", {"day": 7, "slots": 1})
+        self.assertEqual(status, 201)
+        self.assertEqual(answer["plan"]["upgrades"], [])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -251,7 +251,7 @@ def dependency_plan(state, day: int, slots: int, allow_repairs: bool = True) -> 
         return baseline
     from dependency_optimizer import improve_plan
     planned = improve_plan(state, day, slots, baseline, allow_repairs)
-    return _preventive(state, day, slots, planned)
+    return planned
 
 
 def starting_plan(state, day: int, slots: int) -> list[dict]:
