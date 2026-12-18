@@ -237,6 +237,47 @@ class DependencyPlanTests(unittest.TestCase):
         optimized = make_plan(self.state, 1, 2)
         self.assertEqual({(row["package"], row["version"]) for row in optimized},
                          {("app", "1.1.0"), ("lib", "2.1.0")})
+    def test_optimized_coordinates_preferred_targets_before_oldest_fit_fallback(self):
+        self.assertEqual(self.call("POST", "/_test/reset", body={
+            **self.reset,
+            "deployments": [
+                {"deployment_id": "d1", "team_id": "t1", "criticality": 4,
+                 "windows": list(range(7))},
+                {"deployment_id": "d2", "team_id": "t1", "criticality": 2,
+                 "windows": list(range(7))},
+            ],
+        })[0], 204)
+        for package, dependency in (("lib", None), ("base", None),
+                                    ("app", "lib"), ("tool", "base")):
+            values = ("1.0.0", "2.0.0") if dependency is None else ("1.0.0", "1.1.0", "1.2.0")
+            for value in values:
+                requires = None
+                if dependency is not None:
+                    introduced = "2.0.0" if value == "1.2.0" else "1.0.0"
+                    fixed = "3.0.0" if value == "1.2.0" else "2.0.0"
+                    requires = [{"package": dependency, "range": {
+                        "introduced": introduced, "fixed": fixed}}]
+                self.release(package, value, requires)
+        for advisory_id, package, fixed, severity in (
+                ("APP1", "app", "1.1.0", 80), ("APP2", "app", "1.2.0", 40),
+                ("TOOL1", "tool", "1.1.0", 70), ("TOOL2", "tool", "1.2.0", 30),
+                ("LIB1", "lib", "2.0.0", 20), ("BASE1", "base", "2.0.0", 10)):
+            self.assertEqual(self.call("POST", "/advisories", "feed", {
+                "advisory_id": advisory_id, "ecosystem": "plain", "package": package,
+                "ranges": [{"introduced": "1.0.0", "fixed": fixed}],
+                "severity": severity, "likelihood": 120, "day": 0,
+            })[0], 201)
+        for deployment_id, packages in (("d1", ("app", "lib")), ("d2", ("tool", "base"))):
+            self.scan([("plain", package, "1.0.0") for package in packages],
+                      deployment_id=deployment_id)
+
+        starting = starting_plan(self.state, 1, 4)
+        self.assertEqual({(row["package"], row["version"]) for row in starting},
+                         {("app", "1.1.0"), ("tool", "1.1.0")})
+        optimized = make_plan(self.state, 1, 4)
+        self.assertEqual({(row["package"], row["version"]) for row in optimized},
+                         {("app", "1.2.0"), ("lib", "2.0.0"),
+                          ("tool", "1.2.0"), ("base", "2.0.0")})
 
 
 if __name__ == "__main__":

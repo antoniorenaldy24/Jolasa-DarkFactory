@@ -195,8 +195,8 @@ def _shared_full(state, slots: int, entries: list[dict], upgrades: list[dict],
 
 
 def _walk(state, slots: int, entries: list[dict], upgrades: list[dict], used: set,
-          allow_repairs: bool) -> list[dict]:
-    """Complete a plan with the dependency-aware starting walk."""
+          allow_repairs: bool, prefer_sets: bool = False) -> list[dict]:
+    """Complete a plan, optionally coordinating a preferred target before falling back."""
     while True:
         if allow_repairs and _cost(upgrades) >= slots:
             return _shared_full(state, slots, entries, upgrades, used)
@@ -214,6 +214,16 @@ def _walk(state, slots: int, entries: list[dict], upgrades: list[dict], used: se
                     used.add(_identity(deployment_id, key))
                     added = True
                     break
+                if prefer_sets and _cost(upgrades + [candidate]) <= slots:
+                    additions = _find_set(state, slots, upgrades,
+                                          {**entry, "closing": [target]}, used)
+                    if additions:
+                        upgrades.extend(additions)
+                        for row in additions:
+                            used.add(_identity(row["deployment_id"],
+                                               (row["ecosystem"], row["package"])))
+                        added = True
+                        break
             if added:
                 break
         if added:
@@ -249,7 +259,7 @@ def complete_plan(state, day: int, slots: int, entries: list[dict],
                   upgrades: list[dict], used: set) -> list[dict]:
     """Fill every useful remaining slot without violating rule 4."""
     del day
-    return _walk(state, slots, entries, upgrades, used, True)
+    return _walk(state, slots, entries, upgrades, used, True, prefer_sets=True)
 
 
 def dependency_plan(state, day: int, slots: int, allow_repairs: bool = True) -> list[dict]:
