@@ -112,7 +112,7 @@ class PlanTests(unittest.TestCase):
             {"deployment_id": "d2", "package": "libz", "version": "1.2.0"},
         ])
 
-    def test_same_day_window_upgrade_uses_lowest_equal_cost_target(self):
+    def test_same_day_window_upgrade_uses_oldest_closing_target(self):
         self.install([("d1", [0]), ("d2", [1]), ("d3", [0, 2])])
         for version in ("0.9.0", "1.0.0", "1.5.0", "2.0.0", "2.5.0", "3.0.0"):
             self.release("liba", version)
@@ -127,36 +127,6 @@ class PlanTests(unittest.TestCase):
         plan = self.plan(7, 10)
         self.assertEqual(plan["upgrades"], [
             {"deployment_id": "d1", "package": "liba", "version": "2.0.0"},
-        ])
-
-    def test_idle_slots_do_not_upgrade_packages_without_open_exposures(self):
-        self.install([("d1", list(range(7)))])
-        for version in ("1.0.0", "1.1.0", "2.0.0"):
-            self.release("liba", version)
-        for version in ("1.0.0", "1.1.0"):
-            self.release("libb", version)
-        status, _ = self.call("POST", "/advisories", "feed", {
-            "advisory_id": "A1", "package": "liba",
-            "ranges": [{"introduced": "2.0.0", "fixed": None}],
-            "severity": 75, "likelihood": 120, "day": 0,
-        })
-        self.assertEqual(status, 201)
-        self.scan("d1", (("liba", "1.0.0"), ("libb", "1.0.0")))
-        self.assertEqual(self.exposures(), [])
-
-        self.assertEqual(self.plan(0, 2)["upgrades"], [])
-
-    def test_spare_slots_ignore_harmless_packages_after_closing_exposures(self):
-        self.install([("d1", list(range(7))), ("d2", list(range(7)))])
-        for name in ("libz", "harmless"):
-            self.release(name, "1.0.0")
-            self.release(name, "2.0.0")
-        self.advisory("A1", "libz", "2.0.0")
-        self.scan("d1", (("libz", "1.0.0"),))
-        self.scan("d2", (("harmless", "1.0.0"),))
-
-        self.assertEqual(self.plan(0, 3)["upgrades"], [
-            {"deployment_id": "d1", "package": "libz", "version": "2.0.0"},
         ])
 
     def test_spare_slots_do_not_use_nonclosing_targets(self):

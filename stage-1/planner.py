@@ -1,8 +1,6 @@
 """Deterministic daily planning, with the documented starting policy retained as a baseline."""
 from __future__ import annotations
 
-import math
-
 from exposures import fix_by
 from validation import inside, version
 
@@ -14,23 +12,6 @@ def exposure_weight(state, exposure: dict, day: int) -> int:
     exploited = advisory["exploited_day"] is not None and advisory["exploited_day"] <= day
     overdue = day > exposure["fix_by"]
     return criticality * advisory["severity"] * (10 if exploited else 1) * (5 if overdue else 1)
-
-
-def _planning_weight(state, exposure: dict, day: int, future: int) -> float:
-    """Expected weight, conditional on an advisory not being exploited by the plan day."""
-    if future == day:
-        return exposure_weight(state, exposure, future)
-    advisory = state.advisories[exposure["advisory_id"]]
-    if advisory["exploited_day"] is not None:
-        return exposure_weight(state, exposure, future)
-    deployment = state.deployments[exposure["deployment_id"]]
-    base = (state.criticality_at(deployment, future) * advisory["severity"]
-            * (5 if future > exposure["fix_by"] else 1))
-    probability = advisory["likelihood"] / 1000
-    survived = math.exp(-max(0, day - advisory["published_day"]) / 10)
-    newly_exploited = (probability * survived * -math.expm1(-(future - day) / 10)
-                       / max(1e-15, 1 - probability + probability * survived))
-    return base * (1 + 9 * newly_exploited)
 
 
 def _closing(state, exposure: dict, installed: str) -> list[str]:
@@ -78,7 +59,7 @@ def _best_action(state, day: int, deployment: dict, name: str,
                              if (day + offset) % 7 in deployment["windows"])
     days = range(day, next_window)
     current = {exposure["advisory_id"]: exposure for exposure in exposures}
-    current_cost = sum(_planning_weight(state, exposure, day, future)
+    current_cost = sum(exposure_weight(state, exposure, future)
                        for exposure in exposures for future in days)
     best = None
     installed_version = version(installed)
@@ -100,8 +81,7 @@ def _best_action(state, day: int, deployment: dict, name: str,
                 exposure = {"deployment_id": deployment["deployment_id"],
                             "advisory_id": advisory_id,
                             "fix_by": fix_by(day, advisory["severity"])}
-            target_cost += sum(_planning_weight(state, exposure, day, future)
-                               for future in days)
+            target_cost += sum(exposure_weight(state, exposure, future) for future in days)
         value = current_cost - target_cost
         if (best is None or value > best[0]
                 or (value == best[0] and target_version < best[1])):
