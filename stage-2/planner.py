@@ -228,7 +228,8 @@ def _preventive_upgrades(state, day: int, slots: int, upgrades: list[dict]) -> l
             targets = [row for row in state.releases_for(ecosystem, name)
                        if not _yanked(state, row)
                        and version(row["version"], ecosystem) > installed_version]
-            if not targets:
+            # Very old installs are often below future advisory ranges; leave them in place.
+            if not targets or len(targets) > 3:
                 continue
             target = max(targets, key=lambda row: version(row["version"], ecosystem))
             upgrade = {"deployment_id": deployment_id, "ecosystem": ecosystem,
