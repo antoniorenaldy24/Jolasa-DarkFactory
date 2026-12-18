@@ -1,0 +1,220 @@
+{
+  "attempt": 1,
+  "commit_sha": "767795ebf0b64e5f8184fecb90dcd9a81dda08e1",
+  "exit_codes": {
+    "airgap_boot": 0,
+    "diff_audit": 0,
+    "docker_build": 0,
+    "isolated_suite": 1,
+    "mutation_smoke": null,
+    "sla_probe": null,
+    "static_scan": 0
+  },
+  "gate_sha256": "bf97ece56e630c472cabfdc565954e1241a954c13af0cc5721f43a9d40e7c2ad",
+  "hmac": null,
+  "key": "S2/WO-01/A1/VERIFY",
+  "metrics": {
+    "durations_s": {
+      "airgap_boot": 2.105,
+      "diff_audit": 0.108,
+      "docker_build": 1.202,
+      "isolated_suite": 19.735,
+      "static_scan": 0.04
+    },
+    "failing_ids": [
+      "verification.stage-1.test_wo02::test_req02_installed_is_latest_scan_only",
+      "verification.stage-2.test_wo01::test_req11_version_syntax_all_positions_and_overlong",
+      "verification.stage-2.test_wo01::test_req47_every_package_record_carries_ecosystem",
+      "verification.stage-2.test_wo01::test_req49_wren_ordering_range_membership_and_equivalence",
+      "verification.stage-2.test_wo01::test_req50_heron_version_grammar",
+      "verification.stage-2.test_wo01::test_req51_heron_ordering_and_equivalence"
+    ],
+    "failing_reqs": [
+      "REQ-02",
+      "REQ-11",
+      "REQ-47",
+      "REQ-49",
+      "REQ-50",
+      "REQ-51"
+    ],
+    "failing_tests_by_req": {
+      "REQ-02": [
+        "verification/stage-1/test_wo02.py::test_req02_installed_is_latest_scan_only"
+      ],
+      "REQ-11": [
+        "verification/stage-2/test_wo01.py::test_req11_version_syntax_all_positions_and_overlong"
+      ],
+      "REQ-47": [
+        "verification/stage-2/test_wo01.py::test_req47_every_package_record_carries_ecosystem"
+      ],
+      "REQ-49": [
+        "verification/stage-2/test_wo01.py::test_req49_wren_ordering_range_membership_and_equivalence"
+      ],
+      "REQ-50": [
+        "verification/stage-2/test_wo01.py::test_req50_heron_version_grammar"
+      ],
+      "REQ-51": [
+        "verification/stage-2/test_wo01.py::test_req51_heron_ordering_and_equivalence"
+      ]
+    },
+    "mutant_details": {},
+    "mutants": {},
+    "mutation": "ok",
+    "organizer_checks_ok": true,
+    "requests_by_failing_test": {
+      "verification.stage-1.test_wo02::test_req02_installed_is_latest_scan_only": 12,
+      "verification.stage-2.test_wo01::test_req11_version_syntax_all_positions_and_overlong": 22,
+      "verification.stage-2.test_wo01::test_req47_every_package_record_carries_ecosystem": 7,
+      "verification.stage-2.test_wo01::test_req49_wren_ordering_range_membership_and_equivalence": 19,
+      "verification.stage-2.test_wo01::test_req50_heron_version_grammar": 15,
+      "verification.stage-2.test_wo01::test_req51_heron_ordering_and_equivalence": 75
+    },
+    "requests_seen": 433,
+    "sla": {
+      "concurrency": 50,
+      "flaky_first": false,
+      "limit_s": 1.0,
+      "paths": [
+        "/exposures",
+        "/summary"
+      ],
+      "runs": [],
+      "skip_reason": "suite_failed",
+      "source": "state",
+      "status": "SKIPPED"
+    },
+    "structured_failures": [
+      {
+        "exc_class": "AssertionError",
+        "excerpt": "1/test_wo02.py:137: in test_req02_installed_is_latest_scan_only\n    assert {\"package\": \"libz\", \"version\": \"1.1.0\"} in pkgs\nE   AssertionError: assert {'package': 'libz', 'version': '1.1.0'} in [{'ecosystem': 'plain', 'package': 'libz', 'version': '1.1.0'}, {'ecosystem': 'plain', 'package': 'other', 'version': '1.0.0'}]",
+        "has_test_frame": true,
+        "kind": "failure",
+        "message": "AssertionError: assert {'package': 'libz', 'version': '1.1.0'} in [{'ecosystem': 'plain', 'package': 'libz', 'version': '1.1.0'}, {'ecosystem': 'plain', 'package': 'other', 'version': '1.0.0'}]",
+        "nodeid": "verification.stage-1.test_wo02::test_req02_installed_is_latest_scan_only",
+        "test_frames": [
+          "verification/stage-1/test_wo02.py:137"
+        ]
+      },
+      {
+        "exc_class": "AssertionError",
+        "excerpt": "   assert {k: rows[0][k] for k in (\"deployment_id\", \"advisory_id\", \"ecosystem\",\nE   AssertionError: assert {'advisory_id...': False, ...} \u003d\u003d {'advisory_id...': False, ...}\nE     \nE     Omitting 8 identical items, use -vv to show\nE     Differing items:\nE     {'fix_by': 91} !\u003d {'fix_by': 31}\nE     Use -v to get more diff",
+        "has_test_frame": true,
+        "kind": "failure",
+        "message": "AssertionError: assert {'advisory_id...': False, ...} \u003d\u003d {'advisory_id...': False, ...}\n  \n  Omitting 8 identical items, use -vv to show\n  Differing items:\n  {'fix_by': 91} !\u003d {'fix_by': 31}\n  Use -v to get more diff",
+        "nodeid": "verification.stage-2.test_wo01::test_req47_every_package_record_carries_ecosystem",
+        "test_frames": [
+          "verification/stage-2/test_wo01.py:201"
+        ]
+      },
+      {
+        "exc_class": "AssertionError",
+        "excerpt": "and_overlong\n    assert release(http, base_url, \"libz\", \"1.0.0\", 0, \"wren\").status_code \u003d\u003d 201\nE   AssertionError: assert 409 \u003d\u003d 201\nE    +  where 409 \u003d <Response [409]>.status_code\nE    +    where <Response [409]> \u003d release(<df_req._TimedSession object at 0x77bcda659e80>, 'http://sut:8080', 'libz', '1.0.0', 0, 'wren')",
+        "has_test_frame": true,
+        "kind": "failure",
+        "message": "AssertionError: assert 409 \u003d\u003d 201\n +  where 409 \u003d <Response [409]>.status_code\n +    where <Response [409]> \u003d release(<df_req._TimedSession object at 0x77bcda659e80>, 'http://sut:8080', 'libz', '1.0.0', 0, 'wren')",
+        "nodeid": "verification.stage-2.test_wo01::test_req11_version_syntax_all_positions_and_overlong",
+        "test_frames": [
+          "verification/stage-2/test_wo01.py:238"
+        ]
+      },
+      {
+        "exc_class": "AssertionError",
+        "excerpt": "verification/stage-2/test_wo01.py:381: in test_req49_wren_ordering_range_membership_and_equivalence\n    assert r.status_code \u003d\u003d 201, (chain[i], chain[i + 1])\nE   AssertionError: ('1.0.0-alpha.1', '1.0.0-alpha.beta')\nE   assert 422 \u003d\u003d 201\nE    +  where 422 \u003d <Response [422]>.status_code",
+        "has_test_frame": true,
+        "kind": "failure",
+        "message": "AssertionError: ('1.0.0-alpha.1', '1.0.0-alpha.beta')\nassert 422 \u003d\u003d 201\n +  where 422 \u003d <Response [422]>.status_code",
+        "nodeid": "verification.stage-2.test_wo01::test_req49_wren_ordering_range_membership_and_equivalence",
+        "test_frames": [
+          "verification/stage-2/test_wo01.py:381"
+        ]
+      },
+      {
+        "exc_class": "AssertionError",
+        "excerpt": "verification/stage-2/test_wo01.py:429: in test_req50_heron_version_grammar\n    assert r.status_code \u003d\u003d 422, v\nE   AssertionError: 2\nE   assert 201 \u003d\u003d 422\nE    +  where 201 \u003d <Response [201]>.status_code",
+        "has_test_frame": true,
+        "kind": "failure",
+        "message": "AssertionError: 2\nassert 201 \u003d\u003d 422\n +  where 201 \u003d <Response [201]>.status_code",
+        "nodeid": "verification.stage-2.test_wo01::test_req50_heron_version_grammar",
+        "test_frames": [
+          "verification/stage-2/test_wo01.py:429"
+        ]
+      },
+      {
+        "exc_class": "AssertionError",
+        "excerpt": "verification/stage-2/test_wo01.py:486: in test_req51_heron_ordering_and_equivalence\n    assert ups[0][\"version\"] \u003d\u003d \"1.0a2\"\nE   AssertionError: assert '1!0.3' \u003d\u003d '1.0a2'\nE     \nE     - 1.0a2\nE     + 1!0.3",
+        "has_test_frame": true,
+        "kind": "failure",
+        "message": "AssertionError: assert '1!0.3' \u003d\u003d '1.0a2'\n  \n  - 1.0a2\n  + 1!0.3",
+        "nodeid": "verification.stage-2.test_wo01::test_req51_heron_ordering_and_equivalence",
+        "test_frames": [
+          "verification/stage-2/test_wo01.py:486"
+        ]
+      }
+    ],
+    "tests_failed": 6,
+    "tests_total": 51
+  },
+  "reason": "NONE",
+  "route": "REPAIR",
+  "run_id": "gate-d769e0fc31-t1",
+  "schema": "df.receipt/1.2",
+  "scope": [
+    "REQ-01",
+    "REQ-02",
+    "REQ-03",
+    "REQ-06",
+    "REQ-07",
+    "REQ-08",
+    "REQ-09",
+    "REQ-10",
+    "REQ-12",
+    "REQ-13",
+    "REQ-14",
+    "REQ-15",
+    "REQ-16",
+    "REQ-17",
+    "REQ-18",
+    "REQ-19",
+    "REQ-20",
+    "REQ-21",
+    "REQ-22",
+    "REQ-23",
+    "REQ-24",
+    "REQ-25",
+    "REQ-26",
+    "REQ-27",
+    "REQ-28",
+    "REQ-30",
+    "REQ-31",
+    "REQ-32",
+    "REQ-33",
+    "REQ-34",
+    "REQ-36",
+    "REQ-37",
+    "REQ-38",
+    "REQ-39",
+    "REQ-40",
+    "REQ-41",
+    "REQ-42",
+    "REQ-43",
+    "REQ-46",
+    "REQ-47",
+    "REQ-11",
+    "REQ-48",
+    "REQ-49",
+    "REQ-50",
+    "REQ-51",
+    "REQ-52",
+    "REQ-53",
+    "REQ-54",
+    "REQ-56"
+  ],
+  "scope_hash": "d28e84ed736c835e",
+  "signature": "85d2c0f3f6cf1fb1",
+  "stage": 2,
+  "tests_sha256": "af6ea02547351b6e92ce3039500f4bdb52c4b85f06219917cdb1b5557860a5dc",
+  "tests_source": "HEAD",
+  "tree_sha": "cbbe00385224afab7f35801d26638c0681621045",
+  "verdict": "REJECT",
+  "work_order": "WO-01"
+}
