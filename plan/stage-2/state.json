@@ -15,7 +15,7 @@
   "ui_paths": [
     "/dashboard"
   ],
-  "current": "TESTS",
+  "current": "WO-01",
   "n_wo_initial": 6,
   "icap": 12,
   "interventions": 0,
@@ -99,7 +99,7 @@
         "REQ-54",
         "REQ-56"
       ],
-      "status": "PENDING",
+      "status": "IN_PROGRESS",
       "restore": "last_accepted",
       "accepted_sha": null,
       "parent": null
