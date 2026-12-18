@@ -61,7 +61,7 @@ class Stage4RepairTests(unittest.TestCase):
     def rows(self, query=""):
         return self.call("GET", f"/exposures{query}", "ops")
 
-    def test_late_same_day_scans_keep_historical_opening(self):
+    def test_late_same_day_scans_start_a_new_interval(self):
         for version in ("1.0.0", "2.0.0", "3.0.0"):
             self.assertEqual(self.release(version)[0], 201)
         self.assertEqual(self.advisory("A-plain", fixed="2.5.0")[0], 201)
@@ -69,7 +69,7 @@ class Stage4RepairTests(unittest.TestCase):
                              ("2.0.0", 5), ("2.0.0", 10), ("3.0.0", 15)):
             self.assertEqual(self.scan(version, day)[0], 200)
         row = self.rows("?as_of=14")[1]["exposures"][0]
-        self.assertEqual(row["opened_day"], 5)
+        self.assertEqual(row["opened_day"], 10)
 
     def test_known_excludes_late_scan_but_uses_as_of_severity(self):
         self.release()
@@ -85,11 +85,15 @@ class Stage4RepairTests(unittest.TestCase):
         self.assertEqual((row["opened_day"], row["fix_by"]), (10, 17))
         self.assertNotIn("A90", {row["advisory_id"] for row in self.rows("?as_of=11")[1]["exposures"]})
 
-    def test_deployment_rejects_negative_as_of(self):
+    def test_deployment_as_of_uses_integer_query_validation(self):
         answer = self.call("GET", "/deployments/d1?as_of=-1", "ops")
         self.assertEqual((answer[0], answer[1]["error"]["code"]), (422, "validation_failed"))
+        self.assertEqual(self.release("1.0.0")[0], 201)
+        self.assertEqual(self.call("GET", "/deployments/d1?as_of=20", "ops")[0], 422)
+        self.call("POST", "/plans", "ops", {"day": 20, "slots": 0})
+        self.assertEqual(self.call("GET", "/deployments/d1?as_of=20", "ops")[0], 200)
 
-    def test_late_scan_bounds_exposure_before_withdrawal(self):
+    def test_late_scan_is_bounded_by_the_next_later_scan(self):
         self.release()
         self.release("2.0.0")
         self.advisory("A3", day=15)
@@ -97,9 +101,11 @@ class Stage4RepairTests(unittest.TestCase):
             self.assertEqual(self.scan(version, 15)[0], 200)
         self.call("POST", "/advisories/A3/withdrawal", "feed", {"day": 17})
         self.scan("2.0.0", 10)
-        keys = {(row["deployment_id"], row["advisory_id"])
-                for row in self.rows("?as_of=16")[1]["exposures"]}
-        self.assertNotIn(("d1", "A3"), keys)
+        for day in (15, 16):
+            keys = {(row["deployment_id"], row["advisory_id"])
+                    for row in self.rows(f"?as_of={day}")[1]["exposures"]}
+            self.assertIn(("d1", "A3"), keys)
+        self.assertEqual(self.rows()[1]["exposures"], [])
 
     def test_acceptance_is_visible_and_removes_risk_and_plan_pressure(self):
         self.release()

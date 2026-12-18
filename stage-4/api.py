@@ -114,7 +114,7 @@ class API:
                 if caller["kind"] == "team" and deployment["team_id"] != caller["team_id"]:
                     raise not_found("deployment not found")
             viewed = (self.state if as_of is None
-                      else historical_state(self.state, as_of, known, acceptance_order=True))
+                      else historical_state(self.state, as_of, known))
             rows = [row for key, row in viewed.exposures.items()
                     if (deployment_id is None or key[0] == deployment_id)
                     and (ecosystem is None or row["ecosystem"] == ecosystem)
@@ -176,7 +176,7 @@ class API:
                 as_of = self._as_of(query, self.state.high_day, self.state.as_of_floor)
                 known = self._known(query, as_of, self.state.high_day)
                 viewed = (self.state if as_of is None
-                          else historical_state(self.state, as_of, known, acceptance_order=True))
+                          else historical_state(self.state, as_of, known))
                 return 200, viewed.summary()
         match = re.fullmatch(r"/advisories/([^/]+)/amendments", path)
         if method == "POST" and match:

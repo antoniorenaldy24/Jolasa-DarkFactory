@@ -176,21 +176,16 @@ def _late_exploits(projection, events: list[dict], day: int) -> None:
             row["exploited_day"] = since
 
 
-def at(state, day: int, known: int | None = None, acceptance_order: bool = False):
-    """Replay a day using current knowledge or an explicit acceptance cutoff."""
+def at(state, day: int, known: int | None = None):
+    """Replay moments in day/acceptance order with the requested knowledge cutoff."""
     if known is None and day == state.high_day:
         return state
-    cache_key = (day, known, acceptance_order)
+    cache_key = (day, known)
     cached = state._past
     if cached is not None and cached[0] == cache_key:
         return cached[2]
-    visible = _visible_events(state, known)
-    events = visible
-    if acceptance_order:
-        events = sorted((event for event in visible if event["day"] <= day),
-                        key=lambda event: event["seq"])
-    if cached is not None and not acceptance_order \
-            and cached[0][1:] == cache_key[1:] and cached[0][0] <= day:
+    events = _visible_events(state, known)
+    if cached is not None and cached[0][1] == known and cached[0][0] <= day:
         index, projection = cached[1], cached[2]
     else:
         index, projection = 0, _initial(state)
@@ -198,6 +193,6 @@ def at(state, day: int, known: int | None = None, acceptance_order: bool = False
         _apply(projection, events[index])
         index += 1
     projection.high_day = day
-    _late_exploits(projection, visible, day)
+    _late_exploits(projection, events, day)
     state._past = (cache_key, index, projection)
     return projection
