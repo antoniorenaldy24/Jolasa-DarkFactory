@@ -483,19 +483,19 @@ def test_req49_wren_ordering_range_membership_and_equivalence(http, base_url):
 @pytest.mark.req("REQ-50")
 def test_req50_heron_version_grammar(http, base_url):
     setup(http, base_url)
-    valid = ["2.0", "1.4.2", "1!0.3", "2.0rc1", "2.0.post3", "3.1.dev0",
+    valid = ["2", "2.0", "1.4.2", "1!0.3", "2.0rc1", "2.0.post3", "3.1.dev0",
              "1.2.3.4.5", "2.0a1", "2.0b12", "2.0rc0", "2.0.post0",
              "2.0.dev0", "123456789!1.2"]
     for i, v in enumerate(valid):
         r = release(http, base_url, f"ok{i}", v, 0, "heron")
         assert r.status_code == 201, v
         assert r.json()["release"]["version"] == v
-    invalid = ["2", "1.2.3.4.5.6", "2.0rc", "2.0.post", "2.0.dev",
+    invalid = ["1.2.3.4.5.6", "2.0rc", "2.0.post", "2.0.dev",
                "2.0rc1.post2", "2.0a1b2", "2.0.alpha1", "!2.0", "01!2.0",
                "2.0-rc1", "2.0c1", "2.0post1", "2.0rc01", "2.0a01",
                "2.0b01", "2.0.post01", "2.0.dev01", "2.01", "2.0.01",
                "2.0.1.2.3.4", "2.0RC1", "2.0.Post1", "2..0",
-               "2.0.", "v2.0", "2.0+1"]
+               "2.0.", "v2.0", "2.0+1", "1!2.0!", "2.0!", "2!"]
     for v in invalid:
         r = release(http, base_url, "badheron", v, 0, "heron")
         assert r.status_code == 422, v
@@ -509,7 +509,7 @@ def test_req50_heron_version_grammar(http, base_url):
     assert dup2.status_code == 409
     assert err_code(dup2) == "already_released"
     bad_range = advisory(http, base_url, "BH", "libz",
-                         [{"introduced": "2", "fixed": "2.0"}], 50, 0, "heron")
+                         [{"introduced": "1.2.3.4.5.6", "fixed": "2.0"}], 50, 0, "heron")
     assert bad_range.status_code == 422
     assert err_code(bad_range) == "validation_failed"
     bad_scan = scan(http, base_url, "d1", 1, [("libz", "2.0rc", "heron")])
