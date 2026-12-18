@@ -21,7 +21,7 @@ class ReplayStore:
         return None
 
 
-def _event(path: str, body: dict, status: int):
+def _event(path: str, body: dict, status: int, seq: int):
     if status not in (200, 201):
         return None
     action = argument = None
@@ -43,13 +43,13 @@ def _event(path: str, body: dict, status: int):
                 action = match.group(2)
     if action is None:
         return None
-    return {"day": body["day"], "action": action, "argument": argument,
+    return {"day": body["day"], "action": action, "argument": argument, "seq": seq,
             "body": copy.deepcopy(body)}
 
 
-def build_events(rows: list[dict]) -> list[dict]:
-    """Recover accepted domain transitions in their original completion order."""
-    result = []
+def build_log(rows: list[dict]) -> tuple[list[dict], list[int]]:
+    """Recover day-ordered transitions and the acceptance-ordered day log."""
+    events, accepted = [], []
     for row in rows:
         if row["status"] not in (200, 201):
             continue
@@ -57,19 +57,28 @@ def build_events(rows: list[dict]) -> list[dict]:
             body = json.loads(row["body"])
         except (TypeError, ValueError):
             continue
-        if isinstance(body, dict):
-            event = _event(row["path"], body, row["status"])
-            if event is not None:
-                result.append(event)
-    result.sort(key=lambda event: event["day"])
-    return result
+        if not isinstance(body, dict) or not isinstance(body.get("day"), int):
+            continue
+        seq = len(accepted)
+        accepted.append(body["day"])
+        event = _event(row["path"], body, row["status"], seq)
+        if event is not None:
+            events.append(event)
+    events.sort(key=lambda event: (event["day"], event["seq"]))
+    return events, accepted
 
 
-def record_event(events: list[dict], path: str, body: dict, status: int) -> dict | None:
-    event = _event(path, body, status)
+def build_events(rows: list[dict]) -> list[dict]:
+    """Compatibility wrapper for callers that need only domain transitions."""
+    return build_log(rows)[0]
+
+
+def record_event(events: list[dict], path: str, body: dict, status: int,
+                 seq: int) -> dict | None:
+    event = _event(path, body, status, seq)
     if event is not None:
         events.append(event)
-        events.sort(key=lambda item: item["day"])
+        events.sort(key=lambda item: (item["day"], item["seq"]))
     return event
 
 
@@ -148,25 +157,47 @@ def reconcile_current(state) -> None:
     state._past = None
 
 
-def at(state, day: int):
-    """Return shared current state or one cached projection at the requested day."""
-    if day == state.high_day:
+def _visible_events(state, known: int | None) -> list[dict]:
+    if known is None:
+        return state._events
+    cutoff = next((index for index, accepted_day in enumerate(state._accepted_days)
+                   if accepted_day > known), len(state._accepted_days))
+    return [event for event in state._events if event["seq"] < cutoff]
+
+
+def _late_exploits(projection, events: list[dict], day: int) -> None:
+    """Apply visible late flags whose effective `since` is on or before the read day."""
+    for event in events:
+        if event["action"] != "exploited":
+            continue
+        row = projection.advisories.get(event["argument"])
+        since = event["body"].get("since", event["day"])
+        if row is not None and since <= day:
+            row["exploited_day"] = since
+
+
+def at(state, day: int, known: int | None = None, acceptance_order: bool = False):
+    """Replay a day using current knowledge or an explicit acceptance cutoff."""
+    if known is None and day == state.high_day:
         return state
+    cache_key = (day, known, acceptance_order)
     cached = state._past
-    if cached is not None and cached[0] == day:
+    if cached is not None and cached[0] == cache_key:
         return cached[2]
-    if cached is not None and cached[0] < day:
-        _, index, projection = cached
+    visible = _visible_events(state, known)
+    events = visible
+    if acceptance_order:
+        events = sorted((event for event in visible if event["day"] <= day),
+                        key=lambda event: event["seq"])
+    if cached is not None and not acceptance_order \
+            and cached[0][1:] == cache_key[1:] and cached[0][0] <= day:
+        index, projection = cached[1], cached[2]
     else:
         index, projection = 0, _initial(state)
-    while index < len(state._events) and state._events[index]["day"] <= day:
-        _apply(projection, state._events[index])
+    while index < len(events) and events[index]["day"] <= day:
+        _apply(projection, events[index])
         index += 1
     projection.high_day = day
-    for advisory_id, row in projection.advisories.items():
-        current = state.advisories.get(advisory_id)
-        if current is not None and current["exploited_day"] is not None \
-                and current["exploited_day"] <= day:
-            row["exploited_day"] = current["exploited_day"]
-    state._past = (day, index, projection)
+    _late_exploits(projection, visible, day)
+    state._past = (cache_key, index, projection)
     return projection

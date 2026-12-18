@@ -19,7 +19,18 @@ def effective_fix_by(state, row: dict) -> int:
     return fix_by(row["opened_day"], state.advisories[row["advisory_id"]]["severity"])
 
 
+def accepted_until(state, exposure: dict, day: int | None = None) -> int | None:
+    """Return the furthest accepted-risk boundary covering the read day."""
+    day = state.high_day if day is None else day
+    pair = (exposure["deployment_id"], exposure["advisory_id"])
+    return max((row["until"] for row in state.acceptances
+                if (row["deployment_id"], row["advisory_id"]) == pair
+                and row["from"] <= day <= row["until"]), default=None)
+
+
 def exposure_weight(state, exposure: dict, day: int) -> int:
+    if accepted_until(state, exposure, day) is not None:
+        return 0
     advisory = state.advisories[exposure["advisory_id"]]
     deployment = state.deployments[exposure["deployment_id"]]
     criticality = state.criticality_at(deployment, day)
@@ -33,7 +44,8 @@ def summary(state) -> dict:
     overdue = exploited_open = risk = 0
     for row in state.exposures.values():
         advisory = state.advisories[row["advisory_id"]]
-        is_overdue = state.high_day > effective_fix_by(state, row)
+        is_overdue = (accepted_until(state, row) is None
+                      and state.high_day > effective_fix_by(state, row))
         is_exploited = (advisory["exploited_day"] is not None
                         and advisory["exploited_day"] <= state.high_day)
         overdue += is_overdue
@@ -43,7 +55,7 @@ def summary(state) -> dict:
             "overdue": overdue, "exploited_open": exploited_open, "risk": risk}
 
 
-def _desired(state, deployment: dict) -> dict[tuple[str, str], dict]:
+def _desired(state, deployment: dict, day: int) -> dict[tuple[str, str], dict]:
     found = {}
     for installed in deployment["packages"]:
         ecosystem, name = installed["ecosystem"], installed["package"]
@@ -60,7 +72,7 @@ def _desired(state, deployment: dict) -> dict[tuple[str, str], dict]:
 
 
 def scan_changes(state, deployment: dict, day: int):
-    desired = _desired(state, deployment)
+    desired = _desired(state, deployment, day)
     old = {key: row for key, row in state.exposures.items()
            if key[0] == deployment["deployment_id"]}
     deletes = [key for key in old if key not in desired]
@@ -72,8 +84,11 @@ def scan_changes(state, deployment: dict, day: int):
             if updated != old[key]:
                 upserts.append(updated)
         else:
-            severity = state.advisories[key[1]]["severity"]
-            upserts.append({**row, "opened_day": day, "fix_by": fix_by(day, severity)})
+            advisory = state.advisories[key[1]]
+            opened_day = max(day, advisory["published_day"])
+            severity = advisory["severity"]
+            upserts.append({**row, "opened_day": opened_day,
+                            "fix_by": fix_by(opened_day, severity)})
     return upserts, deletes
 
 
@@ -139,12 +154,14 @@ def view(state, row: dict, via: list[str] | None = None) -> dict:
         package = (row["ecosystem"], row["package"])
         via = deployment_via(state, deployment).get(package, [])
     due = effective_fix_by(state, row)
+    until = accepted_until(state, row)
     return {"deployment_id": row["deployment_id"], "advisory_id": row["advisory_id"],
             "ecosystem": row["ecosystem"], "package": row["package"], "version": row["version"],
             "via": via, "opened_day": row["opened_day"], "fix_by": due,
             "exploited": advisory["exploited_day"] is not None
                          and advisory["exploited_day"] <= state.high_day,
-            "overdue": state.high_day > due}
+            "overdue": until is None and state.high_day > due,
+            "accepted_until": until}
 
 
 def views(state, rows: list[dict]) -> list[dict]:

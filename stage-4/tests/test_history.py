@@ -123,7 +123,7 @@ class HistoricalReadTests(unittest.TestCase):
         self.assertEqual(row, {"deployment_id": "d1", "advisory_id": "A1",
                                "ecosystem": "plain", "package": "libz", "version": "1.0.0",
                                "via": ["libz"], "opened_day": 2, "fix_by": 32,
-                               "exploited": False, "overdue": False})
+                               "exploited": False, "overdue": False, "accepted_until": None})
         self.assertEqual(self.summary(2)[1]["risk"], 240)
         self.assertEqual(self.summary(3)[1]["risk"], 400)
         self.assertTrue(self.exposures(4)[1]["exposures"][0]["exploited"])

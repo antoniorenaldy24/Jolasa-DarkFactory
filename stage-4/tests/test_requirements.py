@@ -199,6 +199,7 @@ class RequirementTests(unittest.TestCase):
             "deployment_id": "d1", "advisory_id": "A1", "ecosystem": "wren",
             "package": "libz", "version": "1.0.0", "via": ["api", "solo", "worker"],
             "opened_day": 0, "fix_by": 30, "exploited": False, "overdue": False,
+            "accepted_until": None,
         })
         self.assertEqual(self.exposure("A2")["via"], ["alone"])
         self.assertEqual(self.exposure("A3")["via"], [])

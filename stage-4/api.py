@@ -64,6 +64,22 @@ class API:
             raise validation(message)
         return day
 
+    @staticmethod
+    def _known(query: dict, as_of: int | None, high_day: int):
+        values = query.get("known")
+        if values is None:
+            return None
+        message = f"known must be an integer from {as_of} to {high_day}"
+        if as_of is None or len(values) != 1 or not re.fullmatch(r"[0-9]+", values[0]):
+            raise validation("known requires as_of and must be an integer day")
+        try:
+            known = int(values[0])
+        except ValueError as exc:
+            raise validation(message) from exc
+        if not as_of <= known <= high_day:
+            raise validation(message)
+        return known
+
     def _exposures(self, caller: dict, target: str):
         query = parse_qs(urlsplit(target).query, keep_blank_values=True)
         for name in ("deployment_id", "ecosystem", "limit", "after"):
@@ -92,11 +108,13 @@ class API:
                      identifier(parts[1], "advisory_id"))
         with self.state.lock:
             as_of = self._as_of(query, self.state.high_day, self.state.as_of_floor)
+            known = self._known(query, as_of, self.state.high_day)
             if deployment_id is not None:
                 deployment = self.state.require_deployment(deployment_id)
                 if caller["kind"] == "team" and deployment["team_id"] != caller["team_id"]:
                     raise not_found("deployment not found")
-            viewed = self.state if as_of is None else historical_state(self.state, as_of)
+            viewed = (self.state if as_of is None
+                      else historical_state(self.state, as_of, known, acceptance_order=True))
             rows = [row for key, row in viewed.exposures.items()
                     if (deployment_id is None or key[0] == deployment_id)
                     and (ecosystem is None or row["ecosystem"] == ecosystem)
@@ -156,7 +174,9 @@ class API:
             query = parse_qs(urlsplit(target).query, keep_blank_values=True)
             with self.state.lock:
                 as_of = self._as_of(query, self.state.high_day, self.state.as_of_floor)
-                viewed = self.state if as_of is None else historical_state(self.state, as_of)
+                known = self._known(query, as_of, self.state.high_day)
+                viewed = (self.state if as_of is None
+                          else historical_state(self.state, as_of, known, acceptance_order=True))
                 return 200, viewed.summary()
         match = re.fullmatch(r"/advisories/([^/]+)/amendments", path)
         if method == "POST" and match:

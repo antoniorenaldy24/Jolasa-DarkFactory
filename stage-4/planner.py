@@ -4,7 +4,7 @@ from __future__ import annotations
 import heapq
 import math
 
-from exposures import exposure_weight, fix_by
+from exposures import accepted_until, exposure_weight, fix_by
 from validation import inside, version
 
 
@@ -68,6 +68,8 @@ def starting_plan(state, day: int, slots: int) -> list[dict]:
     candidates = []
     frozen = _frozen(state, day)
     for (deployment_id, advisory_id), exposure in state.exposures.items():
+        if accepted_until(state, exposure, day) is not None:
+            continue
         deployment = state.deployments.get(deployment_id)
         if deployment is None or deployment_id in frozen or day % 7 not in deployment["windows"]:
             continue
@@ -260,6 +262,8 @@ def make_plan(state, day: int, slots: int) -> list[dict]:
     grouped = {}
     frozen = _frozen(state, day)
     for (deployment_id, _), exposure in state.exposures.items():
+        if accepted_until(state, exposure, day) is not None:
+            continue
         deployment = state.deployments.get(deployment_id)
         if deployment is not None and deployment_id not in frozen \
                 and day % 7 in deployment["windows"]:

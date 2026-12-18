@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from dependencies import requirement_problem, unheld_requirements
+from exposures import accepted_until, exposure_weight
 from validation import inside, version
 
 
@@ -34,11 +35,7 @@ def _targets(state, key: tuple, installed: str) -> list[dict]:
 
 
 def _weight(state, exposure: dict, day: int) -> int:
-    advisory = state.advisories[exposure["advisory_id"]]
-    deployment = state.deployments[exposure["deployment_id"]]
-    exploited = advisory["exploited_day"] is not None and advisory["exploited_day"] <= day
-    return (state.criticality_at(deployment, day) * advisory["severity"]
-            * (10 if exploited else 1) * (5 if day > exposure["fix_by"] else 1))
+    return exposure_weight(state, exposure, day)
 
 
 def _entries(state, day: int) -> list[dict]:
@@ -46,6 +43,8 @@ def _entries(state, day: int) -> list[dict]:
               if row["from"] <= day <= row["until"]}
     entries = []
     for (deployment_id, advisory_id), exposure in state.exposures.items():
+        if accepted_until(state, exposure, day) is not None:
+            continue
         deployment = state.deployments.get(deployment_id)
         if deployment is None or deployment_id in frozen \
                 or day % 7 not in deployment["windows"]:

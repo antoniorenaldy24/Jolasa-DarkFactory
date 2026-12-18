@@ -10,7 +10,7 @@ from catalog import release as create_release
 from catalog import yank as create_yank
 from errors import ApiError, conflict, not_found
 from exposures import scan_changes, summary as exposure_summary
-from history import build_events, reconcile_current, record_event
+from history import build_log, reconcile_current, record_event
 from planner import make_plan
 from storage import Store
 from transfer import restore, snapshot
@@ -70,7 +70,7 @@ class State:
         self.acceptances = [dict(row) for row in data.get("acceptances", [])]
         self.idempotency = {(row["caller_id"], row["key"]): row
                             for row in data.get("idempotency", [])}
-        self._events = build_events(data.get("idempotency", []))
+        self._events, self._accepted_days = build_log(data.get("idempotency", []))
         self._past = None
 
     def close(self) -> None:
@@ -128,7 +128,11 @@ class State:
                 status, response = operation()
             except ApiError as error:
                 status, response = error.status, error.body()
-            event = record_event(self._events, path, source, status)
+            seq = None
+            if status in (200, 201) and isinstance(source.get("day"), int):
+                seq = len(self._accepted_days)
+                self._accepted_days.append(source["day"])
+            event = record_event(self._events, path, source, status, seq)
             if event is not None and event["action"] == "scans" \
                     and event["day"] < self.high_day:
                 reconcile_current(self)
