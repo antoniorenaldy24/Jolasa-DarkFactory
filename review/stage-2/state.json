@@ -2,13 +2,18 @@
   "schema": "df.review/1.2",
   "stage": 2,
   "cap": 18,
-  "repairs_sent": 1,
+  "repairs_sent": 2,
   "tests_version": 2,
   "tests_sha256": "81ff99fc689a5bf10de49406c7721e29f3c03ad7a1e646213fd086270b68e983",
   "rejected": [
     {
       "tree": "cbbe00385224afab7f35801d26638c0681621045",
       "tests": "af6ea02547351b6e92ce3039500f4bdb52c4b85f06219917cdb1b5557860a5dc",
+      "scope": "d28e84ed736c835e"
+    },
+    {
+      "tree": "cbbe00385224afab7f35801d26638c0681621045",
+      "tests": "81ff99fc689a5bf10de49406c7721e29f3c03ad7a1e646213fd086270b68e983",
       "scope": "d28e84ed736c835e"
     }
   ],
@@ -20,12 +25,18 @@
     },
     "lineage:WO-01": {
       "k": 1,
-      "sig": "85d2c0f3f6cf1fb1",
-      "n_failed": 6,
-      "wo": "WO-01"
+      "sig": "bf1199d018e0fba9",
+      "n_failed": 2,
+      "wo": "WO-01.r1a"
+    },
+    "WO-01.r1a": {
+      "k": 1,
+      "sig": "bf1199d018e0fba9",
+      "n_failed": 2
     }
   },
   "verdicts": [
-    "review/stage-2/WO-01-a1.md"
+    "review/stage-2/WO-01-a1.md",
+    "review/stage-2/WO-01.r1a-a1.md"
   ]
 }
