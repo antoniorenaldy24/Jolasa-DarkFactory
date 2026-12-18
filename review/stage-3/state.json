@@ -3,8 +3,8 @@
   "stage": 3,
   "cap": 18,
   "repairs_sent": 2,
-  "tests_version": 3,
-  "tests_sha256": "cafefc531e6998756c1d5180fb7dfa2e0d23b13f3699b7116ad4c9a055a730a1",
+  "tests_version": 4,
+  "tests_sha256": "e67dbde032eb4e76962b91d4c2cdae234a8859711cadf08bb000d474bab541c4",
   "rejected": [
     {
       "tree": "28f39267ab21122f46bcab7df6a331047b1d5eae",
@@ -56,6 +56,7 @@
     "review/stage-3/WO-01-a2.md",
     "review/stage-3/WO-01.r1a-a1.md",
     "review/stage-3/WO-02-a1.md",
-    "review/stage-3/WO-02-a2.md"
+    "review/stage-3/WO-02-a2.md",
+    "review/stage-3/WO-02.r1a-a1.md"
   ]
 }
