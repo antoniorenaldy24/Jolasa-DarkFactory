@@ -1,0 +1,150 @@
+{
+  "attempt": 3,
+  "commit_sha": "98fbc8e2a4b251b622114623fcbf62fbf2cccb47",
+  "exit_codes": {
+    "airgap_boot": 0,
+    "diff_audit": 0,
+    "docker_build": 0,
+    "isolated_suite": 1,
+    "mutation_smoke": null,
+    "sla_probe": null,
+    "static_scan": 0
+  },
+  "gate_sha256": "bf97ece56e630c472cabfdc565954e1241a954c13af0cc5721f43a9d40e7c2ad",
+  "hmac": null,
+  "key": "S3/WO-06.r1a/A3/VERIFY",
+  "metrics": {
+    "durations_s": {
+      "airgap_boot": 1.953,
+      "diff_audit": 0.173,
+      "docker_build": 0.237,
+      "isolated_suite": 32.266,
+      "static_scan": 0.056
+    },
+    "failing_ids": [
+      "verification.stage-3.test_wo06::test_req45_benchmark_cascading_dependency_workload"
+    ],
+    "failing_reqs": [
+      "REQ-45"
+    ],
+    "failing_tests_by_req": {
+      "REQ-45": [
+        "verification/stage-3/test_wo06.py::test_req45_benchmark_cascading_dependency_workload"
+      ]
+    },
+    "mutant_details": {},
+    "mutants": {},
+    "mutation": "ok",
+    "organizer_checks_ok": true,
+    "requests_by_failing_test": {
+      "verification.stage-3.test_wo06::test_req45_benchmark_cascading_dependency_workload": 26
+    },
+    "requests_seen": 185,
+    "sla": {
+      "concurrency": 50,
+      "flaky_first": false,
+      "limit_s": 1.0,
+      "paths": [
+        "/exposures",
+        "/summary"
+      ],
+      "runs": [],
+      "skip_reason": "suite_failed",
+      "source": "state",
+      "status": "SKIPPED"
+    },
+    "structured_failures": [
+      {
+        "exc_class": "AssertionError",
+        "excerpt": "verification/stage-3/test_wo06.py:665: in test_req45_benchmark_cascading_dependency_workload\n    assert svc < pol\nE   assert 320 < 320",
+        "has_test_frame": true,
+        "kind": "failure",
+        "message": "assert 320 < 320",
+        "nodeid": "verification.stage-3.test_wo06::test_req45_benchmark_cascading_dependency_workload",
+        "test_frames": [
+          "verification/stage-3/test_wo06.py:665"
+        ]
+      }
+    ],
+    "tests_failed": 1,
+    "tests_total": 77
+  },
+  "reason": "ATTEMPTS",
+  "route": "ESCALATE",
+  "run_id": "gate-46358eb19f-t1",
+  "schema": "df.receipt/1.2",
+  "scope": [
+    "REQ-01",
+    "REQ-02",
+    "REQ-03",
+    "REQ-06",
+    "REQ-07",
+    "REQ-08",
+    "REQ-09",
+    "REQ-10",
+    "REQ-11",
+    "REQ-12",
+    "REQ-13",
+    "REQ-14",
+    "REQ-15",
+    "REQ-16",
+    "REQ-17",
+    "REQ-18",
+    "REQ-19",
+    "REQ-20",
+    "REQ-21",
+    "REQ-22",
+    "REQ-23",
+    "REQ-24",
+    "REQ-26",
+    "REQ-27",
+    "REQ-28",
+    "REQ-30",
+    "REQ-31",
+    "REQ-32",
+    "REQ-34",
+    "REQ-36",
+    "REQ-37",
+    "REQ-38",
+    "REQ-40",
+    "REQ-41",
+    "REQ-42",
+    "REQ-43",
+    "REQ-46",
+    "REQ-47",
+    "REQ-48",
+    "REQ-49",
+    "REQ-50",
+    "REQ-51",
+    "REQ-52",
+    "REQ-53",
+    "REQ-54",
+    "REQ-55",
+    "REQ-56",
+    "REQ-57",
+    "REQ-58",
+    "REQ-59",
+    "REQ-60",
+    "REQ-61",
+    "REQ-62",
+    "REQ-63",
+    "REQ-04",
+    "REQ-05",
+    "REQ-29",
+    "REQ-35",
+    "REQ-39",
+    "REQ-44",
+    "REQ-25",
+    "REQ-64",
+    "REQ-33",
+    "REQ-45"
+  ],
+  "scope_hash": "625de73bdddf0bc4",
+  "signature": "1d3082dae4edc076",
+  "stage": 3,
+  "tests_sha256": "cdebd1e860f5b64897614b24135b399646e12d860732dc193d9c22c5091dfbe6",
+  "tests_source": "HEAD",
+  "tree_sha": "07e3b20e77ec677dba133390570a1e3fa00fff70",
+  "verdict": "REJECT",
+  "work_order": "WO-06.r1a"
+}
