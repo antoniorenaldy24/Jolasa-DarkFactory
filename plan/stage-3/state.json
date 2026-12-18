@@ -15,10 +15,10 @@
   "ui_paths": [
     "/dashboard"
   ],
-  "current": "WO-01",
+  "current": "TESTS.r16",
   "n_wo_initial": 6,
   "icap": 12,
-  "interventions": 0,
+  "interventions": 1,
   "baseline_reqs": [
     "REQ-01",
     "REQ-02",
@@ -88,7 +88,9 @@
   ],
   "removed_reqs": [],
   "clarified_reqs": [],
-  "retest_reqs": [],
+  "retest_reqs": [
+    "REQ-64"
+  ],
   "last_accepted_sha": null,
   "stage_init_sha": "650beece0012352827ef3dd879ae525a0d0f4cb7",
   "dispatch_message_id": "queue-stage-3",
@@ -96,6 +98,7 @@
   "craft_review": "PENDING",
   "wo_order": [
     "WO-01",
+    "WO-01.r1a",
     "WO-02",
     "WO-03",
     "WO-04",
@@ -108,7 +111,7 @@
         "REQ-25",
         "REQ-64"
       ],
-      "status": "IN_PROGRESS",
+      "status": "SUPERSEDED",
       "restore": "last_accepted",
       "accepted_sha": null,
       "parent": null
@@ -160,6 +163,16 @@
       "restore": "last_accepted",
       "accepted_sha": null,
       "parent": null
+    },
+    "WO-01.r1a": {
+      "reqs": [
+        "REQ-25",
+        "REQ-64"
+      ],
+      "status": "PENDING",
+      "restore": "keep",
+      "accepted_sha": null,
+      "parent": "WO-01"
     }
   },
   "spec_queue": [
