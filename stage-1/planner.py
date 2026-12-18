@@ -84,7 +84,7 @@ def _best_action(state, day: int, deployment: dict, name: str,
             target_cost += sum(exposure_weight(state, exposure, future) for future in days)
         value = current_cost - target_cost
         if (best is None or value > best[0]
-                or (value == best[0] and target_version < best[1])):
+                or (value == best[0] and target_version > best[1])):
             best = (value, target_version, target)
     if best is None:
         return None

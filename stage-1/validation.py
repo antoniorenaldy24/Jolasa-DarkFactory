@@ -1,6 +1,7 @@
 """Strict JSON and domain-value validation for the HTTP contract."""
 from __future__ import annotations
 
+import functools
 import json
 import re
 
@@ -64,7 +65,14 @@ def package(value) -> str:
 
 
 def version(value) -> tuple[int, int, int]:
-    found = VERSION.fullmatch(value) if isinstance(value, str) else None
+    if not isinstance(value, str):
+        raise validation("invalid version")
+    return _parsed_version(value)
+
+
+@functools.lru_cache(maxsize=None)
+def _parsed_version(value: str) -> tuple[int, int, int]:
+    found = VERSION.fullmatch(value)
     if not found:
         raise validation("invalid version")
     return tuple(int(part) for part in found.groups())
