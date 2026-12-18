@@ -1,4 +1,5 @@
 import copy
+import hashlib
 import json
 import tempfile
 import unittest
@@ -124,6 +125,86 @@ class TransferTests(unittest.TestCase):
         self.assertEqual(self.call(target_api, "GET", "/_test/export"), (200, document))
         self.assertEqual(self.call(target_api, "POST", "/releases", self.new_feed,
                                    self.release_body, key=self.release_key), self.first_release)
+
+    def test_stage_1_export_defaults_to_plain_and_preserves_replays(self):
+        self.populate()
+        status, native = self.call(self.api, "GET", "/_test/export")
+        self.assertEqual(status, 200)
+
+        def without_ecosystem(value):
+            if isinstance(value, dict):
+                return {key: without_ecosystem(item) for key, item in value.items()
+                        if key != "ecosystem"}
+            if isinstance(value, list):
+                return [without_ecosystem(item) for item in value]
+            return value
+
+        legacy_state = without_ecosystem(native["state"])
+        legacy_state.pop("yanks")
+        legacy_state.pop("freezes")
+        encoded = json.dumps(legacy_state, sort_keys=True, separators=(",", ":"),
+                             ensure_ascii=False, allow_nan=False).encode()
+        legacy = {"format": "exposure-stage-1-transfer", "state": legacy_state,
+                  "digest": hashlib.sha256(encoded).hexdigest()}
+
+        path = f"{self.temp.name}/legacy-target.db"
+        self.target = State(Store(path))
+        target_api = API(self.target)
+        self.assertEqual(self.call(target_api, "POST", "/_test/import", body=legacy),
+                         (204, None))
+        status, imported = self.call(target_api, "GET", "/_test/export")
+        self.assertEqual(status, 200)
+        self.assertEqual(imported["format"], "exposure-stage-2-transfer")
+        self.assertEqual(imported["state"]["high_day"], native["state"]["high_day"])
+        for name in ("releases", "advisories", "exposures"):
+            for row in imported["state"][name]:
+                self.assertEqual(row["ecosystem"], "plain")
+        for deployment in imported["state"]["deployments"]:
+            for row in deployment["packages"]:
+                self.assertEqual(row["ecosystem"], "plain")
+        for plan in imported["state"]["plans"]:
+            for row in plan["upgrades"]:
+                self.assertEqual(row["ecosystem"], "plain")
+
+        for route in ("/summary", "/exposures", "/advisories/A1"):
+            self.assertEqual(self.call(target_api, "GET", route, self.tokens["ops"]),
+                             self.call(self.api, "GET", route, self.tokens["ops"]))
+        self.assertEqual(self.call(target_api, "GET", "/deployments/d1", self.new_team),
+                         self.call(self.api, "GET", "/deployments/d1", self.new_team))
+
+        original = next(row["response"] for row in legacy_state["idempotency"]
+                        if row["caller_id"] == "feed" and row["key"] == self.release_key)
+        self.assertNotIn("ecosystem", original["release"])
+        self.assertEqual(self.call(target_api, "POST", "/releases", self.new_feed,
+                                   self.release_body, key=self.release_key),
+                         (self.first_release[0], original))
+        self.assertEqual(self.call(target_api, "POST", "/releases", self.new_feed,
+                                   {**self.release_body, "day": 8}, key=self.refusal_key),
+                         self.refusal)
+
+        continuation = {"package": "libz", "version": "1.3.0", "day": 8}
+        continuation_key = uuid.uuid4().hex
+        expected = self.call(self.api, "POST", "/releases", self.new_feed,
+                             continuation, key=continuation_key)
+        actual = self.call(target_api, "POST", "/releases", self.new_feed,
+                           continuation, key=continuation_key)
+        self.assertEqual(actual, expected)
+        self.assertEqual((actual[0], actual[1]["release"]["ecosystem"]), (201, "plain"))
+        plan = {"day": 9, "slots": 1}
+        plan_key = uuid.uuid4().hex
+        expected = self.call(self.api, "POST", "/plans", self.tokens["ops"], plan, key=plan_key)
+        actual = self.call(target_api, "POST", "/plans", self.tokens["ops"], plan, key=plan_key)
+        self.assertEqual(actual, expected)
+        self.assertEqual(actual[0], 201)
+        for upgrade in actual[1]["plan"]["upgrades"]:
+            self.assertEqual(upgrade["ecosystem"], "plain")
+
+        self.target.close()
+        self.target = State(Store(path))
+        target_api = API(self.target)
+        self.assertEqual(self.call(target_api, "POST", "/releases", self.new_feed,
+                                   self.release_body, key=self.release_key),
+                         (self.first_release[0], original))
 
     def test_foreign_or_modified_documents_change_nothing(self):
         self.populate()
