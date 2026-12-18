@@ -28,7 +28,9 @@ def _ordered(state: dict) -> dict:
                       ("exposures", lambda r: (r["deployment_id"], r["advisory_id"])),
                       ("plans", lambda r: r["day"]),
                       ("yanks", lambda r: (r["ecosystem"], r["package"], r["version"])),
-                      ("freezes", lambda r: (r["deployment_id"], r["from"], r["until"], r["day"]))):
+                      ("freezes", lambda r: (r["deployment_id"], r["from"], r["until"], r["day"])),
+                      ("acceptances", lambda r: (r["deployment_id"], r["advisory_id"],
+                                                 r["from"], r["until"]))):
         result[name].sort(key=key)
     result["token_history"].sort()
     return result
@@ -44,11 +46,15 @@ def _legacy_state(state: dict) -> dict:
     for name in ("advisories", "exposures"):
         for item in result.get(name, []):
             item.setdefault("ecosystem", "plain")
+            if name == "advisories":
+                item.setdefault("amended_day", None)
+                item.setdefault("withdrawn_day", None)
     for plan in result.get("plans", []):
         for item in plan.get("upgrades", []):
             item.setdefault("ecosystem", "plain")
     result.setdefault("yanks", [])
     result.setdefault("freezes", [])
+    result.setdefault("acceptances", [])
     return result
 
 
@@ -73,6 +79,13 @@ def restore(document: dict) -> dict:
             raise validation("snapshot digest does not match its state")
         state = _legacy_state(document["state"]) if document["format"] == LEGACY_FORMAT \
             else copy.deepcopy(document["state"])
+        stage3 = "as_of_floor" in state and "scan_floor" not in state
+        state.setdefault("scan_floor", state.get("high_day", 0) if stage3 else 0)
+        state.setdefault("acceptances", [])
+        for advisory in state.get("advisories", []):
+            if isinstance(advisory, dict):
+                advisory.setdefault("amended_day", None)
+                advisory.setdefault("withdrawn_day", None)
         releases = state.get("releases")
         native_requirements = isinstance(releases, list) and any(
             isinstance(item, dict) and "requires" in item for item in releases)

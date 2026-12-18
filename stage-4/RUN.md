@@ -4,8 +4,8 @@ HEALTH: /health
 Build and start the service from this directory:
 
 ```sh
-docker build -t exposure-stage-3 .
-docker run --rm -p 8080:8080 -e PORT=8080 -v exposure-data:/data exposure-stage-3
+docker build -t exposure-stage-4 .
+docker run --rm -p 8080:8080 -e PORT=8080 -v exposure-data:/data exposure-stage-4
 ```
 
 The process listens on `0.0.0.0:$PORT` and stores its SQLite database in `/data`.
@@ -19,7 +19,7 @@ read body is rejected with `422 validation_failed` before unbounded allocation.
 
 ## Deterministic planning benchmark
 
-From the repository root, run `bin/run bench -- bin/bench 3`. The benchmark plays identical
+From the repository root, run `bin/run bench -- bin/bench 4`. The benchmark plays identical
 seeded multi-day dependency workloads (standard, shared-window and staggered-window profiles)
 against the HTTP service and the starting policy, carries out every daily plan, and writes
 negated total quarter loss to `OUT/score.json` (higher is better). The independent

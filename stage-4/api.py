@@ -4,13 +4,17 @@ from __future__ import annotations
 import re
 from urllib.parse import parse_qs, urlsplit
 
+from catalog import advisory_view
 from dashboard import HTML, PAGE
 from errors import ApiError, not_found, validation
 from exposures import views as exposure_views
 from history import at as historical_state
+from revision_validation import (validate_acceptance, validate_amendment, validate_exploited,
+                                 validate_withdrawal)
+from revisions import accept, amend, exploited, withdraw
 from state import State
 from validation import (ecosystem as validate_ecosystem, idempotency_key, identifier,
-                        parse_body, validate_advisory, validate_change, validate_exploited,
+                        parse_body, validate_advisory, validate_change,
                         validate_freeze, validate_plan, validate_release, validate_reset,
                         validate_scan, validate_token_request, validate_yank)
 
@@ -138,6 +142,11 @@ class API:
             self._allow(caller, "feed")
             return self._mutation(caller, path, headers, raw, validate_advisory,
                                   self.state.advisory)
+        if method == "POST" and path == "/acceptances":
+            if caller["kind"] not in ("ops", "team"):
+                raise ApiError(403, "forbidden", "caller is not allowed to make this request")
+            return self._mutation(caller, path, headers, raw, validate_acceptance,
+                                  lambda body: accept(self.state, caller, body))
         if method == "GET" and path == "/exposures":
             if caller["kind"] not in ("ops", "team"):
                 raise ApiError(403, "forbidden", "caller is not allowed to make this request")
@@ -149,18 +158,33 @@ class API:
                 as_of = self._as_of(query, self.state.high_day, self.state.as_of_floor)
                 viewed = self.state if as_of is None else historical_state(self.state, as_of)
                 return 200, viewed.summary()
+        match = re.fullmatch(r"/advisories/([^/]+)/amendments", path)
+        if method == "POST" and match:
+            self._allow(caller, "feed")
+            with self.state.lock:
+                advisory = self.state.require_advisory(match.group(1))
+                validator = lambda body: validate_amendment(body, advisory["ecosystem"])
+                return self._mutation(caller, path, headers, raw, validator,
+                                      lambda body: amend(self.state, match.group(1), body))
+        match = re.fullmatch(r"/advisories/([^/]+)/withdrawal", path)
+        if method == "POST" and match:
+            self._allow(caller, "feed")
+            with self.state.lock:
+                self.state.require_advisory(match.group(1))
+                return self._mutation(caller, path, headers, raw, validate_withdrawal,
+                                      lambda body: withdraw(self.state, match.group(1), body))
         match = re.fullmatch(r"/advisories/([^/]+)/exploited", path)
         if method == "POST" and match:
             self._allow(caller, "feed")
             with self.state.lock:
                 self.state.require_advisory(match.group(1))
                 return self._mutation(caller, path, headers, raw, validate_exploited,
-                                      lambda body: self.state.exploited(match.group(1), body))
+                                      lambda body: exploited(self.state, match.group(1), body))
         match = re.fullmatch(r"/advisories/([^/]+)", path)
         if method == "GET" and match:
             self._allow(caller, "ops")
             with self.state.lock:
-                return 200, {"advisory": dict(self.state.require_advisory(match.group(1)))}
+                return 200, {"advisory": advisory_view(self.state.require_advisory(match.group(1)))}
         match = re.fullmatch(r"/deployments/([^/]+)/scans", path)
         if method == "POST" and match:
             self._allow(caller, "scanner")

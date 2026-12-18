@@ -19,6 +19,8 @@ def _desired(state, deployment: dict) -> dict[tuple[str, str], dict]:
         running = installed["version"]
         for advisory_id in state.by_package.get((ecosystem, name), ()):
             advisory = state.advisories[advisory_id]
+            if advisory["withdrawn_day"] is not None:
+                continue
             if inside(running, advisory["ranges"], ecosystem):
                 found[(deployment["deployment_id"], advisory_id)] = {
                     "deployment_id": deployment["deployment_id"], "advisory_id": advisory_id,
@@ -67,6 +69,36 @@ def advisory_changes(state, advisory: dict, day: int) -> list[dict]:
                             "opened_day": day,
                             "fix_by": fix_by(day, advisory["severity"])})
     return upserts
+
+
+def advisory_reconcile(state, advisory: dict, day: int):
+    """Reconcile the current open interval of one advisory after a revision."""
+    desired = {}
+    if advisory["withdrawn_day"] is None:
+        for deployment in state.deployments.values():
+            installed = next((row for row in deployment["packages"]
+                              if row["ecosystem"] == advisory["ecosystem"]
+                              and row["package"] == advisory["package"]), None)
+            if installed is not None and inside(installed["version"], advisory["ranges"],
+                                                advisory["ecosystem"]):
+                key = (deployment["deployment_id"], advisory["advisory_id"])
+                desired[key] = installed
+    old = {key: row for key, row in state.exposures.items()
+           if key[1] == advisory["advisory_id"]}
+    deletes = [key for key in old if key not in desired]
+    upserts = []
+    for key, installed in desired.items():
+        if key in old:
+            updated = {**old[key], "version": installed["version"],
+                       "fix_by": fix_by(old[key]["opened_day"], advisory["severity"])}
+            if updated != old[key]:
+                upserts.append(updated)
+        else:
+            upserts.append({"deployment_id": key[0], "advisory_id": key[1],
+                            "ecosystem": advisory["ecosystem"],
+                            "package": advisory["package"], "version": installed["version"],
+                            "opened_day": day, "fix_by": fix_by(day, advisory["severity"])})
+    return upserts, deletes
 
 
 def view(state, row: dict, via: list[str] | None = None) -> dict:

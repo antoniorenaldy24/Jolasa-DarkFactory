@@ -34,6 +34,10 @@ CREATE TABLE IF NOT EXISTS freezes (
     deployment_id TEXT NOT NULL, from_day TEXT NOT NULL,
     until_day TEXT NOT NULL, day TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS acceptances (
+    deployment_id TEXT NOT NULL, advisory_id TEXT NOT NULL,
+    from_day TEXT NOT NULL, until_day TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS idempotency (
     caller_id TEXT NOT NULL, key TEXT NOT NULL, path TEXT NOT NULL,
     body TEXT NOT NULL, status INTEGER NOT NULL, response TEXT NOT NULL,
@@ -41,7 +45,7 @@ CREATE TABLE IF NOT EXISTS idempotency (
 );
 """
 TABLES = ("teams", "deployments", "callers", "token_history", "releases", "advisories",
-          "exposures", "plans", "yanks", "freezes", "idempotency", "meta")
+          "exposures", "plans", "yanks", "freezes", "acceptances", "idempotency", "meta")
 
 
 def dump(value) -> str:
@@ -58,14 +62,16 @@ def decode_day(value) -> int:
 
 
 def _empty() -> dict:
-    return {"high_day": 0, "as_of_floor": 0, "teams": [], "deployments": [], "callers": [],
-            "token_history": [], "releases": [], "advisories": [], "exposures": [],
-            "plans": [], "yanks": [], "freezes": [], "idempotency": []}
+    return {"high_day": 0, "as_of_floor": 0, "scan_floor": 0, "teams": [], "deployments": [],
+            "callers": [], "token_history": [], "releases": [], "advisories": [], "exposures": [],
+            "plans": [], "yanks": [], "freezes": [], "acceptances": [], "idempotency": []}
 
 
 def _normalize(data: dict) -> dict:
     """Add defaults to documents produced by an earlier-stage database."""
     data.setdefault("as_of_floor", 0)
+    data.setdefault("scan_floor", 0)
+    data.setdefault("acceptances", [])
     for release in data["releases"]:
         release.setdefault("requires", [])
     for deployment in data["deployments"]:
@@ -75,6 +81,9 @@ def _normalize(data: dict) -> dict:
     for name in ("advisories", "exposures"):
         for row in data[name]:
             row.setdefault("ecosystem", "plain")
+            if name == "advisories":
+                row.setdefault("amended_day", None)
+                row.setdefault("withdrawn_day", None)
     for plan in data["plans"]:
         for row in plan["upgrades"]:
             row.setdefault("ecosystem", "plain")
@@ -128,9 +137,11 @@ class Store:
         if row is None:
             return _empty()
         floor = self.db.execute("SELECT value FROM meta WHERE key='as_of_floor'").fetchone()
+        scan_floor = self.db.execute("SELECT value FROM meta WHERE key='scan_floor'").fetchone()
         data = {
             "high_day": int(row[0]),
             "as_of_floor": int(floor[0]) if floor is not None else 0,
+            "scan_floor": int(scan_floor[0]) if scan_floor is not None else 0,
             "teams": [{"team_id": r[0], "token": r[1]} for r in
                       self.db.execute("SELECT team_id, token FROM teams")],
             "deployments": [json.loads(r[0]) for r in
@@ -152,10 +163,15 @@ class Store:
                        "day": decode_day(r[3])} for r in self.db.execute(
                            "SELECT ecosystem, package, version, day FROM yanks")],
             "freezes": [{"deployment_id": r[0], "from": decode_day(r[1]),
-                         "until": decode_day(r[2]), "day": decode_day(r[3])} for r in
+                          "until": decode_day(r[2]), "day": decode_day(r[3])} for r in
                         self.db.execute("SELECT deployment_id, from_day, until_day, day "
                                         "FROM freezes")],
+            "acceptances": [{"deployment_id": r[0], "advisory_id": r[1],
+                             "from": decode_day(r[2]), "until": decode_day(r[3])} for r in
+                            self.db.execute("SELECT deployment_id, advisory_id, from_day, "
+                                            "until_day FROM acceptances")],
             "idempotency": [{"caller_id": r[0], "key": r[1], "path": r[2], "body": r[3],
+
                              "status": r[4], "response": json.loads(r[5])} for r in
                             self.db.execute("SELECT caller_id, key, path, body, status, response "
                                             "FROM idempotency ORDER BY rowid")],
@@ -195,16 +211,21 @@ class Store:
                                 [(r["deployment_id"], encode_day(r["from"]),
                                   encode_day(r["until"]), encode_day(r["day"]))
                                  for r in data.get("freezes", [])])
+            self.db.executemany("INSERT INTO acceptances VALUES (?, ?, ?, ?)",
+                                [(r["deployment_id"], r["advisory_id"], encode_day(r["from"]),
+                                  encode_day(r["until"])) for r in data.get("acceptances", [])])
             self.db.executemany("INSERT INTO idempotency VALUES (?, ?, ?, ?, ?, ?)",
                                 [(r["caller_id"], r["key"], r["path"], r["body"], r["status"],
                                   dump(r["response"])) for r in data["idempotency"]])
             self.db.execute("INSERT INTO meta VALUES ('high_day', ?)", (str(data["high_day"]),))
             self.db.execute("INSERT INTO meta VALUES ('as_of_floor', ?)",
                             (str(data.get("as_of_floor", 0)),))
+            self.db.execute("INSERT INTO meta VALUES ('scan_floor', ?)",
+                            (str(data.get("scan_floor", 0)),))
 
     def mutate(self, high_day: int, *, teams=(), deployments=(), releases=(), advisories=(),
-               exposures=(), remove_exposures=(), plans=(), yanks=(), freezes=(), callers=(),
-               remove_callers=(), history=()) -> None:
+               exposures=(), remove_exposures=(), plans=(), yanks=(), freezes=(), acceptances=(),
+               callers=(), remove_callers=(), history=()) -> None:
         with self.db:
             self.db.execute("INSERT OR REPLACE INTO meta VALUES ('high_day', ?)",
                             (str(high_day),))
@@ -230,6 +251,9 @@ class Store:
             self.db.executemany("INSERT INTO freezes VALUES (?, ?, ?, ?)",
                                 [(r["deployment_id"], encode_day(r["from"]),
                                   encode_day(r["until"]), encode_day(r["day"])) for r in freezes])
+            self.db.executemany("INSERT INTO acceptances VALUES (?, ?, ?, ?)",
+                                [(r["deployment_id"], r["advisory_id"], encode_day(r["from"]),
+                                  encode_day(r["until"])) for r in acceptances])
             self.db.executemany("DELETE FROM callers WHERE token=?",
                                 [(value,) for value in remove_callers])
             self.db.executemany("INSERT OR REPLACE INTO callers VALUES (?, ?, ?, ?)",

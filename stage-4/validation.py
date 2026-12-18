@@ -258,11 +258,6 @@ def validate_plan(body: dict) -> dict:
     return {"day": day(body), "slots": integer(body["slots"], 0, 1000)}
 
 
-def validate_exploited(body: dict) -> dict:
-    fields(body, {"day"}, {"day"})
-    return {"day": day(body)}
-
-
 def validate_token_request(body: dict) -> dict:
     fields(body, {"role", "team_id", "token", "day"}, {"token", "day"})
     if ("role" in body) == ("team_id" in body):

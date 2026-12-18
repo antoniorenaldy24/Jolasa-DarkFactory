@@ -8,8 +8,9 @@ import threading
 
 from catalog import advisory as create_advisory
 from catalog import release as create_release
-from validation import (validate_advisory, validate_change, validate_exploited,
-                        validate_release, validate_scan)
+from revision_validation import validate_amendment, validate_exploited, validate_withdrawal
+from revisions import amend, exploited, withdraw
+from validation import validate_advisory, validate_change, validate_release, validate_scan
 
 
 class ReplayStore:
@@ -27,16 +28,18 @@ def _event(path: str, body: dict, status: int):
         action = "release"
     elif path == "/advisories":
         action = "advisory"
+    elif path == "/acceptances":
+        action = "acceptances"
     else:
         match = re.fullmatch(r"/deployments/([^/]+)/(scans|changes)", path)
         if match:
             argument = match.group(1)
             action = match.group(2)
         else:
-            match = re.fullmatch(r"/advisories/([^/]+)/exploited", path)
+            match = re.fullmatch(r"/advisories/([^/]+)/(exploited|amendments|withdrawal)", path)
             if match:
                 argument = match.group(1)
-                action = "exploited"
+                action = match.group(2)
     if action is None:
         return None
     return {"day": body["day"], "action": action, "argument": argument,
@@ -65,6 +68,7 @@ def record_event(events: list[dict], path: str, body: dict, status: int) -> None
     event = _event(path, body, status)
     if event is not None:
         events.append(event)
+        events.sort(key=lambda item: item["day"])
 
 
 def _initial(state):
@@ -75,9 +79,10 @@ def _initial(state):
                             "criticality": setting["criticality"],
                             "windows": list(setting["windows"]), "packages": [],
                             "last_scan_day": None, "settings": [setting]})
-    data = {"high_day": 0, "teams": [], "deployments": deployments, "callers": [],
-            "token_history": [], "releases": [], "advisories": [], "exposures": [],
-            "plans": [], "yanks": [], "freezes": [], "idempotency": []}
+    data = {"high_day": 0, "scan_floor": 0, "teams": [], "deployments": deployments,
+            "callers": [], "token_history": [], "releases": [], "advisories": [],
+            "exposures": [], "plans": [], "yanks": [], "freezes": [], "acceptances": [],
+            "idempotency": []}
     projection = object.__new__(state.__class__)
     projection.store = ReplayStore()
     projection.lock = threading.RLock()
@@ -95,8 +100,18 @@ def _apply(projection, event: dict) -> None:
         projection.scan(argument, validate_scan(body))
     elif action == "changes":
         projection.change(argument, validate_change(body))
+    elif action == "amendments":
+        advisory = projection.require_advisory(argument)
+        amend(projection, argument, validate_amendment(body, advisory["ecosystem"]))
+    elif action == "withdrawal":
+        withdraw(projection, argument, validate_withdrawal(body))
+    elif action == "acceptances":
+        projection.acceptances.append({"deployment_id": body["deployment_id"],
+                                       "advisory_id": body["advisory_id"],
+                                       "from": body["day"], "until": body["until"]})
+        projection._committed(body["day"])
     else:
-        projection.exploited(argument, validate_exploited(body))
+        exploited(projection, argument, validate_exploited(body))
 
 
 def at(state, day: int):
@@ -114,5 +129,10 @@ def at(state, day: int):
         _apply(projection, state._events[index])
         index += 1
     projection.high_day = day
+    for advisory_id, row in projection.advisories.items():
+        current = state.advisories.get(advisory_id)
+        if current is not None and current["exploited_day"] is not None \
+                and current["exploited_day"] <= day:
+            row["exploited_day"] = current["exploited_day"]
     state._past = (day, index, projection)
     return projection

@@ -9,8 +9,8 @@ from validation import (criticality, ecosystem, fields, identifier, idempotency_
                         version, windows)
 
 LISTS = ("teams", "deployments", "callers", "token_history", "releases", "advisories",
-         "exposures", "plans", "yanks", "freezes", "idempotency")
-STATE_FIELDS = frozenset(("high_day", "as_of_floor", *LISTS))
+         "exposures", "plans", "yanks", "freezes", "acceptances", "idempotency")
+STATE_FIELDS = frozenset(("high_day", "as_of_floor", "scan_floor", *LISTS))
 
 
 def canonical(value) -> str:
@@ -45,6 +45,8 @@ def validate_state(state: dict) -> None:
     high_day = integer(state["high_day"], 0)
     if integer(state["as_of_floor"], 0) > high_day:
         raise validation("snapshot historical-read floor exceeds its high-water mark")
+    if integer(state["scan_floor"], 0) > high_day:
+        raise validation("snapshot scan floor exceeds its high-water mark")
     for name in LISTS:
         if not isinstance(state[name], list):
             raise validation(f"snapshot {name} must be a list")
@@ -139,7 +141,7 @@ def validate_state(state: dict) -> None:
     advisories = {}
     for item in state["advisories"]:
         names = {"advisory_id", "ecosystem", "package", "ranges", "severity", "likelihood",
-                 "published_day", "exploited_day"}
+                 "published_day", "exploited_day", "amended_day", "withdrawn_day"}
         row(item, names)
         unique(advisories, item["advisory_id"], "advisory")
         validate_advisory({"advisory_id": item["advisory_id"], "ecosystem": item["ecosystem"],
@@ -149,6 +151,11 @@ def validate_state(state: dict) -> None:
         accepted_day(item["published_day"], high_day)
         if item["exploited_day"] is not None:
             accepted_day(item["exploited_day"], high_day)
+            if item["exploited_day"] < item["published_day"]:
+                raise validation("snapshot exploitation predates publication")
+        for name in ("amended_day", "withdrawn_day"):
+            if item[name] is not None:
+                accepted_day(item[name], high_day)
         advisories[item["advisory_id"]] = item
 
     exposures = set()
@@ -213,6 +220,15 @@ def validate_state(state: dict) -> None:
         accepted_day(item["day"], high_day)
         if item["deployment_id"] not in deployments:
             raise validation("snapshot freeze has an unknown deployment")
+    for item in state["acceptances"]:
+        row(item, {"deployment_id", "advisory_id", "from", "until"})
+        identifier(item["deployment_id"], "deployment_id")
+        identifier(item["advisory_id"], "advisory_id")
+        if item["deployment_id"] not in deployments or item["advisory_id"] not in advisories:
+            raise validation("snapshot acceptance has an unknown reference")
+        start = accepted_day(item["from"], high_day)
+        if integer(item["until"], 0) < start:
+            raise validation("snapshot acceptance ends before it starts")
 
     responses = set()
     for item in state["idempotency"]:

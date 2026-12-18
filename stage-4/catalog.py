@@ -6,6 +6,14 @@ from exposures import advisory_changes
 from validation import version
 
 
+ADVISORY_FIELDS = ("advisory_id", "ecosystem", "package", "ranges", "severity", "likelihood",
+                   "published_day", "exploited_day", "amended_day", "withdrawn_day")
+
+
+def advisory_view(row: dict) -> dict:
+    return {name: row[name] for name in ADVISORY_FIELDS}
+
+
 def release(state, body: dict) -> tuple[int, dict]:
     with state.lock:
         state._stale(body["day"])
@@ -30,7 +38,8 @@ def advisory(state, body: dict) -> tuple[int, dict]:
         row = {"advisory_id": advisory_id, "ecosystem": body["ecosystem"],
                "package": body["package"], "ranges": body["ranges"],
                "severity": body["severity"], "likelihood": body["likelihood"],
-               "published_day": body["day"], "exploited_day": None}
+               "published_day": body["day"], "exploited_day": None,
+               "amended_day": None, "withdrawn_day": None}
         upserts = advisory_changes(state, row, body["day"])
         state.store.mutate(body["day"], advisories=[row], exposures=upserts)
         state.advisories[advisory_id] = row

@@ -26,6 +26,7 @@ class State:
     def _install(self, data: dict) -> None:
         self.high_day = data["high_day"]
         self.as_of_floor = data.get("as_of_floor", 0)
+        self.scan_floor = data.get("scan_floor", 0)
         self.teams = {row["team_id"]: dict(row) for row in data["teams"]}
         self.deployments = {row["deployment_id"]: row for row in data["deployments"]}
         for row in self.deployments.values():
@@ -44,6 +45,8 @@ class State:
         self.advisories = {}
         for row in data["advisories"]:
             row.setdefault("ecosystem", "plain")
+            row.setdefault("amended_day", None)
+            row.setdefault("withdrawn_day", None)
             self.advisories[row["advisory_id"]] = row
         self.by_package = {}
         for advisory_id, row in self.advisories.items():
@@ -64,6 +67,7 @@ class State:
                         version(row["version"], row["ecosystem"]))
             self.yanks[identity] = row
         self.freezes = [dict(row) for row in data.get("freezes", [])]
+        self.acceptances = [dict(row) for row in data.get("acceptances", [])]
         self.idempotency = {(row["caller_id"], row["key"]): row
                             for row in data.get("idempotency", [])}
         self._events = build_events(data.get("idempotency", []))
@@ -87,10 +91,11 @@ class State:
                 callers.append({"token": row["token"], "caller_id": f"team:{row['team_id']}",
                                 "kind": "team", "team_id": row["team_id"]})
             history = {row["token"] for row in callers}
-            data = {"high_day": 0, "teams": body["teams"], "deployments": deployments,
-                    "callers": callers, "token_history": sorted(history),
-                    "releases": [], "advisories": [], "exposures": [], "plans": [],
-                    "yanks": [], "freezes": [], "idempotency": []}
+            data = {"high_day": 0, "scan_floor": 0, "teams": body["teams"],
+                    "deployments": deployments, "callers": callers,
+                    "token_history": sorted(history), "releases": [], "advisories": [],
+                    "exposures": [], "plans": [], "yanks": [], "freezes": [],
+                    "acceptances": [], "idempotency": []}
             self.store.reset(data)
             self._install(data)
 
@@ -154,6 +159,10 @@ class State:
         if day < self.high_day:
             raise conflict("stale_time", "day is older than the highest accepted day")
 
+    def _stale_scan(self, day: int) -> None:
+        if day < max(self.scan_floor, self.high_day - 14):
+            raise conflict("stale_time", "scan day exceeds the permitted backdating window")
+
     def _committed(self, day: int) -> None:
         self.high_day = max(self.high_day, day)
 
@@ -178,29 +187,22 @@ class State:
     def yank(self, body: dict) -> tuple[int, dict]:
         return create_yank(self, body)
 
-    def exploited(self, advisory_id: str, body: dict) -> tuple[int, dict]:
-        with self.lock:
-            row = self.require_advisory(advisory_id)
-            self._stale(body["day"])
-            if row["exploited_day"] is not None:
-                raise conflict("already_exploited", "advisory is already flagged")
-            updated = {**row, "exploited_day": body["day"]}
-            self.store.mutate(body["day"], advisories=[updated])
-            self.advisories[advisory_id] = updated
-            self._committed(body["day"])
-            return 200, {"advisory": dict(updated)}
-
     def scan(self, deployment_id: str, body: dict) -> tuple[int, dict]:
         with self.lock:
             current = self.require_deployment(deployment_id)
-            self._stale(body["day"])
+            self._stale_scan(body["day"])
             for item in body["packages"]:
                 if self.release_for(item["ecosystem"], item["package"], item["version"]) is None:
                     raise conflict("unknown_release", "package and version are not released")
-            updated = {**current, "packages": [dict(item) for item in body["packages"]],
-                       "last_scan_day": body["day"]}
-            upserts, deletes = scan_changes(self, updated, body["day"])
-            self.store.mutate(body["day"], deployments=[updated], exposures=upserts,
+            applies = current["last_scan_day"] is None or body["day"] >= current["last_scan_day"]
+            if applies:
+                updated = {**current, "packages": [dict(item) for item in body["packages"]],
+                           "last_scan_day": body["day"]}
+                upserts, deletes = scan_changes(self, updated, body["day"])
+            else:
+                updated, upserts, deletes = current, [], []
+            self.store.mutate(max(self.high_day, body["day"]),
+                              deployments=[updated] if applies else [], exposures=upserts,
                               remove_exposures=deletes)
             self.deployments[deployment_id] = updated
             for key in deletes:
