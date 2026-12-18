@@ -62,10 +62,18 @@ def _closing(state, exposure: dict, installed: str) -> list[dict]:
             and not inside(row["version"], advisory["ranges"], ecosystem)]
 
 
+def _has_requirements(state) -> bool:
+    return any(row.get("requires") for versions in state.releases.values()
+               for row in versions.values())
+
+
 def starting_plan(state, day: int, slots: int) -> list[dict]:
     """The section 14 starting policy, kept for deterministic benchmark comparisons."""
     if slots == 0:
         return []
+    if _has_requirements(state):
+        from dependency_planner import starting_plan as dependency_starting_plan
+        return dependency_starting_plan(state, day, slots)
     candidates = []
     frozen = _frozen(state, day)
     for (deployment_id, advisory_id), exposure in state.exposures.items():
@@ -255,6 +263,9 @@ def make_plan(state, day: int, slots: int) -> list[dict]:
     """Maximize exposure loss avoided, coordinating targets that can share a slot."""
     if slots == 0:
         return []
+    if _has_requirements(state):
+        from dependency_planner import dependency_plan
+        return dependency_plan(state, day, slots)
     grouped = {}
     frozen = _frozen(state, day)
     for (deployment_id, _), exposure in state.exposures.items():
