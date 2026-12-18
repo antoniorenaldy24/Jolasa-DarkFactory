@@ -84,6 +84,12 @@ class DashboardTests(unittest.TestCase):
         self.assertIn(r'else if (char === "\\")', PAGE)
         self.assertNotIn(r'else if (char === "\")', PAGE)
 
+    def test_summary_script_lookups_resolve_to_elements(self):
+        for testid in ("summary-day", "summary-open-exposures", "summary-overdue",
+                       "summary-exploited-open", "summary-risk"):
+            _tag, attributes = self.parser.elements[testid][0]
+            self.assertEqual(attributes.get("id"), testid)
+
     def test_dynamic_rows_use_api_fields_limit_and_state_precedence(self):
         self.assertIn("exposureData.exposures.slice(0, 50).map(exposureRow)", PAGE)
         self.assertIn('row.setAttribute("data-testid", `exposure-${identity}`)', PAGE)

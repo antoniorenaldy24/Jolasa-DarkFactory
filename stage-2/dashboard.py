@@ -94,11 +94,11 @@ button.secondary { background: #fff; color: #1859b7; }
 </section>
 <section id="fleet" aria-label="Fleet operations" hidden>
 <div class="summary-grid" aria-label="Fleet summary">
-<article class="summary-card"><h3>Day</h3><output data-testid="summary-day"></output></article>
-<article class="summary-card"><h3>Open exposures</h3><output data-testid="summary-open-exposures"></output></article>
-<article class="summary-card"><h3>Overdue</h3><output data-testid="summary-overdue"></output></article>
-<article class="summary-card"><h3>Exploited open</h3><output data-testid="summary-exploited-open"></output></article>
-<article class="summary-card"><h3>Risk</h3><output data-testid="summary-risk"></output></article>
+<article class="summary-card"><h3>Day</h3><output id="summary-day" data-testid="summary-day"></output></article>
+<article class="summary-card"><h3>Open exposures</h3><output id="summary-open-exposures" data-testid="summary-open-exposures"></output></article>
+<article class="summary-card"><h3>Overdue</h3><output id="summary-overdue" data-testid="summary-overdue"></output></article>
+<article class="summary-card"><h3>Exploited open</h3><output id="summary-exploited-open" data-testid="summary-exploited-open"></output></article>
+<article class="summary-card"><h3>Risk</h3><output id="summary-risk" data-testid="summary-risk"></output></article>
 </div>
 <section class="exposures-panel" aria-labelledby="exposures-title">
 <div class="exposure-heading">
