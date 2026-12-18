@@ -1,7 +1,7 @@
 {
   "schema": "df.review/1.2",
   "stage": 1,
-  "cap": 16,
+  "cap": 24,
   "repairs_sent": 12,
   "tests_version": 9,
   "tests_sha256": "3a373736285cfa44519239c790f2d343421df69c370c25925a4ba74802584e07",

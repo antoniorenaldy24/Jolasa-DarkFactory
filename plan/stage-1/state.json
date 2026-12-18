@@ -15,7 +15,7 @@
   "ui_paths": [],
   "current": "WO-06",
   "n_wo_initial": 8,
-  "icap": 8,
+  "icap": 16,
   "interventions": 8,
   "baseline_reqs": [],
   "changed_reqs": [

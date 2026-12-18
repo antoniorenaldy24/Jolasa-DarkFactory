@@ -320,7 +320,36 @@ def _prev_signature(rev_st: dict, wo: str) -> dict:
     return sigs.get(wo) or sigs.get(f"lineage:{base_wo_id(wo)}") or {}
 
 
-def _compute_signature(failed_step: str, failing_ids: list[str], first_class: str) -> str:
+_SIG_HEX_ADDR_RX = re.compile(r"0x[0-9a-fA-F]+")
+_SIG_UUID_RX = re.compile(
+    r"\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\b"
+)
+
+
+def _norm_sig_message(msg: str) -> str:
+    """Normalize structured failure message for signature v2 (K-P5-3: no frame line numbers)."""
+    s = _SIG_UUID_RX.sub("<uuid>", str(msg or ""))
+    s = _SIG_HEX_ADDR_RX.sub("0x?", s)
+    s = " ".join(s.split())
+    return s[:240]
+
+
+def _compute_signature(
+    failed_step: str,
+    failing_ids: list[str],
+    first_class: str,
+    entries: list[dict] | None = None,
+) -> str:
+    if failed_step == "isolated_suite" and entries:
+        pairs = sorted(
+            (str(e.get("nodeid") or ""), _norm_sig_message(str(e.get("message") or "")))
+            for e in entries
+            if isinstance(e, dict)
+        )
+        if pairs:
+            detail = ";".join(f"{nid}={msg}" for nid, msg in pairs)
+            payload = f"v2|{failed_step}|{','.join(sorted(failing_ids))}|{first_class}|{detail}"
+            return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:16]
     payload = f"{failed_step}|{','.join(sorted(failing_ids))}|{first_class}"
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:16]
 
@@ -2091,10 +2120,18 @@ def _execute_gate_once(run_id: str) -> tuple[dict, str, dict | None, bytes | Non
             "hmac": None,
         }
 
-    def fail_step(step: str, failing_ids: list[str], first_class: str, msg: str, tree_sha: str, tests_sha: str) -> tuple[dict, str, dict | None, bytes | None]:
+    def fail_step(
+        step: str,
+        failing_ids: list[str],
+        first_class: str,
+        msg: str,
+        tree_sha: str,
+        tests_sha: str,
+        entries: list[dict] | None = None,
+    ) -> tuple[dict, str, dict | None, bytes | None]:
         exit_codes[step] = 1
         logs.append(f"[{step} FAIL] {msg}")
-        sig = _compute_signature(step, failing_ids, first_class)
+        sig = _compute_signature(step, failing_ids, first_class, entries=entries)
         prev = _prev_signature(rev_st, wo)
         n_failed = max(1, len(failing_ids))
         metrics["tests_failed"] = max(metrics["tests_failed"], n_failed)
@@ -2412,9 +2449,9 @@ def _execute_gate_once(run_id: str) -> tuple[dict, str, dict | None, bytes | Non
                 metrics["test_defects"] = defect_list
                 metrics["product_failures"] = product_list
                 metrics["test_defect_reqs"] = defect_reqs or list(metrics["failing_reqs"])
-                sig = _compute_signature("isolated_suite", fids, pb["first_class"])
+                sig = _compute_signature("isolated_suite", fids, pb["first_class"], entries=pb_details)
                 return make_receipt("REJECT", "ESCALATE", "TEST_DEFECT", tree_sha, tests_sha, sig), "\n".join(logs), None, None
-            return fail_step("isolated_suite", fids, pb["first_class"], msg, tree_sha, tests_sha)
+            return fail_step("isolated_suite", fids, pb["first_class"], msg, tree_sha, tests_sha, entries=pb_details)
         metrics["requests_seen"] = wo_reqs_seen
         exit_codes["isolated_suite"] = 0
         logs.append(f"[isolated_suite PASS] total={pb['tests_total']} wo_requests_seen={wo_reqs_seen}")

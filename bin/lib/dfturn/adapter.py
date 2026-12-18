@@ -23,6 +23,7 @@ from band.runtime.formatters import SENDER_METADATA_INSTRUCTION
 from band.runtime.prompts import render_system_prompt
 from band.runtime.tools import CHAT_ID_FIELD_NAME
 from band_rest.client import RestClient
+from band_rest.types.chat_event_request import ChatEventRequest
 from band_rest.types.chat_message_request import ChatMessageRequest
 from band_rest.types.chat_message_request_mentions_item import (
     ChatMessageRequestMentionsItem,
@@ -52,6 +53,8 @@ from dfturn import specfile as df_specfile, secretscan
 from dfturn.protocol import load_handle_map, matches_slot, resolve_band_handle
 
 _DEFAULT_HANDOFF_PART_TIMEOUT_S = 120.0
+_MAX_EVENT_CHARS = 16000
+_ADAPTER_JSONL_EVENTS = frozenset({"notice_error", "post_no_target"})
 
 
 def _split_for_send(message: str, *, turn_key: str = "", commit_sha: str = "") -> list[str]:
@@ -875,6 +878,32 @@ class DarkFactoryAdapter(OpencodeAdapter):
                     raise
                 await asyncio.sleep(delays[idx])
 
+    async def _post_room_event(self, room_id: str, text: str) -> None:
+        """Post an informational room event via BAND /events (0 mentions, never-raise; K-P5-1a)."""
+        try:
+            rest = self._rest
+            if rest is None:
+                rest = self.build_rest_client()
+                self._rest = rest
+            payload = ChatEventRequest(
+                content=str(text or "")[:_MAX_EVENT_CHARS],
+                message_type="task",
+            )
+            await rest.agent_api_events.create_agent_chat_event(room_id, event=payload)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            raw_code = getattr(exc, "status_code", getattr(exc, "status", None))
+            if raw_code is None and getattr(exc, "response", None) is not None:
+                raw_code = getattr(exc.response, "status_code", None)
+            status = int(raw_code) if isinstance(raw_code, int) and not isinstance(raw_code, bool) else None
+            self._log_jsonl(
+                "notice_error",
+                self._active_turn_key or "",
+                cls=type(exc).__name__,
+                status=status,
+            )
+
     async def _post_via_tools(
         self,
         tools: Any,
@@ -883,10 +912,21 @@ class DarkFactoryAdapter(OpencodeAdapter):
         *,
         turn_key: str = "",
         commit: str = "",
+        room_id: str = "",
     ) -> None:
         hmap = load_handle_map()
         handle = resolve_band_handle(to_target, hmap)
-        mentions = [{"handle": handle}] if handle else None
+        if not handle:
+            rid = (
+                room_id
+                or getattr(tools, "room_id", None)
+                or getattr(tools, "_room_id", None)
+                or self._load_room_id()
+                or ""
+            ).strip()
+            await self._post_unsolicited(rid, "", message, turn_key=turn_key, commit=commit)
+            return
+        mentions = [{"handle": handle}]
         parts = _split_for_send(message, turn_key=turn_key, commit_sha=commit)
         for part in parts:
             await self._retry_band_send(lambda p=part: tools.send_message(p, mentions=mentions))
@@ -900,10 +940,19 @@ class DarkFactoryAdapter(OpencodeAdapter):
         turn_key: str = "",
         commit: str = "",
     ) -> None:
-        rest = self.require_rest_client(self._rest)
         hmap = load_handle_map()
         handle = resolve_band_handle(to_target, hmap)
-        mentions = [ChatMessageRequestMentionsItem(handle=handle)] if handle else []
+        if not handle:
+            self._log_jsonl("post_no_target", turn_key)
+            text = str(message or "")
+            if not text:
+                await self._post_room_event(room_id, "")
+                return
+            for idx in range(0, len(text), _MAX_EVENT_CHARS):
+                await self._post_room_event(room_id, text[idx : idx + _MAX_EVENT_CHARS])
+            return
+        rest = self.require_rest_client(self._rest)
+        mentions = [ChatMessageRequestMentionsItem(handle=handle)]
         parts = _split_for_send(message, turn_key=turn_key, commit_sha=commit)
         for part in parts:
             req = ChatMessageRequest(content=part, mentions=mentions)
@@ -1129,6 +1178,33 @@ class DarkFactoryAdapter(OpencodeAdapter):
 
     def _log_jsonl(self, event: str, turn_key: str = "", **kwargs: Any) -> dict[str, Any] | None:
         try:
+            if event in _ADAPTER_JSONL_EVENTS:
+                rec: dict[str, Any] = {
+                    "ts": errors.utc_rfc3339_ms(),
+                    "seat": self._seat,
+                    "event": event,
+                    "turn_key": str(turn_key or ""),
+                }
+                if event == "notice_error":
+                    cls_val = kwargs.get("cls")
+                    if cls_val is not None:
+                        rec["cls"] = str(cls_val)
+                    st_val = kwargs.get("status")
+                    rec["status"] = (
+                        int(st_val) if isinstance(st_val, int) and not isinstance(st_val, bool) else None
+                    )
+                else:
+                    for k, v in kwargs.items():
+                        if k not in rec and v is not None:
+                            rec[k] = errors.redact_provider_text(v) if isinstance(v, str) else v
+                path = errors.event_log_path(self._seat)
+                os.makedirs(os.path.dirname(path), exist_ok=True)
+                errors._rotate_if_needed(path, self._jsonl_max_bytes)
+                line = json.dumps(rec, sort_keys=False, ensure_ascii=True) + "\n"
+                with open(path, "a", encoding="utf-8") as f:
+                    f.write(line)
+                    f.flush()
+                return rec
             return errors.log_event(
                 self._seat,
                 event,
@@ -1175,11 +1251,8 @@ class DarkFactoryAdapter(OpencodeAdapter):
             pass
 
     async def _post_notice(self, room_id: str, tools: Any, notice: str, *, settled: bool = False) -> None:
-        """Post a fixed-template [INFRA] notice with 0 mentions and 0 provider text (A2-5.4)."""
-        if tools is not None and (not settled or self._rest is None):
-            await self._retry_band_send(lambda: tools.send_message(notice, mentions=[]))
-        elif self._rest is not None:
-            await self._post_unsolicited(room_id, "", notice)
+        """Post a fixed-template [INFRA] notice via /events with 0 mentions and never-raise (K-P5-1b)."""
+        await self._post_room_event(room_id, notice)
 
     async def _enter_or_update_pause(
         self,
@@ -1206,6 +1279,8 @@ class DarkFactoryAdapter(OpencodeAdapter):
             self._log_jsonl("pause", turn_key, cls=cls, subtype=subtype, attempt=1)
             notice = f"[INFRA] {self._seat} paused: provider {subtype} (auto-retry every 60 s)"
             await self._post_notice(room_id, tools, notice, settled=settled)
+            if not settled and tools is not None and hasattr(tools, "no_reply"):
+                await tools.no_reply("paused")
         else:
             existing["attempts"] = int(existing.get("attempts") or 0) + 1
             existing["next_probe_at"] = round(now + _PAUSE_PROBE_INTERVAL_S, 3)
@@ -1323,7 +1398,14 @@ class DarkFactoryAdapter(OpencodeAdapter):
                 commit = dec.get("commit")
                 if msg and to_target:
                     if tools_override is not None:
-                        await self._post_via_tools(tools_override, to_target, msg, turn_key=turn_key, commit=str(commit or ""))
+                        await self._post_via_tools(
+                            tools_override,
+                            to_target,
+                            msg,
+                            turn_key=turn_key,
+                            commit=str(commit or ""),
+                            room_id=room_id,
+                        )
                     elif self._rest is not None and room_id:
                         await self._post_unsolicited(room_id, to_target, msg, turn_key=turn_key, commit=str(commit or ""))
                     if commit:
@@ -1446,10 +1528,7 @@ class DarkFactoryAdapter(OpencodeAdapter):
         return rc, rec, out
 
     async def _post_queue_notice(self, room_id: str, text: str, tools: Any = None) -> None:
-        if self._rest is not None:
-            await self._post_unsolicited(room_id, "", text)
-        elif tools is not None and hasattr(tools, "send_message"):
-            await tools.send_message(text)
+        await self._post_room_event(room_id, text)
 
     async def _emit_and_post_final_report(
         self,
@@ -1463,7 +1542,7 @@ class DarkFactoryAdapter(OpencodeAdapter):
         if self._rest is not None:
             await self._post_unsolicited(room_id, to_target or "", msg)
         elif tools is not None:
-            await self._post_via_tools(tools, to_target or "", msg)
+            await self._post_via_tools(tools, to_target or "", msg, room_id=room_id)
         self._run_outbox_hook("--confirm", sha)
         self._log_jsonl("final_report", f"FINAL:{sha[:7]}", message=stop_reason)
         return sha
@@ -1717,6 +1796,7 @@ class DarkFactoryAdapter(OpencodeAdapter):
                     sent_msg,
                     turn_key=turn_key,
                     commit=str(pre.get("commit") or ""),
+                    room_id=room_id,
                 )
                 self._log_jsonl("post", turn_key)
                 if pre.get("commit"):
@@ -1988,7 +2068,14 @@ class DarkFactoryAdapter(OpencodeAdapter):
                 commit = dec.get("commit")
                 if msg and to_target:
                     if not recorder.settled:
-                        await self._post_via_tools(tools, to_target, msg, turn_key=turn_key, commit=str(commit or ""))
+                        await self._post_via_tools(
+                            tools,
+                            to_target,
+                            msg,
+                            turn_key=turn_key,
+                            commit=str(commit or ""),
+                            room_id=room_id,
+                        )
                     else:
                         await self._post_unsolicited(room_id, to_target, msg, turn_key=turn_key, commit=str(commit or ""))
                     self._log_jsonl("emergency" if decision == "EMERGENCY" else "post", turn_key, session=cur_sid or None)

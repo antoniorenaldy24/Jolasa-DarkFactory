@@ -75,6 +75,10 @@ from dfturn.protocol import (
 
 STATE_RX = re.compile(r"^plan/stage-(\d+)/state\.json$")
 BLOCKED_REASONS = {"REFLECTIONS", "NO_PROGRESS", "AMBIGUOUS", "DISPUTE"}
+ICAP_MIN = 12
+ICAP_PER_WO = 2
+REPAIR_CAP_MIN = 12
+REPAIR_CAP_PER_WO = 3
 
 
 class RefusedError(Exception):
@@ -3393,7 +3397,7 @@ def cmd_commit(argv: list[str]) -> tuple[str, int]:
                 "ui_paths": ledger["ui_paths"],
                 "current": "TESTS",
                 "n_wo_initial": w_count,
-                "icap": max(5, w_count),
+                "icap": max(ICAP_MIN, ICAP_PER_WO * w_count),
                 "interventions": 0,
                 "baseline_reqs": [rid for rid in ledger["req_order"] if ledger["reqs"][rid]["status"] == "BASELINE"],
                 "changed_reqs": [rid for rid in ledger["req_order"] if ledger["reqs"][rid]["status"] == "CHANGED"],
@@ -3583,7 +3587,7 @@ def cmd_commit(argv: list[str]) -> tuple[str, int]:
                 rev_st = {
                     "schema": "df.review/1.2",
                     "stage": n,
-                    "cap": max(6, 2 * w_init),
+                    "cap": max(REPAIR_CAP_MIN, REPAIR_CAP_PER_WO * w_init),
                     "repairs_sent": 0,
                     "tests_version": 1,
                     "tests_sha256": tests_sha,
