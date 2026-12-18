@@ -58,8 +58,8 @@ def advisory(http, base_url, body, key=None, ecosystem=None):
     return post(http, base_url, "/advisories", "feed-1", body, key=key)
 
 
-def scan(http, base_url, dep, body):
-    return post(http, base_url, f"/deployments/{dep}/scans", "scan-1", body)
+def scan(http, base_url, dep, body, key=None):
+    return post(http, base_url, f"/deployments/{dep}/scans", "scan-1", body, key=key)
 
 
 def plan(http, base_url, body, key=None):
@@ -87,16 +87,23 @@ def test_req44_import_stage1_export_defaults_plain_continues_and_replays(http, b
     assert advisory(http, old, {
         "advisory_id": "AQ", "package": "libq", "ranges": [{"introduced": "1.0.0", "fixed": "2.0.0"}],
         "severity": 75, "likelihood": 10, "day": 0}).status_code == 201
-    assert scan(http, old, "d1", {"day": 1, "packages": [{"package": "libz", "version": "1.0.0"}]}).status_code == 200
+    r_scan = scan(http, old, "d1", {"day": 1, "packages": [{"package": "libz", "version": "1.0.0"}]},
+                  key="pre-scan")
+    assert r_scan.status_code == 200
+    r_scan_body = r_scan.json()
     assert scan(http, old, "d2", {"day": 1, "packages": [{"package": "libq", "version": "1.0.0"}]}).status_code == 200
 
     r_plan = plan(http, old, {"day": 7, "slots": 2}, key="pre-plan")
     assert r_plan.status_code == 201
     r_plan_body = r_plan.json()
-    r_dup = release(http, old, {"package": "libz", "version": "1.0.0", "day": 0}, key="pre-dup")
+    r_dup = release(http, old, {"package": "libz", "version": "1.0.0", "day": 7}, key="pre-dup")
     assert r_dup.status_code == 409
     assert err_code(r_dup) == "already_released"
     r_dup_body = r_dup.json()
+    r_stale = release(http, old, {"package": "libz", "version": "1.0.0", "day": 3}, key="pre-stale")
+    assert r_stale.status_code == 409
+    assert err_code(r_stale) == "stale_time"
+    r_stale_body = r_stale.json()
 
     r_export = get(http, old, "/_test/export", "ops-1")
     assert r_export.status_code == 200
@@ -127,13 +134,32 @@ def test_req44_import_stage1_export_defaults_plain_continues_and_replays(http, b
         ("d2", "AQ", "plain", "libq", "1.0.0", 1, 31),
     ]
 
+    summary = get(http, base_url, "/summary", "ops-1")
+    assert summary.status_code == 200
+    summary_body = summary.json()
+    assert summary_body["day"] == 7
+    assert summary_body["open_exposures"] == 2
+    assert summary_body["overdue"] == 0
+    assert summary_body["exploited_open"] == 0
+    assert summary_body["risk"] == 300
+
+    replay_scan = scan(http, base_url, "d1",
+                       {"day": 1, "packages": [{"package": "libz", "version": "1.0.0"}]},
+                       key="pre-scan")
+    assert replay_scan.status_code == 200
+    assert replay_scan.json() == r_scan_body
+    replay_stale = release(http, base_url, {"package": "libz", "version": "1.0.0", "day": 3},
+                           key="pre-stale")
+    assert replay_stale.status_code == 409
+    assert replay_stale.json() == r_stale_body
+
     replay_rel = release(http, base_url, {"package": "libz", "version": "1.0.0", "day": 0}, key="pre-rel")
     assert replay_rel.status_code == 201
     assert replay_rel.json() == r1_body
     replay_plan = plan(http, base_url, {"day": 7, "slots": 2}, key="pre-plan")
     assert replay_plan.status_code == 201
     assert replay_plan.json() == r_plan_body
-    replay_dup = release(http, base_url, {"package": "libz", "version": "1.0.0", "day": 0}, key="pre-dup")
+    replay_dup = release(http, base_url, {"package": "libz", "version": "1.0.0", "day": 7}, key="pre-dup")
     assert replay_dup.status_code == 409
     assert replay_dup.json() == r_dup_body
 
@@ -153,6 +179,7 @@ def test_req44_import_stage1_export_defaults_plain_continues_and_replays(http, b
         ("d1", "plain", "libz", "2.0.0"),
         ("d2", "plain", "libq", "2.0.0"),
     }
+    assert get(http, base_url, "/summary", "ops-1").json()["day"] == 8
 
 
 @pytest.mark.req("REQ-44")
@@ -181,10 +208,10 @@ def test_req44_native_stage2_export_import_preserves_ecosystems_and_replay(http,
         {"package": "libz", "version": "1.0", "ecosystem": "heron"},
         {"package": "libz", "version": "1.0.0", "ecosystem": "wren"},
         {"package": "libz", "version": "1.0.0"},
-    ]})
+    ]}, key="native-scan")
     assert r_scan.status_code == 200
     scan_body = r_scan.json()
-    r_plan = plan(http, base_url, {"day": 7, "slots": 1})
+    r_plan = plan(http, base_url, {"day": 7, "slots": 1}, key="native-plan")
     assert r_plan.status_code == 201
     plan_body = r_plan.json()
 
@@ -198,20 +225,29 @@ def test_req44_native_stage2_export_import_preserves_ecosystems_and_replay(http,
     dep = get(http, base_url, "/deployments/d1", "team-1")
     assert dep.status_code == 200
     pkgs = [(p["ecosystem"], p["package"], p["version"]) for p in dep.json()["deployment"]["packages"]]
-    assert pkgs == [("heron", "libz", "1.0"), ("wren", "libz", "1.0.0"), ("plain", "libz", "1.0.0")]
+    assert pkgs == [("heron", "libz", "1.0"), ("plain", "libz", "1.0.0"), ("wren", "libz", "1.0.0")]
 
     rows = get(http, base_url, "/exposures", "ops-1").json()["exposures"]
     assert {(e["ecosystem"], e["advisory_id"], e["version"]) for e in rows} == {
         ("heron", "AH", "1.0"), ("wren", "AW", "1.0.0"), ("plain", "AP", "1.0.0")}
 
+    summary = get(http, base_url, "/summary", "ops-1")
+    assert summary.status_code == 200
+    summary_body = summary.json()
+    assert summary_body["day"] == 7
+    assert summary_body["open_exposures"] == 3
+    assert summary_body["overdue"] == 0
+    assert summary_body["exploited_open"] == 0
+    assert summary_body["risk"] == 450
+
     replay_scan = scan(http, base_url, "d1", {"day": 1, "packages": [
         {"package": "libz", "version": "1.0", "ecosystem": "heron"},
         {"package": "libz", "version": "1.0.0", "ecosystem": "wren"},
         {"package": "libz", "version": "1.0.0"},
-    ]})
+    ]}, key="native-scan")
     assert replay_scan.status_code == 200
     assert replay_scan.json() == scan_body
-    replay_plan = plan(http, base_url, {"day": 7, "slots": 1})
+    replay_plan = plan(http, base_url, {"day": 7, "slots": 1}, key="native-plan")
     assert replay_plan.status_code == 201
     assert replay_plan.json() == plan_body
 
