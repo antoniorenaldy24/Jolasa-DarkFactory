@@ -1,0 +1,156 @@
+{
+  "attempt": 1,
+  "commit_sha": "7ef2593437c6b06e2820fe02fa92ae21daf4562c",
+  "exit_codes": {
+    "airgap_boot": 0,
+    "diff_audit": 0,
+    "docker_build": 0,
+    "isolated_suite": 1,
+    "mutation_smoke": null,
+    "sla_probe": null,
+    "static_scan": 0
+  },
+  "gate_sha256": "bf97ece56e630c472cabfdc565954e1241a954c13af0cc5721f43a9d40e7c2ad",
+  "hmac": null,
+  "key": "S2/WO-04/A1/VERIFY",
+  "metrics": {
+    "durations_s": {
+      "airgap_boot": 1.915,
+      "diff_audit": 0.127,
+      "docker_build": 1.461,
+      "isolated_suite": 18.308,
+      "static_scan": 0.043
+    },
+    "failing_ids": [
+      "verification.stage-2.test_wo04::test_req44_import_stage1_export_defaults_plain_continues_and_replays",
+      "verification.stage-2.test_wo04::test_req44_native_stage2_export_import_preserves_ecosystems_and_replay"
+    ],
+    "failing_reqs": [
+      "REQ-44"
+    ],
+    "failing_tests_by_req": {
+      "REQ-44": [
+        "verification/stage-2/test_wo04.py::test_req44_import_stage1_export_defaults_plain_continues_and_replays",
+        "verification/stage-2/test_wo04.py::test_req44_native_stage2_export_import_preserves_ecosystems_and_replay"
+      ]
+    },
+    "mutant_details": {},
+    "mutants": {},
+    "mutation": "ok",
+    "organizer_checks_ok": true,
+    "requests_by_failing_test": {
+      "verification.stage-2.test_wo04::test_req44_import_stage1_export_defaults_plain_continues_and_replays": 0,
+      "verification.stage-2.test_wo04::test_req44_native_stage2_export_import_preserves_ecosystems_and_replay": 16
+    },
+    "requests_seen": 16,
+    "sla": {
+      "concurrency": 50,
+      "flaky_first": false,
+      "limit_s": 1.0,
+      "paths": [
+        "/exposures",
+        "/summary"
+      ],
+      "runs": [],
+      "skip_reason": "suite_failed",
+      "source": "state",
+      "status": "SKIPPED"
+    },
+    "structured_failures": [
+      {
+        "exc_class": "AssertionError",
+        "excerpt": "verification/stage-2/test_wo04.py:98: in test_req44_import_stage1_export_defaults_plain_continues_and_replays\n    assert err_code(r_dup) \u003d\u003d \"already_released\"\nE   AssertionError: assert 'stale_time' \u003d\u003d 'already_released'\nE     \nE     - already_released\nE     + stale_time",
+        "has_test_frame": true,
+        "kind": "failure",
+        "message": "AssertionError: assert 'stale_time' \u003d\u003d 'already_released'\n  \n  - already_released\n  + stale_time",
+        "nodeid": "verification.stage-2.test_wo04::test_req44_import_stage1_export_defaults_plain_continues_and_replays",
+        "test_frames": [
+          "verification/stage-2/test_wo04.py:98"
+        ]
+      },
+      {
+        "exc_class": "AssertionError",
+        "excerpt": "_and_replay\n    assert pkgs \u003d\u003d [(\"heron\", \"libz\", \"1.0\"), (\"wren\", \"libz\", \"1.0.0\"), (\"plain\", \"libz\", \"1.0.0\")]\nE   AssertionError: assert [('heron', 'l...bz', '1.0.0')] \u003d\u003d [('heron', 'l...bz', '1.0.0')]\nE     \nE     At index 1 diff: ('plain', 'libz', '1.0.0') !\u003d ('wren', 'libz', '1.0.0')\nE     Use -v to get more diff",
+        "has_test_frame": true,
+        "kind": "failure",
+        "message": "AssertionError: assert [('heron', 'l...bz', '1.0.0')] \u003d\u003d [('heron', 'l...bz', '1.0.0')]\n  \n  At index 1 diff: ('plain', 'libz', '1.0.0') !\u003d ('wren', 'libz', '1.0.0')\n  Use -v to get more diff",
+        "nodeid": "verification.stage-2.test_wo04::test_req44_native_stage2_export_import_preserves_ecosystems_and_replay",
+        "test_frames": [
+          "verification/stage-2/test_wo04.py:201"
+        ]
+      }
+    ],
+    "tests_failed": 2,
+    "tests_total": 64
+  },
+  "reason": "NONE",
+  "route": "REPAIR",
+  "run_id": "gate-01eb60ec49-t1",
+  "schema": "df.receipt/1.2",
+  "scope": [
+    "REQ-01",
+    "REQ-02",
+    "REQ-03",
+    "REQ-06",
+    "REQ-07",
+    "REQ-08",
+    "REQ-09",
+    "REQ-10",
+    "REQ-12",
+    "REQ-13",
+    "REQ-14",
+    "REQ-15",
+    "REQ-16",
+    "REQ-17",
+    "REQ-18",
+    "REQ-19",
+    "REQ-20",
+    "REQ-21",
+    "REQ-22",
+    "REQ-23",
+    "REQ-24",
+    "REQ-25",
+    "REQ-26",
+    "REQ-27",
+    "REQ-28",
+    "REQ-30",
+    "REQ-31",
+    "REQ-32",
+    "REQ-33",
+    "REQ-34",
+    "REQ-36",
+    "REQ-37",
+    "REQ-38",
+    "REQ-39",
+    "REQ-40",
+    "REQ-41",
+    "REQ-42",
+    "REQ-43",
+    "REQ-46",
+    "REQ-47",
+    "REQ-11",
+    "REQ-48",
+    "REQ-49",
+    "REQ-50",
+    "REQ-51",
+    "REQ-52",
+    "REQ-53",
+    "REQ-54",
+    "REQ-56",
+    "REQ-29",
+    "REQ-35",
+    "REQ-04",
+    "REQ-05",
+    "REQ-55",
+    "REQ-57",
+    "REQ-44"
+  ],
+  "scope_hash": "9d4452232162e4ba",
+  "signature": "c3fd374b5d7f6cc5",
+  "stage": 2,
+  "tests_sha256": "0297f6d3cf9381b651efd759dc48ee0443716b02fc89f69269f999712f7be4b0",
+  "tests_source": "HEAD",
+  "tree_sha": "156be2c3f0339e39aebcf1193aea450c263939ba",
+  "verdict": "REJECT",
+  "work_order": "WO-04"
+}
