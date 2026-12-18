@@ -70,6 +70,10 @@ class EcosystemApiTests(unittest.TestCase):
         self.assertEqual(self.release(None, "1.0.0")[0], 201)
         self.assertEqual(self.release("wren", "1.0.0")[0], 201)
         self.assertEqual(self.release("crane", "1.0")[0], 201)
+        self.assertEqual(self.release("wren", "1.0.0", name="alpha")[0], 201)
+        self.assertEqual(self.release(None, "1.0.0", name="zeta")[0], 201)
+        self.assertEqual(self.release("crane", "1.0", name="beta")[0], 201)
+        self.assertEqual(self.release("heron", "1.0", name="aardvark")[0], 201)
         status, body = self.release("wren", "1.0.0+other")
         self.assertEqual((status, body["error"]["code"]), (409, "already_released"))
         self.assertEqual(self.advisory("A-w", "wren", "1.0.0", "2.0.0")[0], 201)
@@ -77,23 +81,44 @@ class EcosystemApiTests(unittest.TestCase):
         status, answer = self.call("POST", "/deployments/d1/scans", "scanner", {
             "day": 0, "packages": [
                 {"ecosystem": "wren", "package": "libz", "version": "1.0.0+scan"},
-                {"package": "libz", "version": "1.0.0"},
+                {"package": "zeta", "version": "1.0.0"},
                 {"ecosystem": "crane", "package": "libz", "version": "1.0-0"},
+                {"ecosystem": "heron", "package": "aardvark", "version": "1.0"},
+                {"ecosystem": "wren", "package": "alpha", "version": "1.0.0"},
+                {"package": "libz", "version": "1.0.0"},
+                {"ecosystem": "crane", "package": "beta", "version": "1.0"},
             ],
         })
         self.assertEqual(status, 200)
-        self.assertEqual(answer["deployment"]["packages"], [
+        packages = [
+            {"ecosystem": "crane", "package": "beta", "version": "1.0"},
             {"ecosystem": "crane", "package": "libz", "version": "1.0-0"},
+            {"ecosystem": "heron", "package": "aardvark", "version": "1.0"},
             {"ecosystem": "plain", "package": "libz", "version": "1.0.0"},
+            {"ecosystem": "plain", "package": "zeta", "version": "1.0.0"},
+            {"ecosystem": "wren", "package": "alpha", "version": "1.0.0"},
             {"ecosystem": "wren", "package": "libz", "version": "1.0.0+scan"},
-        ])
+        ]
+        expected = {"deployment": {"deployment_id": "d1", "team_id": "t1", "criticality": 3,
+                                   "windows": list(range(7)), "packages": packages,
+                                   "last_scan_day": 0}}
+        self.assertEqual(answer, expected)
+        for role in ("team1", "ops"):
+            status, actual = self.call("GET", "/deployments/d1", role)
+            self.assertEqual(status, 200)
+            self.assertEqual(set(actual), {"deployment"})
+            for name, value in expected["deployment"].items():
+                with self.subTest(role=role, field=name):
+                    self.assertEqual(actual["deployment"][name], value)
         rows = self.call("GET", "/exposures", "ops")[1]["exposures"]
         self.assertEqual([(row["advisory_id"], row["ecosystem"], row["version"])
                           for row in rows], [("A-c", "crane", "1.0-0"),
                                              ("A-w", "wren", "1.0.0+scan")])
         filtered = self.call("GET", "/exposures?ecosystem=wren", "ops")[1]["exposures"]
         self.assertEqual([row["advisory_id"] for row in filtered], ["A-w"])
-        self.assertEqual(self.call("GET", "/exposures?ecosystem=other", "ops")[0], 422)
+        self.assertEqual(self.call("GET", "/exposures?ecosystem=other", "ops"),
+                         (422, {"error": {"code": "validation_failed",
+                                          "message": "invalid ecosystem"}}))
         for ecosystem in ("plain", "wren", "crane"):
             answer = self.call("GET", "/advisories/A-c" if ecosystem == "crane" else
                                "/advisories/A-w", "ops")

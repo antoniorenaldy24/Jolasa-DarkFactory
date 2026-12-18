@@ -164,6 +164,52 @@ class ExposureTests(unittest.TestCase):
             status, answer = self.exposures(role, f"?deployment_id={deployment_id}")
             self.assertEqual((status, answer["error"]["code"]), (404, "not_found"))
 
+    def test_ecosystem_filter_composes_with_visibility_and_pagination(self):
+        for ecosystem in ("plain", "wren"):
+            status, _ = self.call("POST", "/releases", "feed", {
+                "ecosystem": ecosystem, "package": "libz", "version": "1.0.0", "day": 0})
+            self.assertEqual(status, 201)
+        packages = [{"ecosystem": "wren", "package": "libz", "version": "1.0.0"},
+                    {"package": "libz", "version": "1.0.0"}]
+        for deployment_id in ("d1", "d2"):
+            self.assertEqual(self.scan(deployment_id, packages=packages)[0], 200)
+        for advisory_id, ecosystem in (("A-p2", "plain"), ("A-w1", "wren"),
+                                       ("A-p1", "plain")):
+            status, _ = self.call("POST", "/advisories", "feed", {
+                "advisory_id": advisory_id, "ecosystem": ecosystem, "package": "libz",
+                "ranges": [{"introduced": "1.0.0", "fixed": "1.2.0"}],
+                "severity": 75, "likelihood": 120, "day": 0})
+            self.assertEqual(status, 201)
+
+        status, answer = self.exposures(query="?ecosystem=plain&limit=1")
+        self.assertEqual(status, 200)
+        self.assertEqual([(row["deployment_id"], row["advisory_id"])
+                          for row in answer["exposures"]], [("d1", "A-p1")])
+        self.assertTrue(answer["has_more"])
+        answer = self.exposures(query="?ecosystem=plain&limit=2&after=d1/A-p1")[1]
+        self.assertEqual([(row["deployment_id"], row["advisory_id"])
+                          for row in answer["exposures"]], [("d1", "A-p2"), ("d2", "A-p1")])
+        self.assertTrue(answer["has_more"])
+        answer = self.exposures(
+            query="?deployment_id=d1&ecosystem=plain&limit=1&after=d1/A-p1")[1]
+        self.assertEqual([(row["deployment_id"], row["advisory_id"], row["ecosystem"])
+                          for row in answer["exposures"]], [("d1", "A-p2", "plain")])
+        self.assertFalse(answer["has_more"])
+        answer = self.exposures("team1", "?ecosystem=plain&limit=1")[1]
+        self.assertEqual([(row["deployment_id"], row["advisory_id"])
+                          for row in answer["exposures"]], [("d1", "A-p1")])
+        self.assertTrue(answer["has_more"])
+        answer = self.exposures("team2", "?deployment_id=d2&ecosystem=wren")[1]
+        self.assertEqual([(row["deployment_id"], row["advisory_id"], row["ecosystem"])
+                          for row in answer["exposures"]], [("d2", "A-w1", "wren")])
+        self.assertFalse(answer["has_more"])
+        status, answer = self.exposures("team1", "?deployment_id=d2&ecosystem=plain")
+        self.assertEqual((status, answer["error"]["code"]), (404, "not_found"))
+        for value in ("other", "", "PLAIN"):
+            status, answer = self.exposures(query=f"?ecosystem={value}")
+            self.assertEqual((status, answer), (422, {"error": {
+                "code": "validation_failed", "message": "invalid ecosystem"}}))
+
     def test_exposure_query_validation(self):
         for query in ("?limit=0", "?limit=501", "?limit=-1", "?limit=abc",
                       "?limit=1.5", "?limit=", "?limit=1&limit=2"):

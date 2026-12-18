@@ -154,7 +154,8 @@ class State:
     def deployment_view(row: dict) -> dict:
         return {"deployment_id": row["deployment_id"], "team_id": row["team_id"],
                 "criticality": row["criticality"], "windows": list(row["windows"]),
-                "packages": [dict(item) for item in row["packages"]],
+                "packages": [dict(item) for item in sorted(
+                    row["packages"], key=lambda item: (item["ecosystem"], item["package"]))],
                 "last_scan_day": row["last_scan_day"]}
 
     @staticmethod
