@@ -1,0 +1,164 @@
+{
+  "attempt": 2,
+  "commit_sha": "b968863ceb258caa69564557c9a978db028b72ac",
+  "exit_codes": {
+    "airgap_boot": 0,
+    "diff_audit": 0,
+    "docker_build": 0,
+    "isolated_suite": 1,
+    "mutation_smoke": null,
+    "sla_probe": null,
+    "static_scan": 0
+  },
+  "gate_sha256": "bf97ece56e630c472cabfdc565954e1241a954c13af0cc5721f43a9d40e7c2ad",
+  "hmac": null,
+  "key": "S3/WO-06.r1a/A2/VERIFY",
+  "metrics": {
+    "durations_s": {
+      "airgap_boot": 2.156,
+      "diff_audit": 0.19,
+      "docker_build": 0.253,
+      "isolated_suite": 35.817,
+      "static_scan": 0.063
+    },
+    "failing_ids": [
+      "verification.stage-3.test_wo06::test_req45_dependency_oldest_fit_skip_restart_set_and_termination",
+      "verification.stage-3.test_wo06::test_req45_oldest_closing_and_rule3_version_choice"
+    ],
+    "failing_reqs": [
+      "REQ-45"
+    ],
+    "failing_tests_by_req": {
+      "REQ-45": [
+        "verification/stage-3/test_wo06.py::test_req45_dependency_oldest_fit_skip_restart_set_and_termination",
+        "verification/stage-3/test_wo06.py::test_req45_oldest_closing_and_rule3_version_choice"
+      ]
+    },
+    "mutant_details": {},
+    "mutants": {},
+    "mutation": "ok",
+    "organizer_checks_ok": true,
+    "requests_by_failing_test": {
+      "verification.stage-3.test_wo06::test_req45_dependency_oldest_fit_skip_restart_set_and_termination": 38,
+      "verification.stage-3.test_wo06::test_req45_oldest_closing_and_rule3_version_choice": 27
+    },
+    "requests_seen": 167,
+    "sla": {
+      "concurrency": 50,
+      "flaky_first": false,
+      "limit_s": 1.0,
+      "paths": [
+        "/exposures",
+        "/summary"
+      ],
+      "runs": [],
+      "skip_reason": "suite_failed",
+      "source": "state",
+      "status": "SKIPPED"
+    },
+    "structured_failures": [
+      {
+        "exc_class": "AssertionError",
+        "excerpt": "an\"][\"upgrades\"]) \u003d\u003d 2\nE   AssertionError: assert 3 \u003d\u003d 2\nE    +  where 3 \u003d len([{'deployment_id': 'd1', 'ecosystem': 'plain', 'package': 'app', 'version': '1.1.0'}, {'deployment_id': 'd1', 'ecosyst...kage': 'lib', 'version': '2.0.0'}, {'deployment_id': 'd1', 'ecosystem': 'plain', 'package': 'mid', 'version': '2.0.0'}])",
+        "has_test_frame": true,
+        "kind": "failure",
+        "message": "AssertionError: assert 3 \u003d\u003d 2\n +  where 3 \u003d len([{'deployment_id': 'd1', 'ecosystem': 'plain', 'package': 'app', 'version': '1.1.0'}, {'deployment_id': 'd1', 'ecosyst...kage': 'lib', 'version': '2.0.0'}, {'deployment_id': 'd1', 'ecosystem': 'plain', 'package': 'mid', 'version': '2.0.0'}])",
+        "nodeid": "verification.stage-3.test_wo06::test_req45_dependency_oldest_fit_skip_restart_set_and_termination",
+        "test_frames": [
+          "verification/stage-3/test_wo06.py:438"
+        ]
+      },
+      {
+        "exc_class": "AssertionError",
+        "excerpt": "_req45_oldest_closing_and_rule3_version_choice\n    assert len(body[\"plan\"][\"upgrades\"]) \u003d\u003d 1\nE   AssertionError: assert 2 \u003d\u003d 1\nE    +  where 2 \u003d len([{'deployment_id': 'd1', 'ecosystem': 'plain', 'package': 'app', 'version': '1.1.0'}, {'deployment_id': 'd1', 'ecosystem': 'plain', 'package': 'lib', 'version': '2.0.0'}])",
+        "has_test_frame": true,
+        "kind": "failure",
+        "message": "AssertionError: assert 2 \u003d\u003d 1\n +  where 2 \u003d len([{'deployment_id': 'd1', 'ecosystem': 'plain', 'package': 'app', 'version': '1.1.0'}, {'deployment_id': 'd1', 'ecosystem': 'plain', 'package': 'lib', 'version': '2.0.0'}])",
+        "nodeid": "verification.stage-3.test_wo06::test_req45_oldest_closing_and_rule3_version_choice",
+        "test_frames": [
+          "verification/stage-3/test_wo06.py:526"
+        ]
+      }
+    ],
+    "tests_failed": 2,
+    "tests_total": 77
+  },
+  "reason": "NONE",
+  "route": "REPAIR",
+  "run_id": "gate-0d5f5ad049-t1",
+  "schema": "df.receipt/1.2",
+  "scope": [
+    "REQ-01",
+    "REQ-02",
+    "REQ-03",
+    "REQ-06",
+    "REQ-07",
+    "REQ-08",
+    "REQ-09",
+    "REQ-10",
+    "REQ-11",
+    "REQ-12",
+    "REQ-13",
+    "REQ-14",
+    "REQ-15",
+    "REQ-16",
+    "REQ-17",
+    "REQ-18",
+    "REQ-19",
+    "REQ-20",
+    "REQ-21",
+    "REQ-22",
+    "REQ-23",
+    "REQ-24",
+    "REQ-26",
+    "REQ-27",
+    "REQ-28",
+    "REQ-30",
+    "REQ-31",
+    "REQ-32",
+    "REQ-34",
+    "REQ-36",
+    "REQ-37",
+    "REQ-38",
+    "REQ-40",
+    "REQ-41",
+    "REQ-42",
+    "REQ-43",
+    "REQ-46",
+    "REQ-47",
+    "REQ-48",
+    "REQ-49",
+    "REQ-50",
+    "REQ-51",
+    "REQ-52",
+    "REQ-53",
+    "REQ-54",
+    "REQ-55",
+    "REQ-56",
+    "REQ-57",
+    "REQ-58",
+    "REQ-59",
+    "REQ-60",
+    "REQ-61",
+    "REQ-62",
+    "REQ-63",
+    "REQ-04",
+    "REQ-05",
+    "REQ-29",
+    "REQ-35",
+    "REQ-39",
+    "REQ-44",
+    "REQ-25",
+    "REQ-64",
+    "REQ-33",
+    "REQ-45"
+  ],
+  "scope_hash": "625de73bdddf0bc4",
+  "signature": "91ed04d57c72d498",
+  "stage": 3,
+  "tests_sha256": "cdebd1e860f5b64897614b24135b399646e12d860732dc193d9c22c5091dfbe6",
+  "tests_source": "HEAD",
+  "tree_sha": "b9f3bceab1b4b4a42f754c7fd6fefcd1bb6da5ab",
+  "verdict": "REJECT",
+  "work_order": "WO-06.r1a"
+}
