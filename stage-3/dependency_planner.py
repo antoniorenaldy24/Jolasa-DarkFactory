@@ -85,7 +85,7 @@ def _can_add(state, slots: int, upgrades: list[dict], candidate: dict, used: set
 
 
 def _find_set(state, slots: int, upgrades: list[dict], entry: dict, used: set):
-    """Find a compatible set closing one exposure, repairing each conflict recursively."""
+    """Find a compatible set with the fewest upgrades that closes one exposure."""
     deployment = entry["deployment"]
     deployment_id = deployment["deployment_id"]
     blocked = {key for did, ecosystem, name in used
@@ -93,7 +93,6 @@ def _find_set(state, slots: int, upgrades: list[dict], entry: dict, used: set):
     running = {(row["ecosystem"], row["package"]): row["version"]
                for row in deployment["packages"]}
     seen = set()
-    nodes = [0]
 
     def extra(chosen: dict) -> list[dict]:
         return [_upgrade(deployment_id, key, {"version": target})
@@ -104,18 +103,24 @@ def _find_set(state, slots: int, upgrades: list[dict], entry: dict, used: set):
             return []
         return _targets(state, key, running[key])
 
-    def search(chosen: dict):
-        nodes[0] += 1
-        if nodes[0] > 5000:
-            return None
-        signature = frozenset((key, version(text, key[0]))
-                              for key, text in chosen.items())
-        if signature in seen:
-            return None
-        seen.add(signature)
+    def signature(chosen: dict):
+        return frozenset((key, version(text, key[0])) for key, text in chosen.items())
+
+    key = entry["key"]
+    if _identity(deployment_id, key) in used:
+        return None
+    queue = []
+    for target in entry["closing"]:
+        chosen = {key: target["version"]}
+        seen.add(signature(chosen))
+        queue.append(chosen)
+    index = 0
+    while index < len(queue) and index < 5000:
+        chosen = queue[index]
+        index += 1
         additions = extra(chosen)
         if _cost(upgrades + additions) > slots:
-            return None
+            continue
         problem = requirement_problem(state, deployment, upgrades + additions)
         if problem is None:
             return additions
@@ -126,19 +131,12 @@ def _find_set(state, slots: int, upgrades: list[dict], entry: dict, used: set):
                            if inside(row["version"], [requirement["range"]], dependency[0]))
         if holder not in chosen:
             options.extend((holder, row) for row in newer(holder))
-        for key, target in options:
-            found = search({**chosen, key: target["version"]})
-            if found is not None:
-                return found
-        return None
-
-    key = entry["key"]
-    if _identity(deployment_id, key) in used:
-        return None
-    for target in entry["closing"]:
-        found = search({key: target["version"]})
-        if found is not None:
-            return found
+        for option, target in options:
+            following = {**chosen, option: target["version"]}
+            marker = signature(following)
+            if marker not in seen:
+                seen.add(marker)
+                queue.append(following)
     return None
 
 

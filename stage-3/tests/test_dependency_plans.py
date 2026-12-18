@@ -5,7 +5,7 @@ import uuid
 
 from api import API
 from errors import ApiError
-from planner import make_plan
+from planner import make_plan, starting_plan
 from state import State
 from storage import Store
 
@@ -90,6 +90,81 @@ class DependencyPlanTests(unittest.TestCase):
         self.assertEqual({(row["package"], row["version"]) for row in upgrades},
                          {("libz", "1.1.0"), ("api", "2.0.0"), ("worker", "2.0.0")})
         self.assertEqual(make_plan(self.state, 0, 2), [])
+
+    def test_an_upgrade_cannot_break_an_installed_packages_requirement(self):
+        self.release("libz", "1.0.0")
+        self.release("libz", "2.0.0")
+        self.release("app", "1.0.0", [{"package": "libz", "range": {
+            "introduced": None, "fixed": "2.0.0"}}])
+        self.advisory(fixed="2.0.0")
+        self.scan([("plain", "libz", "1.0.0"), ("plain", "app", "1.0.0")], day=0)
+        self.assertEqual(make_plan(self.state, 0, 1), [])
+
+    def test_an_upgrade_cannot_introduce_an_unmet_requirement(self):
+        self.release("libz", "1.0.0")
+        self.release("app", "1.0.0")
+        self.release("app", "2.0.0", [{"package": "libz", "range": {
+            "introduced": "3.0.0", "fixed": None}}])
+        self.advisory(package="app", fixed="2.0.0")
+        self.scan([("plain", "libz", "1.0.0"), ("plain", "app", "1.0.0")], day=0)
+        self.assertEqual(make_plan(self.state, 0, 1), [])
+
+    def test_compatible_sets_share_slots_across_deployments(self):
+        self.assertEqual(self.call("POST", "/_test/reset", body={
+            **self.reset,
+            "deployments": [
+                {"deployment_id": "d1", "team_id": "t1", "criticality": 3,
+                 "windows": list(range(7))},
+                {"deployment_id": "d2", "team_id": "t1", "criticality": 3,
+                 "windows": list(range(7))},
+            ],
+        })[0], 204)
+        for value in ("1.0.0", "1.1.0", "2.0.0"):
+            self.release("libz", value, ecosystem="wren")
+        for package in ("api", "worker"):
+            self.release(package, "1.0.0", [{"package": "libz", "range": {
+                "introduced": None, "fixed": "1.1.0"}}], ecosystem="wren")
+        self.release("api", "2.0.0", [{"package": "libz", "range": {
+            "introduced": "1.1.0", "fixed": None}}], ecosystem="wren")
+        self.release("worker", "2.0.0", [{"package": "libz", "range": {
+            "introduced": "1.1.0", "fixed": "2.0.0"}}], ecosystem="wren")
+        self.advisory(fixed="1.1.0", ecosystem="wren")
+        packages = [("wren", "libz", "1.0.0"), ("wren", "api", "1.0.0"),
+                    ("wren", "worker", "1.0.0")]
+        self.scan(packages, day=0)
+        self.assertEqual(self.call("POST", "/deployments/d2/scans", "scanner", {
+            "day": 0, "packages": [{"ecosystem": ecosystem, "package": package,
+                                    "version": value} for ecosystem, package, value in packages],
+        })[0], 200)
+
+        upgrades = make_plan(self.state, 0, 4)
+        self.assertEqual(len(upgrades), 6)
+        self.assertEqual({row["deployment_id"] for row in upgrades}, {"d1", "d2"})
+        self.assertEqual({(row["package"], row["version"]) for row in upgrades},
+                         {("libz", "1.1.0"), ("api", "2.0.0"), ("worker", "2.0.0")})
+        self.assertEqual(len({(row["ecosystem"], row["package"], row["version"])
+                              for row in upgrades}), 3)
+
+    def test_starting_policy_chooses_a_set_with_the_fewest_upgrades(self):
+        for value in ("1.0.0", "1.1.0", "2.0.0"):
+            self.release("libz", value)
+        self.release("api", "1.0.0", [{"package": "libz", "range": {
+            "introduced": None, "fixed": "1.1.0"}}])
+        self.release("api", "2.0.0", [
+            {"package": "libz", "range": {"introduced": "1.1.0", "fixed": "2.0.0"}},
+            {"package": "worker", "range": {"introduced": "2.0.0", "fixed": None}},
+        ])
+        self.release("api", "3.0.0", [{"package": "libz", "range": {
+            "introduced": "2.0.0", "fixed": None}}])
+        self.release("worker", "1.0.0")
+        self.release("worker", "2.0.0")
+        self.advisory(fixed="1.1.0")
+        self.scan([("plain", "libz", "1.0.0"), ("plain", "api", "1.0.0"),
+                   ("plain", "worker", "1.0.0")], day=0)
+
+        upgrades = starting_plan(self.state, 0, 3)
+        self.assertEqual({(row["package"], row["version"]) for row in upgrades},
+                         {("libz", "2.0.0"), ("api", "3.0.0")})
 
 
 if __name__ == "__main__":
