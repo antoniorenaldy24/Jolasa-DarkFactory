@@ -146,12 +146,27 @@ def validate_reset(body: dict) -> dict:
 
 
 def validate_release(body: dict) -> dict:
-    fields(body, {"ecosystem", "package", "version", "day"}, {"package", "version", "day"})
+    fields(body, {"ecosystem", "package", "version", "day", "requires"},
+           {"package", "version", "day"})
     ecosystem_name = ecosystem(body.get("ecosystem", "plain"))
     package(body["package"])
     version(body["version"], ecosystem_name)
+    release_day = day(body)
+    wanted = body.get("requires", [])
+    if not isinstance(wanted, list) or len(wanted) > 10:
+        raise validation("requires must be a list of at most ten requirements")
+    requirements, seen = [], set()
+    for item in wanted:
+        if not isinstance(item, dict):
+            raise validation("invalid requirement")
+        fields(item, {"package", "range"}, {"package", "range"})
+        name = package(item["package"])
+        if name == body["package"] or name in seen:
+            raise validation("requirements must name distinct packages other than the release")
+        seen.add(name)
+        requirements.append({"package": name, "range": _range(item["range"], ecosystem_name)})
     return {"ecosystem": ecosystem_name, "package": body["package"],
-            "version": body["version"], "day": day(body)}
+            "version": body["version"], "day": release_day, "requires": requirements}
 
 
 def _range(value, ecosystem_name: str) -> dict:

@@ -5,7 +5,8 @@ import json
 
 from errors import ApiError, validation
 from validation import (criticality, ecosystem, fields, identifier, idempotency_key, integer,
-                        package, token, validate_advisory, validate_freeze, version, windows)
+                        package, token, validate_advisory, validate_freeze, validate_release,
+                        version, windows)
 
 LISTS = ("teams", "deployments", "callers", "token_history", "releases", "advisories",
          "exposures", "plans", "yanks", "freezes", "idempotency")
@@ -48,12 +49,12 @@ def validate_state(state: dict) -> None:
 
     releases = {}
     for item in state["releases"]:
-        row(item, {"ecosystem", "package", "version", "day"})
-        eco = ecosystem(item["ecosystem"])
-        package(item["package"])
-        canonical_version = version(item["version"], eco)
-        accepted_day(item["day"], high_day)
-        unique(releases.setdefault((eco, item["package"]), set()), canonical_version, "release")
+        row(item, {"ecosystem", "package", "version", "day", "requires"})
+        validated = validate_release(item)
+        eco = validated["ecosystem"]
+        canonical_version = version(validated["version"], eco)
+        accepted_day(validated["day"], high_day)
+        unique(releases.setdefault((eco, validated["package"]), set()), canonical_version, "release")
 
     teams = {}
     for item in state["teams"]:

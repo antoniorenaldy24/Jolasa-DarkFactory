@@ -35,6 +35,7 @@ class State:
         self.releases = {}
         for row in data["releases"]:
             row.setdefault("ecosystem", "plain")
+            row.setdefault("requires", [])
             identity = (row["ecosystem"], row["package"])
             canonical = version(row["version"], row["ecosystem"])
             self.releases.setdefault(identity, {})[canonical] = dict(row)

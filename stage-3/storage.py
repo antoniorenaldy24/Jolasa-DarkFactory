@@ -17,6 +17,7 @@ CREATE TABLE IF NOT EXISTS callers (
 CREATE TABLE IF NOT EXISTS token_history (token TEXT PRIMARY KEY);
 CREATE TABLE IF NOT EXISTS releases (
     ecosystem TEXT NOT NULL, package TEXT NOT NULL, version TEXT NOT NULL, day TEXT NOT NULL,
+    requires TEXT NOT NULL DEFAULT '[]',
     PRIMARY KEY (ecosystem, package, version)
 );
 CREATE TABLE IF NOT EXISTS advisories (advisory_id TEXT PRIMARY KEY, data TEXT NOT NULL);
@@ -63,7 +64,9 @@ def _empty() -> dict:
 
 
 def _normalize(data: dict) -> dict:
-    """Add stage-2 defaults to documents produced by a stage-1 database."""
+    """Add defaults to documents produced by an earlier-stage database."""
+    for release in data["releases"]:
+        release.setdefault("requires", [])
     for deployment in data["deployments"]:
         for row in deployment["packages"]:
             row.setdefault("ecosystem", "plain")
@@ -105,10 +108,15 @@ class Store:
                 self.db.execute("ALTER TABLE releases RENAME TO releases_legacy")
                 self.db.execute("""CREATE TABLE releases (
                     ecosystem TEXT NOT NULL, package TEXT NOT NULL, version TEXT NOT NULL,
-                    day TEXT NOT NULL, PRIMARY KEY (ecosystem, package, version))""")
-                self.db.execute("INSERT INTO releases SELECT 'plain', package, version, day "
-                                "FROM releases_legacy")
+                    day TEXT NOT NULL, requires TEXT NOT NULL DEFAULT '[]',
+                    PRIMARY KEY (ecosystem, package, version))""")
+                self.db.execute("INSERT INTO releases (ecosystem, package, version, day) "
+                                "SELECT 'plain', package, version, day FROM releases_legacy")
                 self.db.execute("DROP TABLE releases_legacy")
+        release_columns = {row[1] for row in self.db.execute("PRAGMA table_info(releases)")}
+        if "requires" not in release_columns:
+            with self.db:
+                self.db.execute("ALTER TABLE releases ADD COLUMN requires TEXT NOT NULL DEFAULT '[]'")
         self.db.commit()
 
     def close(self) -> None:
@@ -129,8 +137,9 @@ class Store:
                             "SELECT token, caller_id, kind, team_id FROM callers")],
             "token_history": [r[0] for r in self.db.execute("SELECT token FROM token_history")],
             "releases": [{"ecosystem": r[0], "package": r[1], "version": r[2],
-                          "day": decode_day(r[3])} for r in self.db.execute(
-                              "SELECT ecosystem, package, version, day FROM releases")],
+                          "day": decode_day(r[3]), "requires": json.loads(r[4])} for r in
+                         self.db.execute(
+                             "SELECT ecosystem, package, version, day, requires FROM releases")],
             "advisories": [json.loads(r[0]) for r in
                            self.db.execute("SELECT data FROM advisories")],
             "exposures": [json.loads(r[0]) for r in
@@ -166,9 +175,9 @@ class Store:
                                  for r in data["callers"]])
             self.db.executemany("INSERT INTO token_history VALUES (?)",
                                 [(value,) for value in data["token_history"]])
-            self.db.executemany("INSERT INTO releases VALUES (?, ?, ?, ?)",
-                                [(r["ecosystem"], r["package"], r["version"], encode_day(r["day"]))
-                                 for r in data["releases"]])
+            self.db.executemany("INSERT INTO releases VALUES (?, ?, ?, ?, ?)",
+                                [(r["ecosystem"], r["package"], r["version"], encode_day(r["day"]),
+                                  dump(r.get("requires", []))) for r in data["releases"]])
             self.db.executemany("INSERT INTO advisories VALUES (?, ?)",
                                 [(r["advisory_id"], dump(r)) for r in data["advisories"]])
             self.db.executemany("INSERT INTO exposures VALUES (?, ?, ?)",
@@ -198,9 +207,9 @@ class Store:
                                 [(r["team_id"], r["token"]) for r in teams])
             self.db.executemany("INSERT OR REPLACE INTO deployments VALUES (?, ?)",
                                 [(r["deployment_id"], dump(r)) for r in deployments])
-            self.db.executemany("INSERT OR REPLACE INTO releases VALUES (?, ?, ?, ?)",
-                                [(r["ecosystem"], r["package"], r["version"], encode_day(r["day"]))
-                                 for r in releases])
+            self.db.executemany("INSERT OR REPLACE INTO releases VALUES (?, ?, ?, ?, ?)",
+                                [(r["ecosystem"], r["package"], r["version"], encode_day(r["day"]),
+                                  dump(r.get("requires", []))) for r in releases])
             self.db.executemany("INSERT OR REPLACE INTO advisories VALUES (?, ?)",
                                 [(r["advisory_id"], dump(r)) for r in advisories])
             self.db.executemany("INSERT OR REPLACE INTO exposures VALUES (?, ?, ?)",

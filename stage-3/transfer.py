@@ -74,6 +74,10 @@ def restore(document: dict) -> dict:
             raise validation("snapshot digest does not match its state")
         state = _legacy_state(document["state"]) if document["format"] == LEGACY_FORMAT \
             else copy.deepcopy(document["state"])
+        if isinstance(state.get("releases"), list):
+            for item in state["releases"]:
+                if isinstance(item, dict):
+                    item.setdefault("requires", [])
         validate_state(state)
         return _ordered(state)
     except ApiError:
