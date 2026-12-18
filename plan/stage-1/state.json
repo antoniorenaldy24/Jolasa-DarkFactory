@@ -13,7 +13,7 @@
     "/summary"
   ],
   "ui_paths": [],
-  "current": "WO-POLISH",
+  "current": "CRAFT",
   "n_wo_initial": 8,
   "icap": 16,
   "interventions": 9,
@@ -27,11 +27,11 @@
     "REQ-41",
     "REQ-42"
   ],
-  "last_accepted_sha": "6a809705491547615cf19bb32ffd7e58d75fcc05",
+  "last_accepted_sha": "65b3d7d73f9f0b45ffe1430776cb96e2e6c2c499",
   "stage_init_sha": null,
   "dispatch_message_id": "7531d419-f796-45c5-bb02-092b42f9e4ab",
   "stage_opened_at": 1797530751.437,
-  "craft_review": "POLISH_IN_PROGRESS",
+  "craft_review": "RECHECK",
   "wo_order": [
     "WO-01",
     "WO-01.r1a",
@@ -522,10 +522,11 @@
         "REQ-44",
         "REQ-45"
       ],
-      "status": "IN_PROGRESS",
+      "status": "ACCEPTED",
       "restore": "keep",
-      "accepted_sha": null,
-      "parent": null
+      "accepted_sha": "65b3d7d73f9f0b45ffe1430776cb96e2e6c2c499",
+      "parent": null,
+      "mutation": "ok"
     }
   },
   "spec_queue": [
@@ -566,8 +567,8 @@
     "phase": "DONE",
     "k": 3,
     "cap": 3,
-    "best_sha": "6a809705491547615cf19bb32ffd7e58d75fcc05",
-    "best_tree": "8211bc2fe759905c971f96bc45c8e03d0f4aef93",
+    "best_sha": "65b3d7d73f9f0b45ffe1430776cb96e2e6c2c499",
+    "best_tree": "1837f1d237e8d6690471decf2e98e0c17876211c",
     "best_value": -108670.0,
     "bench_tree": "09b90ff5ce738935303f16cbabbd1ccc496cb08c",
     "history": [
