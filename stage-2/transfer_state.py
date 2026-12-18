@@ -175,9 +175,11 @@ def validate_state(state: dict) -> None:
         row(item, {"day", "slots", "upgrades"})
         unique(plan_days, accepted_day(item["day"], high_day), "plan day")
         slots = integer(item["slots"], 0, 1000)
-        if not isinstance(item["upgrades"], list) or len(item["upgrades"]) > slots:
+        if not isinstance(item["upgrades"], list):
             raise validation("snapshot plan has invalid upgrades")
         upgrades = set()
+        shared_slots = set()
+        plain_slots = 0
         for upgrade in item["upgrades"]:
             row(upgrade, {"deployment_id", "ecosystem", "package", "version"})
             eco = ecosystem(upgrade["ecosystem"])
@@ -186,9 +188,15 @@ def validate_state(state: dict) -> None:
             unique(upgrades, identity, "plan upgrade")
             if upgrade["deployment_id"] not in deployments:
                 raise validation("snapshot plan has an unknown deployment")
-            if version(upgrade["version"], eco) not in releases.get(
-                    (eco, upgrade["package"]), set()):
+            canonical_version = version(upgrade["version"], eco)
+            if canonical_version not in releases.get((eco, upgrade["package"]), set()):
                 raise validation("snapshot plan upgrade was not released")
+            if eco == "plain":
+                plain_slots += 1
+            else:
+                shared_slots.add((eco, upgrade["package"], canonical_version))
+        if plain_slots + len(shared_slots) > slots:
+            raise validation("snapshot plan exceeds its slots")
 
     for item in state["yanks"]:
         row(item, {"ecosystem", "package", "version", "day"})

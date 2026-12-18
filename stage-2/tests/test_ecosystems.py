@@ -5,6 +5,7 @@ import uuid
 
 from api import API
 from errors import ApiError
+from planner import starting_plan
 from state import State
 from storage import Store
 
@@ -186,6 +187,47 @@ class EcosystemApiTests(unittest.TestCase):
         self.assertEqual(len(document["state"]["freezes"]), 2)
         self.assertEqual(self.call("POST", "/_test/import", body=document), (204, None))
         self.assertEqual(self.call("GET", "/_test/export"), (200, document))
+
+    def test_yanks_freezes_and_shared_slots_shape_plans(self):
+        for release_version in ("1.0", "2.0", "3.0"):
+            self.assertEqual(self.release("heron", release_version)[0], 201)
+        self.assertEqual(self.advisory("AH", "heron", "1.0", "2.0")[0], 201)
+        for deployment_id in ("d1", "d2"):
+            status, _ = self.call("POST", f"/deployments/{deployment_id}/scans", "scanner", {
+                "day": 0, "packages": [{"ecosystem": "heron", "package": "libz",
+                                        "version": "0!1.0.0"}]})
+            self.assertEqual(status, 200)
+        expected = [{"deployment_id": deployment_id, "ecosystem": "heron",
+                     "package": "libz", "version": "2.0"} for deployment_id in ("d1", "d2")]
+        self.assertEqual(starting_plan(self.state, 0, 1), expected)
+        status, answer = self.call("POST", "/plans", "ops", {"day": 0, "slots": 1})
+        self.assertEqual(status, 201)
+        self.assertEqual(answer["plan"]["upgrades"], expected)
+        document = self.call("GET", "/_test/export")[1]
+        self.assertEqual(self.call("POST", "/_test/import", body=document), (204, None))
+
+        self.assertEqual(self.call("POST", "/yanks", "feed", {
+            "ecosystem": "heron", "package": "libz", "version": "0!2.0.0", "day": 1,
+        })[0], 200)
+        self.assertEqual(self.call("POST", "/freezes", "team1", {
+            "deployment_id": "d1", "from": 1, "until": 1, "day": 1,
+        })[0], 201)
+        status, answer = self.call("POST", "/plans", "ops", {"day": 1, "slots": 1})
+        self.assertEqual(status, 201)
+        self.assertEqual(answer["plan"]["upgrades"], [
+            {"deployment_id": "d2", "ecosystem": "heron", "package": "libz", "version": "3.0"}])
+        status, answer = self.call("POST", "/plans", "ops", {"day": 2, "slots": 1})
+        self.assertEqual(status, 201)
+        self.assertEqual(answer["plan"]["upgrades"], [
+            {"deployment_id": deployment_id, "ecosystem": "heron", "package": "libz",
+             "version": "3.0"} for deployment_id in ("d1", "d2")])
+        status, _ = self.call("POST", "/deployments/d1/scans", "scanner", {
+            "day": 3, "packages": [{"ecosystem": "heron", "package": "libz", "version": "2.0"}]})
+        self.assertEqual(status, 200)
+
+    def test_reversed_wren_prerelease_range_is_invalid(self):
+        status, answer = self.advisory("AR", "wren", "1.0.0-alpha.1", "1.0.0-alpha.beta")
+        self.assertEqual((status, answer["error"]["code"]), (422, "validation_failed"))
 
 
 if __name__ == "__main__":

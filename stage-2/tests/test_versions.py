@@ -42,7 +42,7 @@ class VersionTests(unittest.TestCase):
                      "0.0.0.0.0"):
             self.assertIsInstance(order("heron", text), tuple)
         self.assert_invalid("heron", "01!2.0", "2.0.0.0.0.0", "2.0post1", "2.0.post",
-                            "2.0a01", "2.0rc1.post2", "2.0.dev0rc1", "!2.0")
+                            "2.0a01", "2.0rc01", "2.0rc1.post2", "2.0.dev0rc1", "!2.0")
 
     def test_heron_order_and_equivalence(self):
         self.assert_ordered("heron", [

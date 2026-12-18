@@ -14,11 +14,31 @@ def exposure_weight(state, exposure: dict, day: int) -> int:
     return criticality * advisory["severity"] * (10 if exploited else 1) * (5 if overdue else 1)
 
 
+def _frozen(state, day: int) -> set[str]:
+    return {row["deployment_id"] for row in state.freezes
+            if row["from"] <= day <= row["until"]}
+
+
+def _yanked(state, release: dict) -> bool:
+    ecosystem = release["ecosystem"]
+    identity = (ecosystem, release["package"], version(release["version"], ecosystem))
+    return identity in state.yanks
+
+
+def _slot_key(upgrade: dict) -> tuple:
+    ecosystem = upgrade["ecosystem"]
+    if ecosystem == "plain":
+        return ecosystem, upgrade["deployment_id"], upgrade["package"]
+    canonical = version(upgrade["version"], ecosystem)
+    return "shared", ecosystem, upgrade["package"], canonical
+
+
 def _closing(state, exposure: dict, installed: str) -> list[dict]:
     ecosystem = exposure["ecosystem"]
     advisory = state.advisories[exposure["advisory_id"]]
     return [row for row in state.releases_for(ecosystem, exposure["package"])
-            if version(row["version"], ecosystem) > version(installed, ecosystem)
+            if not _yanked(state, row)
+            and version(row["version"], ecosystem) > version(installed, ecosystem)
             and not inside(row["version"], advisory["ranges"], ecosystem)]
 
 
@@ -27,9 +47,10 @@ def starting_plan(state, day: int, slots: int) -> list[dict]:
     if slots == 0:
         return []
     candidates = []
+    frozen = _frozen(state, day)
     for (deployment_id, advisory_id), exposure in state.exposures.items():
         deployment = state.deployments.get(deployment_id)
-        if deployment is None or day % 7 not in deployment["windows"]:
+        if deployment is None or deployment_id in frozen or day % 7 not in deployment["windows"]:
             continue
         installed = next((row["version"] for row in deployment["packages"]
                           if row["ecosystem"] == exposure["ecosystem"]
@@ -41,17 +62,20 @@ def starting_plan(state, day: int, slots: int) -> list[dict]:
             candidates.append((exposure_weight(state, exposure, day), deployment_id,
                                advisory_id, exposure["ecosystem"], exposure["package"], closing))
     candidates.sort(key=lambda row: (-row[0], row[1], row[2]))
-    upgrades, used = [], set()
+    upgrades, used, slot_keys = [], set(), set()
     for _, deployment_id, _, ecosystem, name, closing in candidates:
         identity = (deployment_id, ecosystem, name)
         if identity in used:
             continue
-        target = min(closing, key=lambda row: version(row["version"], ecosystem))
-        upgrades.append({"deployment_id": deployment_id, "ecosystem": ecosystem,
-                         "package": name, "version": target["version"]})
-        used.add(identity)
-        if len(upgrades) == slots:
-            break
+        for target in sorted(closing, key=lambda row: version(row["version"], ecosystem)):
+            upgrade = {"deployment_id": deployment_id, "ecosystem": ecosystem,
+                       "package": name, "version": target["version"]}
+            slot_key = _slot_key(upgrade)
+            if slot_key in slot_keys or len(slot_keys) < slots:
+                upgrades.append(upgrade)
+                used.add(identity)
+                slot_keys.add(slot_key)
+                break
     return upgrades
 
 
@@ -67,6 +91,8 @@ def _best_action(state, day: int, deployment: dict, ecosystem: str, name: str,
     best = None
     installed_version = version(installed, ecosystem)
     for row in state.releases_for(ecosystem, name):
+        if _yanked(state, row):
+            continue
         target = row["version"]
         target_version = version(target, ecosystem)
         if target_version <= installed_version:
@@ -102,9 +128,11 @@ def make_plan(state, day: int, slots: int) -> list[dict]:
     if slots == 0:
         return []
     grouped = {}
+    frozen = _frozen(state, day)
     for (deployment_id, _), exposure in state.exposures.items():
         deployment = state.deployments.get(deployment_id)
-        if deployment is not None and day % 7 in deployment["windows"]:
+        if deployment is not None and deployment_id not in frozen \
+                and day % 7 in deployment["windows"]:
             identity = (deployment_id, exposure["ecosystem"], exposure["package"])
             grouped.setdefault(identity, []).append(exposure)
     actions = []
@@ -119,4 +147,11 @@ def make_plan(state, day: int, slots: int) -> list[dict]:
             actions.append(action)
     actions.sort(key=lambda row: (-row[0], row[1]["deployment_id"],
                                   row[1]["ecosystem"], row[1]["package"]))
-    return [action for _, action in actions[:slots]]
+    upgrades, slot_keys = [], set()
+    for _, action in actions:
+        slot_key = _slot_key(action)
+        if slot_key not in slot_keys and len(slot_keys) >= slots:
+            continue
+        upgrades.append(action)
+        slot_keys.add(slot_key)
+    return upgrades
