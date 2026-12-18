@@ -140,7 +140,7 @@ def test_req33_via_top_level_reachability_order_dedup_cycles_rescan_and_isolatio
     assert libz["package"] == "libz"
     assert libz["version"] == "1.0.0"
     assert libz["opened_day"] == 1
-    assert libz["fix_by"] == 31
+    assert libz["fix_by"] == 91
     assert libz["exploited"] is False
     assert libz["overdue"] is False
     assert libz["via"] == ["alpha", "top", "zeta"]
@@ -157,7 +157,7 @@ def test_req33_via_top_level_reachability_order_dedup_cycles_rescan_and_isolatio
     assert d2["package"] == "libz"
     assert d2["version"] == "1.0.0"
     assert d2["opened_day"] == 1
-    assert d2["fix_by"] == 31
+    assert d2["fix_by"] == 91
     assert d2["exploited"] is False
     assert d2["overdue"] is False
     assert d2["via"] == ["api"]
@@ -189,6 +189,6 @@ def test_req33_via_top_level_reachability_order_dedup_cycles_rescan_and_isolatio
     assert by_key2[("d1", "A-C2")]["via"] == []
     assert by_key2[("d1", "A-LIBZ")]["version"] == "1.0.0"
     assert by_key2[("d1", "A-LIBZ")]["opened_day"] == 1
-    assert by_key2[("d1", "A-LIBZ")]["fix_by"] == 31
+    assert by_key2[("d1", "A-LIBZ")]["fix_by"] == 91
     assert by_key2[("d1", "A-LIBZ")]["exploited"] is False
     assert by_key2[("d1", "A-LIBZ")]["overdue"] is False
