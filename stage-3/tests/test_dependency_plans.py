@@ -194,6 +194,28 @@ class DependencyPlanTests(unittest.TestCase):
         self.assertEqual({(row["package"], row["version"]) for row in upgrades},
                          {("libz", "2.0.0"), ("api", "3.0.0")})
 
+    def test_optimized_target_values_all_advisories_on_the_package(self):
+        for value in ("1.0.0", "1.5.0", "2.0.0", "3.0.0"):
+            self.release("libz", value)
+        self.release("app", "1.0.0", [{"package": "libz", "range": {
+            "introduced": None, "fixed": None}}])
+        self.advisory(fixed="1.5.0")
+        self.assertEqual(self.call("POST", "/advisories", "feed", {
+            "advisory_id": "A2", "ecosystem": "plain", "package": "libz",
+            "ranges": [{"introduced": "1.5.0", "fixed": "3.0.0"}],
+            "severity": 85, "likelihood": 120, "day": 0,
+        })[0], 201)
+        self.scan([("plain", "libz", "1.0.0"), ("plain", "app", "1.0.0")], day=0)
+
+        self.assertEqual(starting_plan(self.state, 0, 1), [{
+            "deployment_id": "d1", "ecosystem": "plain", "package": "libz",
+            "version": "1.5.0",
+        }])
+        self.assertEqual(make_plan(self.state, 0, 1), [{
+            "deployment_id": "d1", "ecosystem": "plain", "package": "libz",
+            "version": "3.0.0",
+        }])
+
 
 if __name__ == "__main__":
     unittest.main()
