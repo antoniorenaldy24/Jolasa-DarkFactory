@@ -1,7 +1,7 @@
 {
   "schema": "df.plan/1.2",
   "stage": 2,
-  "status": "OPEN",
+  "status": "DONE",
   "dispatch_author": "@antoniorenaldy24",
   "dispatch_tag": "Dc0277bb1",
   "interface": "http",
@@ -15,7 +15,7 @@
   "ui_paths": [
     "/dashboard"
   ],
-  "current": "CRAFT",
+  "current": "DONE",
   "n_wo_initial": 6,
   "icap": 12,
   "interventions": 6,
@@ -82,7 +82,7 @@
   "stage_init_sha": "db05dd80a217f5303bb5007ed3762beb71346920",
   "dispatch_message_id": "queue-stage-2",
   "stage_opened_at": 1797590083.612,
-  "craft_review": "IN_REVIEW",
+  "craft_review": "APPROVED",
   "wo_order": [
     "WO-01",
     "WO-01.r1a",
@@ -540,5 +540,6 @@
         "value": -141615.0
       }
     ]
-  }
+  },
+  "stage_ended_at": 1797606322.007
 }
