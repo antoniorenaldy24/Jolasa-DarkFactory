@@ -10,7 +10,7 @@ from pathlib import Path
 MATERIALS = Path(os.environ["MATERIALS_DIR"])
 sys.path.insert(0, str(MATERIALS))
 
-import world_3  # noqa: E402
+import world_2  # noqa: E402
 from local import starting_loss  # noqa: E402
 
 
@@ -20,21 +20,21 @@ def _play(service, quarter: dict) -> dict:
     late = 0
     loss = 0
     try:
-        played = world_3.World(copy.deepcopy(quarter), service, 3)
+        played = world_2.World(copy.deepcopy(quarter), service, 2)
         played.play()
-        world_3.audit(played)
+        world_2.audit(played)
         loss = played.result.loss
     except Exception as error:  # a broken seed must not prevent the remaining seeds
         broken = 1
         late = int("no response within" in str(error))
     finally:
-        late = max(late, int(service.slowest > world_3.REQUEST_LIMIT))
+        late = max(late, int(service.slowest > world_2.REQUEST_LIMIT))
         service.close()
     return {"value": -loss if not broken else 0, "broken": broken, "late": late}
 
 
 def play(base_url: str, quarter: dict) -> dict:
-    return _play(world_3.Http(base_url), quarter)
+    return _play(world_2.Http(base_url), quarter)
 
 
 def play_starting_policy(quarter: dict) -> dict:
@@ -50,14 +50,12 @@ def main() -> None:
     baseline = os.environ.get("BASELINE_BASE_URL")
     seeds = [int(value) for value in os.environ.get("SEEDS", "1").split(",") if value.strip()]
     entries = []
-    profiles = ((12, 3, 12, 30, 18, "standard"),
-                (16, 4, 16, 40, 21, "shared"),
-                (20, 5, 20, 50, 24, "staggered"))
+    profiles = ((12, 3, 12, 30, 18), (16, 4, 16, 40, 21), (20, 5, 20, 50, 24))
     for seed in seeds:
-        deployments, teams, packages, advisories, days, profile = profiles[seed % len(profiles)]
-        quarter = world_3.make_quarter(
+        deployments, teams, packages, advisories, days = profiles[seed % len(profiles)]
+        quarter = world_2.make_quarter(
             seed, deployments=deployments, teams=teams, packages=packages,
-            advisories=advisories, days=days, profile=profile
+            advisories=advisories, days=days
         )
         entry = {"seed": seed, **play(target, quarter)}
         baseline_result = play(baseline, quarter) if baseline else play_starting_policy(quarter)

@@ -101,12 +101,7 @@ def _find_set(state, slots: int, upgrades: list[dict], entry: dict, used: set):
     def newer(key: tuple) -> list[dict]:
         if key in blocked or key not in running:
             return []
-        rows = _targets(state, key, running[key])
-        preferred = entry.get("target_order", {}).get(key)
-        if preferred:
-            rank = {text: index for index, text in enumerate(preferred)}
-            rows.sort(key=lambda row: rank.get(row["version"], len(rank)))
-        return rows
+        return _targets(state, key, running[key])
 
     def signature(chosen: dict):
         return frozenset((key, version(text, key[0])) for key, text in chosen.items())
@@ -162,45 +157,14 @@ def _repair(state, slots: int, upgrades: list[dict], entry: dict, used: set):
     return None
 
 
-def _shared_full(state, slots: int, entries: list[dict], upgrades: list[dict],
-                 used: set) -> list[dict]:
-    """Reuse active shared targets once, without restarting an already full plan."""
-    active = {_slot_key(row) for row in upgrades}
-    for entry in entries:
-        deployment_id = entry["deployment"]["deployment_id"]
-        key = entry["key"]
-        if _identity(deployment_id, key) in used:
-            continue
-        closing = [target for target in entry["closing"]
-                   if _slot_key(_upgrade(deployment_id, key, target)) in active]
-        if not closing:
-            continue
-        added = False
-        for target in closing:
-            candidate = _upgrade(deployment_id, key, target)
-            if _can_add(state, slots, upgrades, candidate, used):
-                upgrades.append(candidate)
-                used.add(_identity(deployment_id, key))
-                added = True
-                break
-        if added:
-            continue
-        additions = _find_set(state, slots, upgrades, {**entry, "closing": closing}, used)
-        if additions:
-            upgrades.extend(additions)
-            for row in additions:
-                used.add(_identity(row["deployment_id"],
-                                   (row["ecosystem"], row["package"])))
-    return upgrades
-
-
-def _walk(state, slots: int, entries: list[dict], upgrades: list[dict], used: set,
-          allow_repairs: bool, prefer_sets: bool = False) -> list[dict]:
-    """Complete a plan, optionally coordinating a preferred target before falling back."""
+def dependency_plan(state, day: int, slots: int, allow_repairs: bool = True) -> list[dict]:
+    """Apply the dependency-aware starting walk, with optional compatible repairs."""
+    if slots == 0:
+        return []
+    entries = _entries(state, day)
+    upgrades, used = [], set()
     while True:
-        if allow_repairs and _cost(upgrades) >= slots:
-            return _shared_full(state, slots, entries, upgrades, used)
-        # The starting walk may reuse shared slot groups even at full capacity.
+        # A full plan can still accept upgrades that reuse its shared slot groups.
         added = False
         for entry in entries:
             deployment_id = entry["deployment"]["deployment_id"]
@@ -214,16 +178,6 @@ def _walk(state, slots: int, entries: list[dict], upgrades: list[dict], used: se
                     used.add(_identity(deployment_id, key))
                     added = True
                     break
-                if prefer_sets and _cost(upgrades + [candidate]) <= slots:
-                    additions = _find_set(state, slots, upgrades,
-                                          {**entry, "closing": [target]}, used)
-                    if additions:
-                        upgrades.extend(additions)
-                        for row in additions:
-                            used.add(_identity(row["deployment_id"],
-                                               (row["ecosystem"], row["package"])))
-                        added = True
-                        break
             if added:
                 break
         if added:
@@ -253,24 +207,6 @@ def _walk(state, slots: int, entries: list[dict], upgrades: list[dict], used: se
         if not added:
             break
     return upgrades
-
-
-def complete_plan(state, day: int, slots: int, entries: list[dict],
-                  upgrades: list[dict], used: set) -> list[dict]:
-    """Fill every useful remaining slot without violating rule 4."""
-    del day
-    return _walk(state, slots, entries, upgrades, used, True, prefer_sets=True)
-
-
-def dependency_plan(state, day: int, slots: int, allow_repairs: bool = True) -> list[dict]:
-    """Optimize loss, or replay the starting walk for benchmark comparisons."""
-    if slots == 0:
-        return []
-    entries = _entries(state, day)
-    if allow_repairs:
-        from dependency_optimizer import optimized_plan
-        return optimized_plan(state, day, slots, entries)
-    return _walk(state, slots, entries, [], set(), False)
 
 
 def starting_plan(state, day: int, slots: int) -> list[dict]:
