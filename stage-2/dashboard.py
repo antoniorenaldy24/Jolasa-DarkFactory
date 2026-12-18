@@ -12,7 +12,7 @@ class HTML:
         self.text = text
 
 
-PAGE = """<!doctype html>
+PAGE = r"""<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">

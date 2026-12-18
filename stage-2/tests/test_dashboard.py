@@ -80,6 +80,10 @@ class DashboardTests(unittest.TestCase):
         self.assertIn("connect-src 'self'", CSP)
         self.assertIn("default-src 'self'", CSP)
 
+    def test_javascript_backslash_string_is_not_consumed_by_python(self):
+        self.assertIn(r'else if (char === "\\")', PAGE)
+        self.assertNotIn(r'else if (char === "\")', PAGE)
+
     def test_dynamic_rows_use_api_fields_limit_and_state_precedence(self):
         self.assertIn("exposureData.exposures.slice(0, 50).map(exposureRow)", PAGE)
         self.assertIn('row.setAttribute("data-testid", `exposure-${identity}`)', PAGE)
