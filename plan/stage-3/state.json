@@ -15,10 +15,10 @@
   "ui_paths": [
     "/dashboard"
   ],
-  "current": "WO-06.r1a",
+  "current": "WO-06.r2a",
   "n_wo_initial": 6,
   "icap": 12,
-  "interventions": 3,
+  "interventions": 4,
   "baseline_reqs": [
     "REQ-01",
     "REQ-02",
@@ -106,6 +106,7 @@
     "WO-05",
     "WO-06",
     "WO-06.r1a",
+    "WO-06.r2a",
     "WO-06.r1b",
     "WO-06.r1c"
   ],
@@ -196,7 +197,7 @@
       "reqs": [
         "REQ-45"
       ],
-      "status": "IN_PROGRESS",
+      "status": "SUPERSEDED",
       "restore": "last_accepted",
       "accepted_sha": null,
       "parent": "WO-06"
@@ -218,6 +219,15 @@
       "restore": "last_accepted",
       "accepted_sha": null,
       "parent": "WO-06"
+    },
+    "WO-06.r2a": {
+      "reqs": [
+        "REQ-45"
+      ],
+      "status": "IN_PROGRESS",
+      "restore": "last_accepted",
+      "accepted_sha": null,
+      "parent": "WO-06.r1a"
     }
   },
   "spec_queue": [
