@@ -163,7 +163,8 @@ def dependency_plan(state, day: int, slots: int, allow_repairs: bool = True) -> 
         return []
     entries = _entries(state, day)
     upgrades, used = [], set()
-    while _cost(upgrades) < slots:
+    while True:
+        # A full plan can still accept upgrades that reuse its shared slot groups.
         added = False
         for entry in entries:
             deployment_id = entry["deployment"]["deployment_id"]

@@ -52,10 +52,10 @@ class DependencyPlanTests(unittest.TestCase):
             "severity": 75, "likelihood": 120, "day": 0,
         })[0], 201)
 
-    def scan(self, packages, day=1):
+    def scan(self, packages, day=1, deployment_id="d1"):
         rows = [{"ecosystem": ecosystem, "package": package, "version": version}
                 for ecosystem, package, version in packages]
-        self.assertEqual(self.call("POST", "/deployments/d1/scans", "scanner",
+        self.assertEqual(self.call("POST", f"/deployments/{deployment_id}/scans", "scanner",
                                    {"day": day, "packages": rows})[0], 200)
 
     def test_requirement_repair_uses_oldest_version_that_holds(self):
@@ -144,6 +144,34 @@ class DependencyPlanTests(unittest.TestCase):
                          {("libz", "1.1.0"), ("api", "2.0.0"), ("worker", "2.0.0")})
         self.assertEqual(len({(row["ecosystem"], row["package"], row["version"])
                               for row in upgrades}), 3)
+
+    def test_full_shared_slot_groups_cover_every_deployment(self):
+        self.assertEqual(self.call("POST", "/_test/reset", body={
+            **self.reset,
+            "deployments": [
+                {"deployment_id": deployment_id, "team_id": "t1", "criticality": 3,
+                 "windows": list(range(7))}
+                for deployment_id in ("d1", "d2", "d3")
+            ],
+        })[0], 204)
+        for value in ("1.0.0", "1.5.0"):
+            self.release("libz", value, ecosystem="wren")
+        self.release("app", "1.0.0", [{"package": "libz", "range": {
+            "introduced": "1.0.0", "fixed": "2.0.0"}}], ecosystem="wren")
+        self.release("app", "2.0.0", [{"package": "libz", "range": {
+            "introduced": "1.5.0", "fixed": "2.0.0"}}], ecosystem="wren")
+        self.advisory(package="app", fixed="2.0.0", ecosystem="wren")
+        packages = [("wren", "app", "1.0.0"), ("wren", "libz", "1.0.0")]
+        for deployment_id in ("d1", "d2", "d3"):
+            self.scan(packages, day=0, deployment_id=deployment_id)
+
+        status, answer = self.call("POST", "/plans", "ops", {"day": 8, "slots": 2})
+        self.assertEqual(status, 201)
+        self.assertEqual({(row["deployment_id"], row["package"], row["version"])
+                          for row in answer["plan"]["upgrades"]},
+                         {(deployment_id, package, value)
+                          for deployment_id in ("d1", "d2", "d3")
+                          for package, value in (("app", "2.0.0"), ("libz", "1.5.0"))})
 
     def test_starting_policy_chooses_a_set_with_the_fewest_upgrades(self):
         for value in ("1.0.0", "1.1.0", "2.0.0"):
