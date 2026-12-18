@@ -12,6 +12,37 @@ def fix_by(opened_day: int, severity: int) -> int:
     raise AssertionError("severity is validated")
 
 
+def effective_fix_by(state, row: dict) -> int:
+    """Use the advisory severity effective on the state's read day."""
+    if "opened_day" not in row:
+        return row["fix_by"]  # Hypothetical planner exposures already carry their due day.
+    return fix_by(row["opened_day"], state.advisories[row["advisory_id"]]["severity"])
+
+
+def exposure_weight(state, exposure: dict, day: int) -> int:
+    advisory = state.advisories[exposure["advisory_id"]]
+    deployment = state.deployments[exposure["deployment_id"]]
+    criticality = state.criticality_at(deployment, day)
+    exploited = advisory["exploited_day"] is not None and advisory["exploited_day"] <= day
+    overdue = day > effective_fix_by(state, exposure)
+    return criticality * advisory["severity"] * (10 if exploited else 1) * (5 if overdue else 1)
+
+
+def summary(state) -> dict:
+    """Aggregate open exposures using the severity effective on the read day."""
+    overdue = exploited_open = risk = 0
+    for row in state.exposures.values():
+        advisory = state.advisories[row["advisory_id"]]
+        is_overdue = state.high_day > effective_fix_by(state, row)
+        is_exploited = (advisory["exploited_day"] is not None
+                        and advisory["exploited_day"] <= state.high_day)
+        overdue += is_overdue
+        exploited_open += is_exploited
+        risk += exposure_weight(state, row, state.high_day)
+    return {"day": state.high_day, "open_exposures": len(state.exposures),
+            "overdue": overdue, "exploited_open": exploited_open, "risk": risk}
+
+
 def _desired(state, deployment: dict) -> dict[tuple[str, str], dict]:
     found = {}
     for installed in deployment["packages"]:
@@ -107,12 +138,13 @@ def view(state, row: dict, via: list[str] | None = None) -> dict:
         deployment = state.deployments[row["deployment_id"]]
         package = (row["ecosystem"], row["package"])
         via = deployment_via(state, deployment).get(package, [])
+    due = effective_fix_by(state, row)
     return {"deployment_id": row["deployment_id"], "advisory_id": row["advisory_id"],
             "ecosystem": row["ecosystem"], "package": row["package"], "version": row["version"],
-            "via": via, "opened_day": row["opened_day"], "fix_by": row["fix_by"],
+            "via": via, "opened_day": row["opened_day"], "fix_by": due,
             "exploited": advisory["exploited_day"] is not None
                          and advisory["exploited_day"] <= state.high_day,
-            "overdue": state.high_day > row["fix_by"]}
+            "overdue": state.high_day > due}
 
 
 def views(state, rows: list[dict]) -> list[dict]:

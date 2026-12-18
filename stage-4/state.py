@@ -9,9 +9,9 @@ from catalog import advisory as create_advisory
 from catalog import release as create_release
 from catalog import yank as create_yank
 from errors import ApiError, conflict, not_found
-from exposures import scan_changes
-from history import build_events, record_event
-from planner import exposure_weight, make_plan
+from exposures import scan_changes, summary as exposure_summary
+from history import build_events, reconcile_current, record_event
+from planner import make_plan
 from storage import Store
 from transfer import restore, snapshot
 from validation import version
@@ -128,11 +128,16 @@ class State:
                 status, response = operation()
             except ApiError as error:
                 status, response = error.status, error.body()
+            event = record_event(self._events, path, source, status)
+            if event is not None and event["action"] == "scans" \
+                    and event["day"] < self.high_day:
+                reconcile_current(self)
+                response = {"deployment": self.deployment_view(
+                    self.deployments[event["argument"]])}
             row = {"caller_id": caller_id, "key": key, "path": path, "body": fingerprint,
                    "status": status, "response": copy.deepcopy(response)}
             self.store.save_response(row)
             self.idempotency[(caller_id, key)] = row
-            record_event(self._events, path, source, status)
             self._past = None
             return status, response
 
@@ -287,15 +292,4 @@ class State:
             return 201, {"plan": row}
 
     def summary(self) -> dict:
-        """Return aggregate open-exposure counts and risk at the highest accepted day."""
-        overdue = exploited_open = risk = 0
-        for row in self.exposures.values():
-            advisory = self.advisories[row["advisory_id"]]
-            is_overdue = self.high_day > row["fix_by"]
-            is_exploited = (advisory["exploited_day"] is not None
-                            and advisory["exploited_day"] <= self.high_day)
-            overdue += is_overdue
-            exploited_open += is_exploited
-            risk += exposure_weight(self, row, self.high_day)
-        return {"day": self.high_day, "open_exposures": len(self.exposures),
-                "overdue": overdue, "exploited_open": exploited_open, "risk": risk}
+        return exposure_summary(self)

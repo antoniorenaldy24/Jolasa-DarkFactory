@@ -8,6 +8,7 @@ import threading
 
 from catalog import advisory as create_advisory
 from catalog import release as create_release
+from exposures import scan_changes
 from revision_validation import validate_amendment, validate_exploited, validate_withdrawal
 from revisions import amend, exploited, withdraw
 from validation import validate_advisory, validate_change, validate_release, validate_scan
@@ -64,11 +65,12 @@ def build_events(rows: list[dict]) -> list[dict]:
     return result
 
 
-def record_event(events: list[dict], path: str, body: dict, status: int) -> None:
+def record_event(events: list[dict], path: str, body: dict, status: int) -> dict | None:
     event = _event(path, body, status)
     if event is not None:
         events.append(event)
         events.sort(key=lambda item: item["day"])
+    return event
 
 
 def _initial(state):
@@ -90,6 +92,20 @@ def _initial(state):
     return projection
 
 
+def _replay_scan(projection, deployment_id: str, body: dict) -> None:
+    """Apply an already accepted scan without repeating its current-knowledge checks."""
+    current = projection.require_deployment(deployment_id)
+    updated = {**current, "packages": [dict(item) for item in body["packages"]],
+               "last_scan_day": body["day"]}
+    upserts, deletes = scan_changes(projection, updated, body["day"])
+    projection.deployments[deployment_id] = updated
+    for key in deletes:
+        projection.exposures.pop(key, None)
+    for row in upserts:
+        projection.exposures[(row["deployment_id"], row["advisory_id"])] = row
+    projection._committed(body["day"])
+
+
 def _apply(projection, event: dict) -> None:
     action, body, argument = event["action"], event["body"], event["argument"]
     if action == "release":
@@ -97,7 +113,7 @@ def _apply(projection, event: dict) -> None:
     elif action == "advisory":
         projection.advisory(validate_advisory(body))
     elif action == "scans":
-        projection.scan(argument, validate_scan(body))
+        _replay_scan(projection, argument, validate_scan(body))
     elif action == "changes":
         projection.change(argument, validate_change(body))
     elif action == "amendments":
@@ -112,6 +128,24 @@ def _apply(projection, event: dict) -> None:
         projection._committed(body["day"])
     else:
         exploited(projection, argument, validate_exploited(body))
+
+
+def reconcile_current(state) -> None:
+    """Rebuild current deployment/exposure state after an out-of-order scan."""
+    projection = _initial(state)
+    for event in state._events:
+        _apply(projection, event)
+    projection.high_day = state.high_day
+    deployments = [row for deployment_id, row in projection.deployments.items()
+                   if state.deployments.get(deployment_id) != row]
+    upserts = [row for key, row in projection.exposures.items()
+               if state.exposures.get(key) != row]
+    deletes = [key for key in state.exposures if key not in projection.exposures]
+    state.store.mutate(state.high_day, deployments=deployments, exposures=upserts,
+                       remove_exposures=deletes)
+    state.deployments = projection.deployments
+    state.exposures = projection.exposures
+    state._past = None
 
 
 def at(state, day: int):

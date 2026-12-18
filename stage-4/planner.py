@@ -4,17 +4,8 @@ from __future__ import annotations
 import heapq
 import math
 
-from exposures import fix_by
+from exposures import exposure_weight, fix_by
 from validation import inside, version
-
-
-def exposure_weight(state, exposure: dict, day: int) -> int:
-    advisory = state.advisories[exposure["advisory_id"]]
-    deployment = state.deployments[exposure["deployment_id"]]
-    criticality = state.criticality_at(deployment, day)
-    exploited = advisory["exploited_day"] is not None and advisory["exploited_day"] <= day
-    overdue = day > exposure["fix_by"]
-    return criticality * advisory["severity"] * (10 if exploited else 1) * (5 if overdue else 1)
 
 
 def _expected_weight(state, exposure: dict, day: int, future: int) -> float:
