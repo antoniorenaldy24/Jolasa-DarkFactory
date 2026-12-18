@@ -6,11 +6,37 @@ import os
 import signal
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import urlsplit
 
 from api import API
 from errors import ApiError
 from state import State
 from storage import Store, default_path
+
+
+BODY_LIMIT = 1024 * 1024
+TRANSFER_BODY_LIMIT = 64 * 1024 * 1024
+TRANSFER_PATHS = frozenset(("/_test/reset", "/_test/import"))
+
+
+def read_body(headers, stream, path: str) -> bytes:
+    """Read one Content-Length-framed body without exceeding its route allowance."""
+    limit = TRANSFER_BODY_LIMIT if path in TRANSFER_PATHS else BODY_LIMIT
+    length = headers.get("Content-Length", "0")
+    try:
+        size = int(length)
+    except ValueError as exc:
+        raise ApiError(422, "validation_failed", "invalid content length") from exc
+    if size < 0:
+        raise ApiError(422, "validation_failed", "invalid content length")
+    if size > limit:
+        raise ApiError(422, "validation_failed", "request body exceeds the size limit")
+    raw = stream.read(size) if size else b""
+    if len(raw) > limit:
+        raise ApiError(422, "validation_failed", "request body exceeds the size limit")
+    if len(raw) != size:
+        raise ApiError(422, "validation_failed", "incomplete request body")
+    return raw
 
 
 class Server(ThreadingHTTPServer):
@@ -38,14 +64,12 @@ class Handler(BaseHTTPRequestHandler):
     def _handle(self):
         try:
             self.connection.settimeout(10 if self.path.startswith("/_test/") else 1)
-            length = self.headers.get("Content-Length", "0")
             try:
-                size = int(length)
-            except ValueError as exc:
-                raise ApiError(422, "validation_failed", "invalid content length") from exc
-            if size < 0:
-                raise ApiError(422, "validation_failed", "invalid content length")
-            raw = self.rfile.read(size) if size else b""
+                raw = read_body(self.headers, self.rfile, urlsplit(self.path).path)
+            except ApiError:
+                # Unconsumed bytes must not be interpreted as a subsequent request.
+                self.close_connection = True
+                raise
             status, payload = self.server.api.dispatch(self.command, self.path, self.headers, raw)
         except ApiError as error:
             status, payload = error.status, error.body()
@@ -59,8 +83,9 @@ class Handler(BaseHTTPRequestHandler):
                 payload, separators=(",", ":"), ensure_ascii=False, allow_nan=False).encode("utf-8")
             self.send_response(status)
             self.send_header("Content-Length", str(len(encoded)))
+            self.send_header("X-Content-Type-Options", "nosniff")
             if payload is not None:
-                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Type", "application/json; charset=utf-8")
             self.end_headers()
             if encoded:
                 self.wfile.write(encoded)

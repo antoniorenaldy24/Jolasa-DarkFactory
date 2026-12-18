@@ -1,8 +1,11 @@
+import io
 import tempfile
 import unittest
 import uuid
+from types import SimpleNamespace
 
 from api import API
+from app import BODY_LIMIT, TRANSFER_BODY_LIMIT, Handler, read_body
 from errors import ApiError
 from state import State
 from storage import Store
@@ -215,6 +218,72 @@ class ServiceTests(unittest.TestCase):
         self.assertEqual(answer, {"token": {"team_id": "t1", "day": 12}})
         self.assertEqual(self.call("GET", "/deployments/d1", self.team)[0], 401)
         self.assertEqual(self.call("GET", "/deployments/d1", new)[0], 200)
+
+
+class HTTPTests(unittest.TestCase):
+    def handler(self, result, length=None):
+        handler = object.__new__(Handler)
+        handler.path = "/releases"
+        handler.command = "POST"
+        handler.headers = {} if length is None else {"Content-Length": str(length)}
+        handler.rfile = io.BytesIO()
+        handler.wfile = io.BytesIO()
+        handler.connection = SimpleNamespace(settimeout=lambda _value: None)
+        handler.server = SimpleNamespace(api=SimpleNamespace(dispatch=lambda *_args: result))
+        handler.sent = {"headers": {}}
+        handler.send_response = lambda status: handler.sent.update(status=status)
+        handler.send_header = lambda name, value: handler.sent["headers"].update({name: value})
+        handler.end_headers = lambda: None
+        handler.close_connection = False
+        return handler
+
+    def test_declared_and_actual_body_limits(self):
+        class Unreadable:
+            def read(self, _size):
+                raise AssertionError("oversized body was read")
+
+        for path, limit in (("/releases", BODY_LIMIT),
+                            ("/_test/reset", TRANSFER_BODY_LIMIT),
+                            ("/_test/import", TRANSFER_BODY_LIMIT)):
+            with self.subTest(path=path):
+                with self.assertRaises(ApiError) as caught:
+                    read_body({"Content-Length": str(limit + 1)}, Unreadable(), path)
+                self.assertEqual(caught.exception.code, "validation_failed")
+        large = b" " * (BODY_LIMIT + 1)
+        headers = {"Content-Length": str(len(large))}
+        self.assertEqual(read_body(headers, io.BytesIO(large), "/_test/import"), large)
+
+        class Overread:
+            def read(self, _size):
+                return large
+
+        with self.assertRaises(ApiError) as caught:
+            read_body({"Content-Length": "1"}, Overread(), "/releases")
+        self.assertEqual(caught.exception.code, "validation_failed")
+        with self.assertRaises(ApiError) as caught:
+            read_body({"Content-Length": "2"}, io.BytesIO(b"{"), "/releases")
+        self.assertEqual(caught.exception.code, "validation_failed")
+
+    def test_json_error_and_empty_response_metadata(self):
+        cases = ((200, {"status": "ok"}), (204, None))
+        for result in cases:
+            with self.subTest(status=result[0]):
+                handler = self.handler(result)
+                handler._handle()
+                headers = handler.sent["headers"]
+                self.assertEqual(headers["X-Content-Type-Options"], "nosniff")
+                expected = "application/json; charset=utf-8" if result[1] is not None else None
+                self.assertEqual(headers.get("Content-Type"), expected)
+                self.assertEqual(handler.wfile.getvalue(),
+                                 b'{"status":"ok"}' if result[1] is not None else b"")
+        handler = self.handler((204, None), BODY_LIMIT + 1)
+        handler._handle()
+        self.assertEqual(handler.sent["status"], 422)
+        self.assertEqual(handler.sent["headers"]["Content-Type"],
+                         "application/json; charset=utf-8")
+        self.assertEqual(handler.sent["headers"]["X-Content-Type-Options"], "nosniff")
+        self.assertTrue(handler.close_connection)
+        self.assertIn(b'"validation_failed"', handler.wfile.getvalue())
 
 
 if __name__ == "__main__":
