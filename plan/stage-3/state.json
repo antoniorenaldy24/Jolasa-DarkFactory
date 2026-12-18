@@ -15,7 +15,7 @@
   "ui_paths": [
     "/dashboard"
   ],
-  "current": "WO-06.r2a",
+  "current": "WO-06.r1b",
   "n_wo_initial": 6,
   "icap": 12,
   "interventions": 4,
@@ -91,7 +91,7 @@
   "retest_reqs": [
     "REQ-33"
   ],
-  "last_accepted_sha": "99896376723c96fee81cf13e037bbf303d1f8e4c",
+  "last_accepted_sha": "d06f3e68d18cecf33344528ef4df69021842148b",
   "stage_init_sha": "650beece0012352827ef3dd879ae525a0d0f4cb7",
   "dispatch_message_id": "queue-stage-3",
   "stage_opened_at": 1797606323.343,
@@ -206,7 +206,7 @@
       "reqs": [
         "REQ-45"
       ],
-      "status": "PENDING",
+      "status": "IN_PROGRESS",
       "restore": "last_accepted",
       "accepted_sha": null,
       "parent": "WO-06"
@@ -224,10 +224,11 @@
       "reqs": [
         "REQ-45"
       ],
-      "status": "IN_PROGRESS",
+      "status": "ACCEPTED",
       "restore": "last_accepted",
-      "accepted_sha": null,
-      "parent": "WO-06.r1a"
+      "accepted_sha": "d06f3e68d18cecf33344528ef4df69021842148b",
+      "parent": "WO-06.r1a",
+      "mutation": "ok"
     }
   },
   "spec_queue": [
