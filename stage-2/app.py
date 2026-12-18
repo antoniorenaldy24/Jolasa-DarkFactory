@@ -9,6 +9,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlsplit
 
 from api import API
+from dashboard import CSP, HTML
 from errors import ApiError
 from state import State
 from storage import Store, default_path
@@ -79,13 +80,22 @@ class Handler(BaseHTTPRequestHandler):
             status, payload = 500, {"error": {"code": "internal_error",
                                                "message": "internal service error"}}
         try:
-            encoded = b"" if payload is None else json.dumps(
-                payload, separators=(",", ":"), ensure_ascii=False, allow_nan=False).encode("utf-8")
+            if payload is None:
+                encoded = b""
+                content_type = None
+            elif isinstance(payload, HTML):
+                encoded = payload.text.encode("utf-8")
+                content_type = "text/html; charset=utf-8"
+            else:
+                encoded = json.dumps(payload, separators=(",", ":"), ensure_ascii=False,
+                                     allow_nan=False).encode("utf-8")
+                content_type = "application/json; charset=utf-8"
             self.send_response(status)
             self.send_header("Content-Length", str(len(encoded)))
             self.send_header("X-Content-Type-Options", "nosniff")
-            if payload is not None:
-                self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Security-Policy", CSP)
+            if content_type is not None:
+                self.send_header("Content-Type", content_type)
             self.end_headers()
             if encoded:
                 self.wfile.write(encoded)

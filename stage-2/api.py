@@ -4,6 +4,7 @@ from __future__ import annotations
 import re
 from urllib.parse import parse_qs, urlsplit
 
+from dashboard import HTML, PAGE
 from errors import ApiError, not_found, validation
 from exposures import view as exposure_view
 from state import State
@@ -88,6 +89,8 @@ class API:
         path = urlsplit(target).path
         if method == "GET" and path == "/health":
             return 200, {"status": "ok"}
+        if method == "GET" and path == "/dashboard":
+            return 200, HTML(PAGE)
         if method == "GET" and path == "/_test/export":
             return 200, self.state.export()
         if method == "POST" and path == "/_test/import":
