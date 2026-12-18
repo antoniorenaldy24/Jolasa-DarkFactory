@@ -1,17 +1,27 @@
 ---
 stage: 1
-work_order: WO-SCORE-1
-attempt: 2
-commit_sha: 84980221eb35d7cb34cd4e10803a9b9907cd17a0
-verdict: ACCEPT
-route: ACCEPTED
+work_order: WO-SCORE-2
+attempt: 1
+commit_sha: 39d0c5555ffb1b2503f821abfa32044f72bbdddf
+verdict: REJECT
+route: REPAIR
 reason: NONE
 tests_sha256: 6dd0afc5b57129c5c566aa6429e289ad8f57fa3617cafd2730bcf380af70017e
-exit_codes: {"airgap_boot": 0, "diff_audit": 0, "docker_build": 0, "isolated_suite": 0, "mutation_smoke": 0, "sla_probe": 0, "static_scan": 0}
-metrics: {"durations_s": {"airgap_boot": 2.11, "diff_audit": 0.208, "docker_build": 17.361, "isolated_suite": 35.592, "mutation_smoke": 6.993, "static_scan": 0.032}, "failing_reqs": [], "mutant_details": {"M1": {"duration_s": 6.811, "rc": 1, "status": "killed"}, "M2": {"duration_s": 6.991, "rc": 1, "status": "killed"}, "M3": {"duration_s": 6.686, "rc": 1, "status": "killed"}}, "mutants": {"M1": "killed", "M2": "killed", "M3": "killed"}, "mutation": "ok", "organizer_checks_ok": true, "requests_seen": 5349, "tests_failed": 0, "tests_total": 46, "ui_audit": {"console_errors": 1, "external_requests": 0, "has_csp": false, "has_nosniff": false, "interactive_controls": 0, "is_html": false, "mobile_overflow_px": 0, "page_errors": 0, "status": 401, "unlabeled_inputs": 0}}
-receipt: review/stage-1/receipts/WO-SCORE-1-a2.json
+exit_codes: {"airgap_boot": 0, "diff_audit": 0, "docker_build": 0, "isolated_suite": 1, "mutation_smoke": null, "sla_probe": null, "static_scan": 0}
+metrics: {"durations_s": {"airgap_boot": 2.103, "diff_audit": 0.225, "docker_build": 17.28, "isolated_suite": 31.674, "static_scan": 0.029}, "failing_reqs": ["REQ-37"], "mutant_details": {}, "mutants": {}, "mutation": "ok", "organizer_checks_ok": true, "requests_seen": 5330, "tests_failed": 1, "tests_total": 46}
+receipt: review/stage-1/receipts/WO-SCORE-2-a1.json
 ---
 
 ## DEFECTS
 
-none
+1. REQ-37 — Plan upgrade target version.
+   Repro: reset with d1 (team t1, criticality 3, windows [0]); publish releases libz 1.0.0, 1.5.0, 2.0.0, 3.0.0 (day 0); publish advisory A1 libz range [{introduced:"1.0.0",fixed:"2.0.0"}] severity 50 (day 0); scan d1 day 1 with libz 1.0.0; then POST /plans {"day":2,"slots":1} with Idempotency-Key.
+   Expected: upgrades[0].version == "2.0.0" (closes A1's range).
+   Actual: upgrades[0].version == "3.0.0".
+   Output:
+   ```
+   AssertionError
+   assert '3.0.0' == '2.0.0'
+     - 2.0.0
+     + 3.0.0
+   ```
