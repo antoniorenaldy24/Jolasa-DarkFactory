@@ -85,6 +85,11 @@ class API:
         path = urlsplit(target).path
         if method == "GET" and path == "/health":
             return 200, {"status": "ok"}
+        if method == "GET" and path == "/_test/export":
+            return 200, self.state.export()
+        if method == "POST" and path == "/_test/import":
+            self.state.import_snapshot(parse_body(raw))
+            return 204, None
         if method == "POST" and path == "/_test/reset":
             body = validate_reset(parse_body(raw))
             self.state.reset(body)

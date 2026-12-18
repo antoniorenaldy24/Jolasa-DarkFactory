@@ -9,6 +9,7 @@ from errors import ApiError, conflict, not_found
 from exposures import advisory_changes, scan_changes
 from planner import exposure_weight, make_plan
 from storage import Store
+from transfer import restore, snapshot
 
 
 class State:
@@ -64,6 +65,16 @@ class State:
 
     def caller(self, token: str):
         return self.callers.get(token)
+
+    def export(self) -> dict:
+        with self.lock:
+            return snapshot(self.store.export())
+
+    def import_snapshot(self, document: dict) -> None:
+        with self.lock:
+            data = restore(document)
+            self.store.import_data(data)
+            self._install(data)
 
     def invoke(self, caller: dict, path: str, source: dict, key: str, operation):
         """Run a mutation once per caller/key and durably replay its completed response."""

@@ -43,7 +43,7 @@ class Handler(BaseHTTPRequestHandler):
                 size = int(length)
             except ValueError as exc:
                 raise ApiError(422, "validation_failed", "invalid content length") from exc
-            if size < 0 or size > 16 * 1024 * 1024:
+            if size < 0:
                 raise ApiError(422, "validation_failed", "invalid content length")
             raw = self.rfile.read(size) if size else b""
             status, payload = self.server.api.dispatch(self.command, self.path, self.headers, raw)

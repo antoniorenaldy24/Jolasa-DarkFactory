@@ -102,6 +102,10 @@ class Store:
         }
 
     def reset(self, data: dict) -> None:
+        self._replace(data)
+
+    def _replace(self, data: dict) -> None:
+        """Replace every table and the high-water mark in one durable transaction."""
         with self.db:
             for table in ("teams", "deployments", "callers", "token_history", "releases",
                           "advisories", "exposures", "plans", "idempotency", "meta"):
@@ -115,10 +119,21 @@ class Store:
                                  for r in data["callers"]])
             self.db.executemany("INSERT INTO token_history VALUES (?)",
                                 [(value,) for value in data["token_history"]])
+            self.db.executemany("INSERT INTO releases VALUES (?, ?, ?)",
+                                [(r["package"], r["version"], encode_day(r["day"]))
+                                 for r in data["releases"]])
+            self.db.executemany("INSERT INTO advisories VALUES (?, ?)",
+                                [(r["advisory_id"], dump(r)) for r in data["advisories"]])
+            self.db.executemany("INSERT INTO exposures VALUES (?, ?, ?)",
+                                [(r["deployment_id"], r["advisory_id"], dump(r))
+                                 for r in data["exposures"]])
+            self.db.executemany("INSERT INTO plans VALUES (?, ?)",
+                                [(encode_day(r["day"]), dump(r)) for r in data["plans"]])
             self.db.executemany("INSERT INTO idempotency VALUES (?, ?, ?, ?, ?, ?)",
                                 [(r["caller_id"], r["key"], r["path"], r["body"], r["status"],
-                                  dump(r["response"])) for r in data.get("idempotency", [])])
-            self.db.execute("INSERT INTO meta VALUES ('high_day', '0')")
+                                  dump(r["response"])) for r in data["idempotency"]])
+            self.db.execute("INSERT INTO meta VALUES ('high_day', ?)",
+                            (str(data["high_day"]),))
 
     def mutate(self, high_day: int, *, teams=(), deployments=(), releases=(), advisories=(),
                exposures=(), remove_exposures=(), plans=(), callers=(), remove_callers=(),
@@ -159,29 +174,12 @@ class Store:
                              row["status"], dump(row["response"])))
 
     def export(self) -> dict:
-        """A service-owned snapshot, useful to the later state-transfer work order."""
-        data = self.load()
-        data["format"] = "exposure-stage-1"
-        return data
+        """Return all durable state for a service-owned transfer document."""
+        return self.load()
 
     def import_data(self, data: dict) -> None:
-        if data.get("format") != "exposure-stage-1":
-            raise ValueError("foreign snapshot")
-        clean = {key: value for key, value in data.items() if key != "format"}
-        self.reset(clean)
-        with self.db:
-            self.db.execute("UPDATE meta SET value=? WHERE key='high_day'",
-                            (str(clean["high_day"]),))
-            self.db.executemany("INSERT OR REPLACE INTO releases VALUES (?, ?, ?)",
-                                [(r["package"], r["version"], encode_day(r["day"]))
-                                 for r in clean["releases"]])
-            self.db.executemany("INSERT OR REPLACE INTO advisories VALUES (?, ?)",
-                                [(r["advisory_id"], dump(r)) for r in clean["advisories"]])
-            self.db.executemany("INSERT OR REPLACE INTO exposures VALUES (?, ?, ?)",
-                                [(r["deployment_id"], r["advisory_id"], dump(r))
-                                 for r in clean["exposures"]])
-            self.db.executemany("INSERT OR REPLACE INTO plans VALUES (?, ?)",
-                                [(encode_day(r["day"]), dump(r)) for r in clean["plans"]])
+        """Atomically restore a state document that has already been validated."""
+        self._replace(data)
 
 
 def default_path() -> str:
