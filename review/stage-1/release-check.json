@@ -1,6 +1,6 @@
 {
   "claimed_stage": 1,
-  "duration_s": 11.54,
+  "duration_s": 11.71,
   "harness_rc": 0,
   "highest_contiguous": 1,
   "official": true,
@@ -9,7 +9,7 @@
   "schema": "df.release-check/1",
   "share": 1.0,
   "stage": 1,
-  "stage_tree": "8211bc2fe759905c971f96bc45c8e03d0f4aef93",
+  "stage_tree": "1837f1d237e8d6690471decf2e98e0c17876211c",
   "stages": {
     "1": "pass"
   },
