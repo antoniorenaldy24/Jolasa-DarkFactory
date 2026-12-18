@@ -1,6 +1,7 @@
 """Deterministic daily planning, with the documented starting policy retained as a baseline."""
 from __future__ import annotations
 
+from exposures import fix_by
 from validation import inside, version
 
 
@@ -53,12 +54,13 @@ def starting_plan(state, day: int, slots: int) -> list[dict]:
 
 def _best_action(state, day: int, deployment: dict, name: str,
                  exposures: list[dict], installed: str):
-    """Choose one target for all advisories on a deployment/package, not just the first one."""
+    """Choose the target with the lowest residual exposure cost before the next window."""
     next_window = day + next(offset for offset in range(1, 8)
                              if (day + offset) % 7 in deployment["windows"])
-    costs = [(exposure, sum(exposure_weight(state, exposure, future)
-                            for future in range(day, next_window)))
-             for exposure in exposures]
+    days = range(day, next_window)
+    current = {exposure["advisory_id"]: exposure for exposure in exposures}
+    current_cost = sum(exposure_weight(state, exposure, future)
+                       for exposure in exposures for future in days)
     best = None
     installed_version = version(installed)
     for row in state.releases.get(name, {}).values():
@@ -66,19 +68,28 @@ def _best_action(state, day: int, deployment: dict, name: str,
         target_version = version(target)
         if target_version <= installed_version:
             continue
-        closed = [cost for exposure, cost in costs
-                  if not inside(target, state.advisories[exposure["advisory_id"]]["ranges"])]
-        if not closed:
+        if all(inside(target, state.advisories[exposure["advisory_id"]]["ranges"])
+               for exposure in exposures):
             continue
-        value = sum(closed)
-        key = (value, target_version)
-        if (best is None or value > best[0][0]
-                or (value == best[0][0] and target_version < best[0][1])):
-            best = (key, target)
+        target_cost = 0
+        for advisory_id in state.by_package.get(name, ()):
+            advisory = state.advisories[advisory_id]
+            if not inside(target, advisory["ranges"]):
+                continue
+            exposure = current.get(advisory_id)
+            if exposure is None:
+                exposure = {"deployment_id": deployment["deployment_id"],
+                            "advisory_id": advisory_id,
+                            "fix_by": fix_by(day, advisory["severity"])}
+            target_cost += sum(exposure_weight(state, exposure, future) for future in days)
+        value = current_cost - target_cost
+        if (best is None or value > best[0]
+                or (value == best[0] and target_version < best[1])):
+            best = (value, target_version, target)
     if best is None:
         return None
-    return best[0][0], {"deployment_id": deployment["deployment_id"],
-                        "package": name, "version": best[1]}
+    return best[0], {"deployment_id": deployment["deployment_id"],
+                     "package": name, "version": best[2]}
 
 
 def make_plan(state, day: int, slots: int) -> list[dict]:

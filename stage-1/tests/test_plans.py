@@ -183,6 +183,36 @@ class PlanTests(unittest.TestCase):
 
         self.scan("d1", (("libz", "2.0.0"),), day=8)
         self.assertEqual(self.exposures(), [])
+
+    def test_upgrade_avoids_opening_another_known_exposure(self):
+        self.install([("d1", list(range(7)))])
+        status, _ = self.call("POST", "/deployments/d1/changes", "ops",
+                              {"day": 0, "criticality": 5})
+        self.assertEqual(status, 200)
+        for release_version in ("1.0.0", "2.0.0", "3.0.0"):
+            self.release("libz", release_version)
+        for advisory_id, introduced, fixed, severity in (
+                ("A1", "1.0.0", "2.0.0", 100),
+                ("A2", "2.0.0", "3.0.0", 95)):
+            status, _ = self.call("POST", "/advisories", "feed", {
+                "advisory_id": advisory_id, "package": "libz",
+                "ranges": [{"introduced": introduced, "fixed": fixed}],
+                "severity": severity, "likelihood": 120, "day": 0,
+            })
+            self.assertEqual(status, 201)
+        self.scan("d1", (("libz", "1.0.0"),))
+
+        self.assertEqual(starting_plan(self.state, 0, 1), [
+            {"deployment_id": "d1", "package": "libz", "version": "2.0.0"},
+        ])
+        self.assertEqual(self.plan(0, 1)["upgrades"], [
+            {"deployment_id": "d1", "package": "libz", "version": "3.0.0"},
+        ])
+        self.scan("d1", (("libz", "3.0.0"),))
+        self.assertEqual(self.exposures(), [])
+        self.assertEqual(self.plan(1, 1)["upgrades"], [])
+        self.assertEqual(self.plan(2, 1)["upgrades"], [])
+
     def test_zero_severity_exposure_still_fills_an_available_slot(self):
         self.install([("d1", list(range(7)))])
         self.release("libz", "1.0.0")
