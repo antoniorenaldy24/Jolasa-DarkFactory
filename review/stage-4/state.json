@@ -3,8 +3,8 @@
   "stage": 4,
   "cap": 18,
   "repairs_sent": 4,
-  "tests_version": 3,
-  "tests_sha256": "3c78d9e675335d63edcc7d0c74be3cd412264c4459cc22348ddc451b0eea101c",
+  "tests_version": 4,
+  "tests_sha256": "974722bddc237a37ba6ff19de108d9933e63de4c4355616f695eb94a3b633397",
   "rejected": [
     {
       "tree": "c6922d8fdf69785a686d06f9113673afd5e6fdd9",

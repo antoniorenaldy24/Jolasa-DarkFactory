@@ -346,6 +346,7 @@ def test_req29_deployment_as_of_reconstruction_settings_packages_and_last_scan(h
     assert dep_packages(r9) == []
 
     expected = {
+        0: (3, [0, 1, 2, 3, 4, 5, 6], None, []),
         10: (4, [5, 6], 10, [("heron", "alpha", "1.0.0"), ("plain", "libz", "1.0.0")]),
         15: (4, [5, 6], 10, [("heron", "alpha", "1.0.0"), ("plain", "libz", "1.0.0")]),
         19: (4, [5, 6], 10, [("heron", "alpha", "1.0.0"), ("plain", "libz", "1.0.0")]),
@@ -383,7 +384,22 @@ def test_req29_deployment_as_of_reconstruction_settings_packages_and_last_scan(h
                      else "/deployments/d1", token)
         assert hidden.status_code == 404
         assert err_code(hidden) == "not_found"
-    for bad in [-1, "20", 21, True, 1.5]:
+        hidden_hist = get(http, base_url, "/deployments/d2" if token == "team-1"
+                          else "/deployments/d1", token, params={"as_of": 10})
+        assert hidden_hist.status_code == 404
+        assert err_code(hidden_hist) == "not_found"
+
+    r20_int = get(http, base_url, "/deployments/d1", "ops-1", params={"as_of": 20})
+    r20_str = get(http, base_url, "/deployments/d1", "ops-1", params={"as_of": "20"})
+    assert r20_int.status_code == 200
+    assert r20_str.status_code == 200
+    assert r20_str.json()["deployment"]["criticality"] == 5
+    assert r20_str.json()["deployment"]["windows"] == [0, 2, 4]
+    assert r20_str.json()["deployment"]["last_scan_day"] == 20
+    assert dep_packages(r20_str) == [
+        ("heron", "alpha", "1.0.0"), ("plain", "libz", "2.0.0"),
+        ("wren", "libz", "1.0.0")]
+    for bad in [-1, 21, True, 1.5, "abc", "", "3abc", "999999999999999999999"]:
         resp = get(http, base_url, "/deployments/d1", "ops-1", params={"as_of": bad})
         assert resp.status_code == 422
         assert err_code(resp) == "validation_failed"
@@ -442,7 +458,12 @@ def test_req32_exposure_lifetime_opened_day_recurrence_and_same_day_events(http,
     assert ("d1", "A1") not in exposures_at(http, base_url, 12)
     assert ("d1", "A3") not in exposures_at(http, base_url, 14)
     assert ("d1", "A3") in exposures_at(http, base_url, 15)
-    assert ("d1", "A3") not in exposures_at(http, base_url, 16)
+    assert exposures_at(http, base_url, 15)[("d1", "A3")]["opened_day"] == 15
+    assert exposures_at(http, base_url, 15)[("d1", "A3")]["version"] == "1.0.0"
+    assert exposures_at(http, base_url, 15)[("d1", "A3")]["fix_by"] == 105
+    assert ("d1", "A3") in exposures_at(http, base_url, 16)
+    assert exposures_at(http, base_url, 16)[("d1", "A3")]["opened_day"] == 15
+    assert exposures_at(http, base_url, 16)[("d1", "A3")]["fix_by"] == 105
     assert ("d1", "A3") not in exposures_at(http, base_url, 17)
     final = exposure_map(get(http, base_url, "/exposures", "ops-1"))
     assert ("d1", "A1") not in final
@@ -493,3 +514,108 @@ def test_req67_day_then_acceptance_order_same_day_and_late_knowledge(http, base_
     assert ("d1", "A1") not in exposures_at(http, base_url, 7)
     assert ("d1", "A1") not in exposures_at(http, base_url, 8)
     assert ("d1", "A1") not in exposure_map(get(http, base_url, "/exposures", "ops-1"))
+
+
+@pytest.mark.req("REQ-33")
+def test_req33_exposure_via_top_level_chains_cycles_exact_fields_and_accepted_until(
+        http, base_url):
+    assert reset(http, base_url, base_reset()).status_code == 204
+    rng = {"introduced": "1.0.0", "fixed": "2.0.0"}
+
+    def rel(pkg, reqs=(), version="1.0.0", day=0):
+        body = {"package": pkg, "version": version, "day": day, "ecosystem": "crane",
+                "requires": [{"package": p, "range": r} for p, r in reqs]}
+        return post(http, base_url, "/releases", "feed-1", body)
+
+    for pkg, reqs in [
+        ("top", [("api", rng), ("worker", rng)]),
+        ("api", [("mid", rng)]),
+        ("worker", [("libz", rng)]),
+        ("mid", [("libz", rng)]),
+        ("alpha", [("mid", rng)]),
+        ("zeta", [("worker", rng)]),
+        ("libz", []),
+        ("solo", []),
+        ("orphan", []),
+        ("cyc1", [("cyc2", rng)]),
+        ("cyc2", [("cyc1", rng), ("deep", rng)]),
+        ("deep", []),
+    ]:
+        assert rel(pkg, reqs).status_code == 201
+    assert rel("alpha", (), version="2.0.0").status_code == 201
+
+    for aid, pkg in [
+        ("A-LIBZ", "libz"), ("A-MID", "mid"), ("A-API", "api"),
+        ("A-WORK", "worker"), ("A-SOLO", "solo"), ("A-ORPHAN", "orphan"),
+        ("A-C1", "cyc1"), ("A-C2", "cyc2"), ("A-DEEP", "deep"),
+    ]:
+        assert advisory(http, base_url, aid, pkg, ecosystem="crane", day=0).status_code == 201
+
+    pkgs1 = ["top", "api", "worker", "mid", "alpha", "zeta", "libz",
+             "solo", "orphan", "cyc1", "cyc2", "deep"]
+    assert scan(http, base_url, "d1", 1, [
+        ("crane", p, "1.0.0") for p in pkgs1]).status_code == 200
+
+    r = get(http, base_url, "/exposures", "ops-1")
+    assert r.status_code == 200
+    by_key = exposure_map(r)
+    expected_via = {
+        ("d1", "A-LIBZ"): ["alpha", "top", "zeta"],
+        ("d1", "A-MID"): ["alpha", "top"],
+        ("d1", "A-API"): ["top"],
+        ("d1", "A-WORK"): ["top", "zeta"],
+        ("d1", "A-SOLO"): ["solo"],
+        ("d1", "A-ORPHAN"): ["orphan"],
+        ("d1", "A-C1"): [],
+        ("d1", "A-C2"): [],
+        ("d1", "A-DEEP"): [],
+    }
+    for key, via in expected_via.items():
+        assert key in by_key
+        assert by_key[key]["via"] == via
+    fields = {"deployment_id", "advisory_id", "ecosystem", "package", "version",
+              "via", "opened_day", "fix_by", "exploited", "overdue", "accepted_until"}
+    for key in expected_via:
+        row = by_key[key]
+        assert set(row.keys()) == fields
+        assert row["accepted_until"] is None
+
+    libz = by_key[("d1", "A-LIBZ")]
+    assert libz["deployment_id"] == "d1"
+    assert libz["advisory_id"] == "A-LIBZ"
+    assert libz["ecosystem"] == "crane"
+    assert libz["package"] == "libz"
+    assert libz["version"] == "1.0.0"
+    assert libz["opened_day"] == 1
+    assert libz["fix_by"] == 91
+    assert libz["exploited"] is False
+    assert libz["overdue"] is False
+    assert libz["via"] == ["alpha", "top", "zeta"]
+    assert libz["accepted_until"] is None
+    solo = by_key[("d1", "A-SOLO")]
+    assert solo["via"] == ["solo"]
+    assert solo["accepted_until"] is None
+
+    pkgs2 = [("crane", p, "2.0.0" if p == "alpha" else "1.0.0") for p in pkgs1]
+    assert scan(http, base_url, "d1", 2, pkgs2).status_code == 200
+    r2 = get(http, base_url, "/exposures", "ops-1")
+    assert r2.status_code == 200
+    by_key2 = exposure_map(r2)
+    assert by_key2[("d1", "A-LIBZ")]["via"] == ["top", "zeta"]
+    assert by_key2[("d1", "A-MID")]["via"] == ["top"]
+    assert by_key2[("d1", "A-API")]["via"] == ["top"]
+    assert by_key2[("d1", "A-WORK")]["via"] == ["top", "zeta"]
+    assert by_key2[("d1", "A-SOLO")]["via"] == ["solo"]
+    assert by_key2[("d1", "A-ORPHAN")]["via"] == ["orphan"]
+    assert by_key2[("d1", "A-C1")]["via"] == []
+    assert by_key2[("d1", "A-C2")]["via"] == []
+    assert by_key2[("d1", "A-DEEP")]["via"] == []
+    assert by_key2[("d1", "A-LIBZ")]["opened_day"] == 1
+    assert by_key2[("d1", "A-LIBZ")]["fix_by"] == 91
+    assert by_key2[("d1", "A-LIBZ")]["accepted_until"] is None
+    for key in expected_via:
+        assert set(by_key2[key].keys()) == fields
+
+    at1 = exposures_at(http, base_url, 1)
+    assert at1[("d1", "A-LIBZ")]["via"] == ["alpha", "top", "zeta"]
+    assert at1[("d1", "A-MID")]["via"] == ["alpha", "top"]
