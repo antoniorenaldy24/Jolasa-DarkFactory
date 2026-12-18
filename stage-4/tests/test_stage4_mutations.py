@@ -173,8 +173,14 @@ class Stage4MutationTests(unittest.TestCase):
         self.assertEqual(accepted, (201, {"acceptance": {
             "deployment_id": "d1", "advisory_id": "A1", "from": 1, "until": 5}}))
         self.assertEqual(self.call("POST", "/acceptances", "team1", body, key="accept"), accepted)
-        second = self.call("POST", "/acceptances", "ops", {**body, "day": 2, "until": 8})
+        second = self.call("POST", "/acceptances", "ops", {**body, "day": 2, "until": 8},
+                           key="accept")
         self.assertEqual(second[0], 201)
+        self.assertEqual(self.call("POST", "/acceptances", "feed", body, key="accept")[0], 403)
+        rotated = uuid.uuid4().hex
+        self.assertEqual(self.call("POST", "/tokens", "ops",
+                                   {"team_id": "t1", "token": rotated, "day": 9})[0], 200)
+        self.tokens["team1"] = rotated
         self.restart()
         self.assertEqual(len(self.state.acceptances), 2)
         self.assertEqual(self.call("POST", "/acceptances", "team1", body, key="accept"), accepted)
@@ -187,6 +193,26 @@ class Stage4MutationTests(unittest.TestCase):
             self.assertEqual(self.call("GET", "/_test/export", api=target_api), (200, document))
         finally:
             target.close()
+
+    def test_permission_precedes_replay_and_scan_stale_precedes_state(self):
+        self.open_exposure()
+        body = {"day": 1, "severity": 85}
+        first = self.call("POST", "/advisories/A1/amendments", "feed", body, key="shared")
+        self.assertEqual(first[0], 200)
+        acceptance = {"deployment_id": "d1", "advisory_id": "A1", "until": 5, "day": 1}
+        for role in ("feed", "scanner"):
+            answer = self.call("POST", "/acceptances", role, acceptance, key="shared")
+            self.assertEqual((answer[0], answer[1]["error"]["code"]), (403, "forbidden"))
+        self.assertEqual(self.call("POST", "/advisories/A1/amendments", "feed", body,
+                                   key="shared"), first)
+
+        self.assertEqual(self.release("2.0.0", day=20)[0], 201)
+        unknown = {"day": 6, "packages": [{"package": "libz", "version": "9.0.0"}]}
+        answer = self.call("POST", "/deployments/d1/scans", "scanner", unknown)
+        self.assertEqual((answer[0], answer[1]["error"]["code"]), (409, "unknown_release"))
+        unknown["day"] = 5
+        answer = self.call("POST", "/deployments/d1/scans", "scanner", unknown)
+        self.assertEqual((answer[0], answer[1]["error"]["code"]), (409, "stale_time"))
 
     def test_stage3_import_has_a_separate_scan_floor(self):
         self.release()
