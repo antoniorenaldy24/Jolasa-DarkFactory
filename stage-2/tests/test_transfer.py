@@ -79,6 +79,11 @@ class TransferTests(unittest.TestCase):
                                  {**self.release_body, "day": 8}, key=self.refusal_key)
         self.assertEqual((self.refusal[0], self.refusal[1]["error"]["code"]),
                          (409, "already_released"))
+        self.stale_key = uuid.uuid4().hex
+        self.stale_refusal = self.call(self.api, "POST", "/releases", self.new_feed,
+                                       {**self.release_body, "day": 0}, key=self.stale_key)
+        self.assertEqual((self.stale_refusal[0], self.stale_refusal[1]["error"]["code"]),
+                         (409, "stale_time"))
 
     def test_round_trip_preserves_behavior_and_replays_after_restart(self):
         self.populate()
@@ -113,6 +118,9 @@ class TransferTests(unittest.TestCase):
         self.assertEqual(self.call(target_api, "POST", "/releases", self.new_feed,
                                    {**self.release_body, "day": 8}, key=self.refusal_key),
                          self.refusal)
+        self.assertEqual(self.call(target_api, "POST", "/releases", self.new_feed,
+                                   {**self.release_body, "day": 0}, key=self.stale_key),
+                         self.stale_refusal)
         status, answer = self.call(target_api, "POST", "/tokens", self.tokens["ops"],
                                    {"role": "scanner", "token": self.tokens["feed"], "day": 8})
         self.assertEqual((status, answer["error"]["code"]), (409, "token_taken"))
@@ -181,6 +189,9 @@ class TransferTests(unittest.TestCase):
         self.assertEqual(self.call(target_api, "POST", "/releases", self.new_feed,
                                    {**self.release_body, "day": 8}, key=self.refusal_key),
                          self.refusal)
+        self.assertEqual(self.call(target_api, "POST", "/releases", self.new_feed,
+                                   {**self.release_body, "day": 0}, key=self.stale_key),
+                         self.stale_refusal)
 
         continuation = {"package": "libz", "version": "1.3.0", "day": 8}
         continuation_key = uuid.uuid4().hex
@@ -205,6 +216,31 @@ class TransferTests(unittest.TestCase):
         self.assertEqual(self.call(target_api, "POST", "/releases", self.new_feed,
                                    self.release_body, key=self.release_key),
                          (self.first_release[0], original))
+
+    def test_native_round_trip_sorts_mixed_ecosystem_packages(self):
+        for eco, text in (("heron", "1.0"), ("wren", "1.0.0"), ("plain", "1.0.0")):
+            status, _answer = self.call(self.api, "POST", "/releases", self.tokens["feed"],
+                                        {"ecosystem": eco, "package": "libz", "version": text,
+                                         "day": 0})
+            self.assertEqual(status, 201)
+        packages = [{"ecosystem": eco, "package": "libz", "version": text}
+                    for eco, text in (("heron", "1.0"), ("wren", "1.0.0"),
+                                      ("plain", "1.0.0"))]
+        self.assertEqual(self.call(self.api, "POST", "/deployments/d1/scans",
+                                   self.tokens["scanner"], {"day": 0, "packages": packages})[0],
+                         200)
+        status, document = self.call(self.api, "GET", "/_test/export")
+        self.assertEqual(status, 200)
+
+        self.target = State(Store(f"{self.temp.name}/mixed-target.db"))
+        target_api = API(self.target)
+        self.assertEqual(self.call(target_api, "POST", "/_test/import", body=document),
+                         (204, None))
+        self.assertEqual(self.call(target_api, "GET", "/_test/export"), (200, document))
+        status, answer = self.call(target_api, "GET", "/deployments/d1", self.tokens["ops"])
+        self.assertEqual(status, 200)
+        self.assertEqual(answer["deployment"]["packages"],
+                         sorted(packages, key=lambda row: (row["ecosystem"], row["package"])))
 
     def test_foreign_or_modified_documents_change_nothing(self):
         self.populate()
