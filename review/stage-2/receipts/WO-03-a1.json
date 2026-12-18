@@ -1,0 +1,158 @@
+{
+  "attempt": 1,
+  "commit_sha": "9bbc3088365b77715077c288f4800fbd7242584f",
+  "exit_codes": {
+    "airgap_boot": 0,
+    "diff_audit": 0,
+    "docker_build": 0,
+    "isolated_suite": 1,
+    "mutation_smoke": null,
+    "sla_probe": null,
+    "static_scan": 0
+  },
+  "gate_sha256": "bf97ece56e630c472cabfdc565954e1241a954c13af0cc5721f43a9d40e7c2ad",
+  "hmac": null,
+  "key": "S2/WO-03/A1/VERIFY",
+  "metrics": {
+    "durations_s": {
+      "airgap_boot": 1.953,
+      "diff_audit": 0.138,
+      "docker_build": 0.284,
+      "isolated_suite": 17.844,
+      "static_scan": 0.048
+    },
+    "failing_ids": [
+      "verification.stage-2.test_wo03::test_req04_plain_per_upgrade_slots_and_same_name_ecosystem_independence",
+      "verification.stage-2.test_wo03::test_req57_single_day_freezes_and_freeze_created_after_earlier_plan"
+    ],
+    "failing_reqs": [
+      "REQ-04",
+      "REQ-57"
+    ],
+    "failing_tests_by_req": {
+      "REQ-04": [
+        "verification/stage-2/test_wo03.py::test_req04_plain_per_upgrade_slots_and_same_name_ecosystem_independence"
+      ],
+      "REQ-57": [
+        "verification/stage-2/test_wo03.py::test_req57_single_day_freezes_and_freeze_created_after_earlier_plan"
+      ]
+    },
+    "mutant_details": {},
+    "mutants": {},
+    "mutation": "ok",
+    "organizer_checks_ok": true,
+    "requests_by_failing_test": {
+      "verification.stage-2.test_wo03::test_req04_plain_per_upgrade_slots_and_same_name_ecosystem_independence": 33,
+      "verification.stage-2.test_wo03::test_req57_single_day_freezes_and_freeze_created_after_earlier_plan": 10
+    },
+    "requests_seen": 174,
+    "sla": {
+      "concurrency": 50,
+      "flaky_first": false,
+      "limit_s": 1.0,
+      "paths": [
+        "/exposures",
+        "/summary"
+      ],
+      "runs": [],
+      "skip_reason": "suite_failed",
+      "source": "state",
+      "status": "SKIPPED"
+    },
+    "structured_failures": [
+      {
+        "exc_class": "AssertionError",
+        "excerpt": "en(p[\"upgrades\"]) <\u003d 2\nE   AssertionError: assert 3 <\u003d 2\nE    +  where 3 \u003d len([{'deployment_id': 'd1', 'ecosystem': 'heron', 'package': 'libd', 'version': '2.1'}, {'deployment_id': 'd2', 'ecosyste...ackage': 'libd', 'version': '2.1'}, {'deployment_id': 'd3', 'ecosystem': 'heron', 'package': 'libd', 'version': '2.1'}])",
+        "has_test_frame": true,
+        "kind": "failure",
+        "message": "AssertionError: assert 3 <\u003d 2\n +  where 3 \u003d len([{'deployment_id': 'd1', 'ecosystem': 'heron', 'package': 'libd', 'version': '2.1'}, {'deployment_id': 'd2', 'ecosyste...ackage': 'libd', 'version': '2.1'}, {'deployment_id': 'd3', 'ecosystem': 'heron', 'package': 'libd', 'version': '2.1'}])",
+        "nodeid": "verification.stage-2.test_wo03::test_req04_plain_per_upgrade_slots_and_same_name_ecosystem_independence",
+        "test_frames": [
+          "verification/stage-2/test_wo03.py:256"
+        ]
+      },
+      {
+        "exc_class": "AssertionError",
+        "excerpt": "ier_plan\n    assert freeze(http, base_url, \"team-2\",\nE   AssertionError: assert 404 \u003d\u003d 201\nE    +  where 404 \u003d <Response [404]>.status_code\nE    +    where <Response [404]> \u003d freeze(<df_req._TimedSession object at 0x76349907d8e0>, 'http://sut:8080', 'team-2', {'day': 11, 'deployment_id': 'd2', 'from': 11, 'until': 11})",
+        "has_test_frame": true,
+        "kind": "failure",
+        "message": "AssertionError: assert 404 \u003d\u003d 201\n +  where 404 \u003d <Response [404]>.status_code\n +    where <Response [404]> \u003d freeze(<df_req._TimedSession object at 0x76349907d8e0>, 'http://sut:8080', 'team-2', {'day': 11, 'deployment_id': 'd2', 'from': 11, 'until': 11})",
+        "nodeid": "verification.stage-2.test_wo03::test_req57_single_day_freezes_and_freeze_created_after_earlier_plan",
+        "test_frames": [
+          "verification/stage-2/test_wo03.py:536"
+        ]
+      }
+    ],
+    "tests_failed": 2,
+    "tests_total": 62
+  },
+  "reason": "NONE",
+  "route": "REPAIR",
+  "run_id": "gate-92fff1d945-t1",
+  "schema": "df.receipt/1.2",
+  "scope": [
+    "REQ-01",
+    "REQ-02",
+    "REQ-03",
+    "REQ-06",
+    "REQ-07",
+    "REQ-08",
+    "REQ-09",
+    "REQ-10",
+    "REQ-12",
+    "REQ-13",
+    "REQ-14",
+    "REQ-15",
+    "REQ-16",
+    "REQ-17",
+    "REQ-18",
+    "REQ-19",
+    "REQ-20",
+    "REQ-21",
+    "REQ-22",
+    "REQ-23",
+    "REQ-24",
+    "REQ-25",
+    "REQ-26",
+    "REQ-27",
+    "REQ-28",
+    "REQ-30",
+    "REQ-31",
+    "REQ-32",
+    "REQ-33",
+    "REQ-34",
+    "REQ-36",
+    "REQ-37",
+    "REQ-38",
+    "REQ-39",
+    "REQ-40",
+    "REQ-41",
+    "REQ-42",
+    "REQ-43",
+    "REQ-46",
+    "REQ-47",
+    "REQ-11",
+    "REQ-48",
+    "REQ-49",
+    "REQ-50",
+    "REQ-51",
+    "REQ-52",
+    "REQ-53",
+    "REQ-54",
+    "REQ-56",
+    "REQ-29",
+    "REQ-35",
+    "REQ-04",
+    "REQ-05",
+    "REQ-55",
+    "REQ-57"
+  ],
+  "scope_hash": "203840154763db23",
+  "signature": "0dcef94e147c8704",
+  "stage": 2,
+  "tests_sha256": "768ce9dc1ef74e62c250daf70825c715921776e7a9ab86cff42a171edeb9595c",
+  "tests_source": "HEAD",
+  "tree_sha": "819c4b7934ff09dae3d4e4105580c6c98d64a326",
+  "verdict": "REJECT",
+  "work_order": "WO-03"
+}
