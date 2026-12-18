@@ -1,11 +1,12 @@
-"""Compare dependency-compatible closing sets by their combined immediate loss reduction."""
+"""Compare dependency-compatible plans by present and near-term exposure loss."""
 from __future__ import annotations
-
-import math
 
 from dependencies import requirement_problem
 from exposures import fix_by
 from validation import inside, version
+
+
+IMMEDIATE_WEIGHT = 1
 
 
 def _identity(row: dict) -> tuple:
@@ -70,7 +71,7 @@ def _loss(state, day: int, upgrades: list[dict]) -> int:
 
 
 def _horizon_loss(state, day: int, upgrades: list[dict]) -> float:
-    """Expected loss through each deployment's next window, for equal immediate-loss plans."""
+    """Expected loss through each deployment's next window."""
     from planner import _expected_weight
 
     moved = {_identity(row): row["version"] for row in upgrades}
@@ -103,6 +104,11 @@ def _horizon_loss(state, day: int, upgrades: list[dict]) -> float:
                 total += sum(_expected_weight(state, exposure, day, future)
                              for future in days(deployment_id))
     return total
+
+
+def _value(state, day: int, upgrades: list[dict]) -> float:
+    """Rank plans by immediate loss plus expected exposure until their next window."""
+    return IMMEDIATE_WEIGHT * _loss(state, day, upgrades) + _horizon_loss(state, day, upgrades)
 
 
 def _candidates(state, slots: int, entries: list[dict]) -> list[list[dict]]:
@@ -144,23 +150,23 @@ def _greedy_selection(state, day: int, slots: int, candidates: list[list[dict]])
     from dependency_planner import _cost
 
     selected: list[dict] = []
-    selected_loss = _loss(state, day, selected)
+    selected_value = _value(state, day, selected)
     for _ in range(len(candidates)):
         best = None
         for candidate in candidates:
             merged = _merge(state, slots, selected, candidate)
             if merged is None:
                 continue
-            loss = _loss(state, day, merged)
-            gain = selected_loss - loss
+            value = _value(state, day, merged)
+            gain = selected_value - value
             if gain <= 0:
                 continue
             key = (-gain, _cost(merged), _signature(merged))
             if best is None or key < best[0]:
-                best = key, merged, loss
+                best = key, merged, value
         if best is None:
             break
-        _, selected, selected_loss = best
+        _, selected, selected_value = best
     return selected
 
 
@@ -169,8 +175,8 @@ def _beam_selections(state, day: int, slots: int,
     """Retain diverse partial plans so an expensive early gain cannot crowd out two better ones."""
     from dependency_planner import _cost
 
-    empty_loss = _loss(state, day, [])
-    beam = [(empty_loss, 0, (), [])]
+    empty_value = _value(state, day, [])
+    beam = [(empty_value, 0, (), [])]
     for candidate in candidates[:32]:
         additions = []
         for _, _, _, current in beam:
@@ -178,7 +184,7 @@ def _beam_selections(state, day: int, slots: int,
             if merged is None:
                 continue
             marker = _signature(merged)
-            additions.append((_loss(state, day, merged), _cost(merged), marker, merged))
+            additions.append((_value(state, day, merged), _cost(merged), marker, merged))
         if not additions:
             continue
         unique = {row[2]: row for row in beam + additions}
@@ -188,7 +194,7 @@ def _beam_selections(state, day: int, slots: int,
 
 def improve_plan(state, day: int, slots: int, baseline: list[dict],
                  allow_repairs: bool) -> list[dict]:
-    """Use a strictly better full plan, otherwise retain the corrected starting walk exactly."""
+    """Complete promising selections and retain the lowest present-plus-horizon loss."""
     from dependency_planner import _entries, _walk_plan
 
     candidates = _candidates(state, slots, _entries(state, day))
@@ -197,16 +203,14 @@ def improve_plan(state, day: int, slots: int, baseline: list[dict],
     selections = [_greedy_selection(state, day, slots, candidates)]
     selections.extend(_beam_selections(state, day, slots, candidates))
     best = baseline
-    baseline_loss = _loss(state, day, baseline)
-    best_loss = baseline_loss
-    best_horizon = _horizon_loss(state, day, baseline)
+    best_loss = _loss(state, day, baseline)
+    best_value = _value(state, day, baseline)
     for selected in selections:
         if not selected:
             continue
         completed = _walk_plan(state, day, slots, allow_repairs, initial=selected)
         loss = _loss(state, day, completed)
-        horizon = _horizon_loss(state, day, completed) if loss <= best_loss else math.inf
-        if loss < best_loss or (loss == best_loss and loss < baseline_loss
-                                and horizon < best_horizon):
-            best, best_loss, best_horizon = completed, loss, horizon
+        value = _value(state, day, completed)
+        if value < best_value or (value == best_value and loss < best_loss):
+            best, best_loss, best_value = completed, loss, value
     return best

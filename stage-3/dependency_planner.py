@@ -5,6 +5,9 @@ from dependencies import requirement_problem, unheld_requirements
 from validation import inside, version
 
 
+PREVENTIVE_MAX_TARGETS = 3
+
+
 def _slot_key(upgrade: dict) -> tuple:
     ecosystem = upgrade["ecosystem"]
     if ecosystem == "plain":
@@ -212,11 +215,26 @@ def _walk_plan(state, day: int, slots: int, allow_repairs: bool = True,
     return upgrades
 
 
+def _preventive_score(state, day: int, candidate: dict) -> float:
+    """Expected value of protecting one deployment/package with a spare slot."""
+    deployment = state.deployments[candidate["deployment_id"]]
+    key = (candidate["ecosystem"], candidate["package"])
+    popularity = len(state.releases_for(*key)) + 5 * len(state.by_package.get(key, ()))
+    return state.criticality_at(deployment, day) * popularity
+
+
 def _preventive(state, day: int, slots: int, upgrades: list[dict]) -> list[dict]:
-    """Use spare shared slots to move never-advised packages off old releases."""
+    """Use spare slots for safe upgrades of packages not currently exposed."""
     result = list(upgrades)
     used = {_identity(row["deployment_id"], (row["ecosystem"], row["package"]))
             for row in result}
+    exposed = {(deployment_id, advisory["ecosystem"], advisory["package"])
+               for (deployment_id, advisory_id) in state.exposures
+               for advisory in [state.advisories[advisory_id]]}
+    avoid = {(row["ecosystem"], requirement["package"])
+             for row in result
+             for release in state.releases_for(row["ecosystem"], row["package"])
+             for requirement in release.get("requires", [])}
     frozen = {row["deployment_id"] for row in state.freezes
               if row["from"] <= day <= row["until"]}
     groups = {}
@@ -226,16 +244,21 @@ def _preventive(state, day: int, slots: int, upgrades: list[dict]) -> list[dict]
             continue
         for installed in deployment["packages"]:
             key = (installed["ecosystem"], installed["package"])
-            if key[0] == "plain" or _identity(deployment_id, key) in used \
-                    or state.by_package.get(key):
+            if _identity(deployment_id, key) in used \
+                    or _identity(deployment_id, key) in exposed or key in avoid:
                 continue
-            targets = _targets(state, key, installed["version"])
-            if not targets or len(targets) > 3:
+            targets = [target for target in _targets(state, key, installed["version"])
+                       if all(not inside(target["version"],
+                                         state.advisories[advisory_id]["ranges"], key[0])
+                              for advisory_id in state.by_package.get(key, ()))]
+            if not targets or len(targets) > PREVENTIVE_MAX_TARGETS:
                 continue
             candidate = _upgrade(deployment_id, key, targets[-1])
             groups.setdefault(_slot_key(candidate), []).append(candidate)
-    for slot_key in sorted(groups):
-        for candidate in groups[slot_key]:
+    ordered = sorted(groups.items(), key=lambda pair: (
+        -sum(_preventive_score(state, day, row) for row in pair[1]), pair[0]))
+    for slot_key, candidates in ordered:
+        for candidate in candidates:
             key = (candidate["ecosystem"], candidate["package"])
             identity = _identity(candidate["deployment_id"], key)
             if _can_add(state, slots, result, candidate, used):
@@ -251,6 +274,8 @@ def dependency_plan(state, day: int, slots: int, allow_repairs: bool = True) -> 
         return baseline
     from dependency_optimizer import improve_plan
     planned = improve_plan(state, day, slots, baseline, allow_repairs)
+    if planned or not _entries(state, day):
+        return _preventive(state, day, slots, planned)
     return planned
 
 

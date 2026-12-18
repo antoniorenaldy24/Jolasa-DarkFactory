@@ -27,7 +27,8 @@ starting-policy replay ranks exposures by same-day weight, tries the oldest depe
 closing release first, restarts after each addition, and falls back to the first exposure with
 a compatible coordinated closing set, choosing a set with the fewest upgrades. It counts shared
 ecosystem slots and excludes frozen deployments and yanked releases. The service compares the
-combined post-plan loss of coordinated sets and alternative closing targets across the shared
-budget, using a bounded beam to avoid greedy slot crowding. It retains the starting walk when
-no closure plan strictly improves same-day loss. Spare shared slots may move never-advised,
-non-`plain` packages to a nearby latest release when every dependency rule allows it.
+combined post-plan and through-next-window loss of coordinated sets and alternative closing
+targets across the shared budget, using a bounded beam to avoid greedy slot crowding. Spare
+slots may move packages that are not currently exposed to a nearby latest release outside all
+known advisory ranges when every dependency rule allows it, prioritizing critical packages with
+active release and advisory histories.
