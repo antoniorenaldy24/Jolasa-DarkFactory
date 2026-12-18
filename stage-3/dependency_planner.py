@@ -219,7 +219,7 @@ def _preventive_score(state, day: int, candidate: dict) -> float:
     """Expected value of protecting one deployment/package with a spare slot."""
     deployment = state.deployments[candidate["deployment_id"]]
     key = (candidate["ecosystem"], candidate["package"])
-    popularity = len(state.releases_for(*key)) + 5 * len(state.by_package.get(key, ()))
+    popularity = 1 + len(state.by_package.get(key, ()))
     return state.criticality_at(deployment, day) * popularity
 
 
