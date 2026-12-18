@@ -7,9 +7,10 @@ from urllib.parse import parse_qs, urlsplit
 from errors import ApiError, not_found, validation
 from exposures import view as exposure_view
 from state import State
-from validation import (idempotency_key, identifier, parse_body, validate_advisory,
-                        validate_change, validate_exploited, validate_plan, validate_release,
-                        validate_reset, validate_scan, validate_token_request)
+from validation import (ecosystem as validate_ecosystem, idempotency_key, identifier,
+                        parse_body, validate_advisory, validate_change, validate_exploited,
+                        validate_freeze, validate_plan, validate_release, validate_reset,
+                        validate_scan, validate_token_request, validate_yank)
 
 
 class API:
@@ -43,11 +44,12 @@ class API:
 
     def _exposures(self, caller: dict, target: str):
         query = parse_qs(urlsplit(target).query, keep_blank_values=True)
-        for name in ("deployment_id", "limit", "after"):
+        for name in ("deployment_id", "ecosystem", "limit", "after"):
             if len(query.get(name, ())) > 1:
                 raise validation(f"{name} must appear once")
         selected = query.get("deployment_id")
         deployment_id = selected[0] if selected else None
+        ecosystem = validate_ecosystem(query["ecosystem"][0]) if "ecosystem" in query else None
         limit = 100
         if "limit" in query:
             text = query["limit"][0]
@@ -73,6 +75,7 @@ class API:
                     raise not_found("deployment not found")
             rows = [row for key, row in self.state.exposures.items()
                     if (deployment_id is None or key[0] == deployment_id)
+                    and (ecosystem is None or row["ecosystem"] == ecosystem)
                     and (caller["kind"] == "ops" or
                          self.state.deployments[key[0]]["team_id"] == caller["team_id"])
                     and (after is None or key > after)]
@@ -105,6 +108,10 @@ class API:
             self._allow(caller, "feed")
             return self._mutation(caller, path, headers, raw, validate_release,
                                   self.state.release)
+        if method == "POST" and path == "/yanks":
+            self._allow(caller, "feed")
+            return self._mutation(caller, path, headers, raw, validate_yank,
+                                  self.state.yank)
         if method == "POST" and path == "/advisories":
             self._allow(caller, "feed")
             return self._mutation(caller, path, headers, raw, validate_advisory,
@@ -152,6 +159,11 @@ class API:
                 if caller["kind"] == "team" and caller["team_id"] != row["team_id"]:
                     raise not_found("deployment not found")
                 return 200, {"deployment": self.state.deployment_view(row)}
+        if method == "POST" and path == "/freezes":
+            if caller["kind"] not in ("ops", "team"):
+                raise ApiError(403, "forbidden", "caller is not allowed to make this request")
+            return self._mutation(caller, path, headers, raw, validate_freeze,
+                                  lambda body: self.state.freeze(caller, body))
         if method == "POST" and path == "/plans":
             self._allow(caller, "ops")
             return self._mutation(caller, path, headers, raw, validate_plan, self.state.plan)

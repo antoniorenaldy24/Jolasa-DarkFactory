@@ -5,11 +5,15 @@ import copy
 import json
 import threading
 
+from catalog import advisory as create_advisory
+from catalog import release as create_release
+from catalog import yank as create_yank
 from errors import ApiError, conflict, not_found
-from exposures import advisory_changes, scan_changes
+from exposures import scan_changes
 from planner import exposure_weight, make_plan
 from storage import Store
 from transfer import restore, snapshot
+from validation import version
 
 
 class State:
@@ -22,19 +26,41 @@ class State:
         self.high_day = data["high_day"]
         self.teams = {row["team_id"]: dict(row) for row in data["teams"]}
         self.deployments = {row["deployment_id"]: row for row in data["deployments"]}
+        for row in self.deployments.values():
+            for installed in row["packages"]:
+                installed.setdefault("ecosystem", "plain")
         self.callers = {row["token"]: {"caller_id": row["caller_id"], "kind": row["kind"],
                                        "team_id": row["team_id"]} for row in data["callers"]}
         self.token_history = set(data["token_history"])
         self.releases = {}
         for row in data["releases"]:
-            self.releases.setdefault(row["package"], {})[row["version"]] = dict(row)
-        self.advisories = {row["advisory_id"]: row for row in data["advisories"]}
+            row.setdefault("ecosystem", "plain")
+            identity = (row["ecosystem"], row["package"])
+            canonical = version(row["version"], row["ecosystem"])
+            self.releases.setdefault(identity, {})[canonical] = dict(row)
+        self.advisories = {}
+        for row in data["advisories"]:
+            row.setdefault("ecosystem", "plain")
+            self.advisories[row["advisory_id"]] = row
         self.by_package = {}
         for advisory_id, row in self.advisories.items():
-            self.by_package.setdefault(row["package"], []).append(advisory_id)
-        self.exposures = {(row["deployment_id"], row["advisory_id"]): row
-                          for row in data["exposures"]}
-        self.plans = {row["day"]: row for row in data["plans"]}
+            identity = (row["ecosystem"], row["package"])
+            self.by_package.setdefault(identity, []).append(advisory_id)
+        self.exposures = {}
+        for row in data["exposures"]:
+            row.setdefault("ecosystem", "plain")
+            self.exposures[(row["deployment_id"], row["advisory_id"])] = row
+        self.plans = {}
+        for row in data["plans"]:
+            for upgrade in row["upgrades"]:
+                upgrade.setdefault("ecosystem", "plain")
+            self.plans[row["day"]] = row
+        self.yanks = {}
+        for row in data.get("yanks", []):
+            identity = (row["ecosystem"], row["package"],
+                        version(row["version"], row["ecosystem"]))
+            self.yanks[identity] = row
+        self.freezes = [dict(row) for row in data.get("freezes", [])]
         self.idempotency = {(row["caller_id"], row["key"]): row
                             for row in data.get("idempotency", [])}
 
@@ -59,7 +85,7 @@ class State:
             data = {"high_day": 0, "teams": body["teams"], "deployments": deployments,
                     "callers": callers, "token_history": sorted(history),
                     "releases": [], "advisories": [], "exposures": [], "plans": [],
-                    "idempotency": []}
+                    "yanks": [], "freezes": [], "idempotency": []}
             self.store.reset(data)
             self._install(data)
 
@@ -110,6 +136,13 @@ class State:
             raise not_found("advisory not found")
         return row
 
+    def release_for(self, ecosystem: str, package: str, text: str):
+        """Find a release by ecosystem identity and equivalent version."""
+        return self.releases.get((ecosystem, package), {}).get(version(text, ecosystem))
+
+    def releases_for(self, ecosystem: str, package: str):
+        return self.releases.get((ecosystem, package), {}).values()
+
     def _stale(self, day: int) -> None:
         if day < self.high_day:
             raise conflict("stale_time", "day is older than the highest accepted day")
@@ -129,35 +162,13 @@ class State:
         return [item["criticality"] for item in row["settings"] if item["day"] <= day][-1]
 
     def release(self, body: dict) -> tuple[int, dict]:
-        with self.lock:
-            self._stale(body["day"])
-            versions = self.releases.setdefault(body["package"], {})
-            if body["version"] in versions:
-                raise conflict("already_released", "package and version are already released")
-            row = dict(body)
-            self.store.mutate(body["day"], releases=[row])
-            versions[row["version"]] = row
-            self._committed(row["day"])
-            return 201, {"release": dict(row)}
+        return create_release(self, body)
 
     def advisory(self, body: dict) -> tuple[int, dict]:
-        with self.lock:
-            self._stale(body["day"])
-            advisory_id = body["advisory_id"]
-            if advisory_id in self.advisories:
-                raise conflict("already_exists", "advisory id already exists")
-            row = {"advisory_id": advisory_id, "package": body["package"],
-                   "ranges": body["ranges"], "severity": body["severity"],
-                   "likelihood": body["likelihood"], "published_day": body["day"],
-                   "exploited_day": None}
-            upserts = advisory_changes(self, row, body["day"])
-            self.store.mutate(body["day"], advisories=[row], exposures=upserts)
-            self.advisories[advisory_id] = row
-            self.by_package.setdefault(row["package"], []).append(advisory_id)
-            for item in upserts:
-                self.exposures[(item["deployment_id"], item["advisory_id"])] = item
-            self._committed(body["day"])
-            return 201, {"advisory": dict(row)}
+        return create_advisory(self, body)
+
+    def yank(self, body: dict) -> tuple[int, dict]:
+        return create_yank(self, body)
 
     def exploited(self, advisory_id: str, body: dict) -> tuple[int, dict]:
         with self.lock:
@@ -176,7 +187,7 @@ class State:
             current = self.require_deployment(deployment_id)
             self._stale(body["day"])
             for item in body["packages"]:
-                if item["version"] not in self.releases.get(item["package"], {}):
+                if self.release_for(item["ecosystem"], item["package"], item["version"]) is None:
                     raise conflict("unknown_release", "package and version are not released")
             updated = {**current, "packages": [dict(item) for item in body["packages"]],
                        "last_scan_day": body["day"]}
@@ -206,6 +217,18 @@ class State:
             self.deployments[deployment_id] = updated
             self._committed(body["day"])
             return 200, {"deployment": self.deployment_view(updated)}
+
+    def freeze(self, caller: dict, body: dict) -> tuple[int, dict]:
+        with self.lock:
+            self._stale(body["day"])
+            deployment = self.require_deployment(body["deployment_id"])
+            if caller["kind"] == "team" and deployment["team_id"] != caller["team_id"]:
+                raise not_found("deployment not found")
+            row = dict(body)
+            self.store.mutate(body["day"], freezes=[row])
+            self.freezes.append(row)
+            self._committed(body["day"])
+            return 201, {"freeze": dict(row)}
 
     def rotate(self, body: dict) -> tuple[int, dict]:
         with self.lock:

@@ -174,7 +174,7 @@ class RiskTests(unittest.TestCase):
         self.assertEqual(loss, 160)
         plan = self.plan(1, 1)
         self.assertEqual(plan["upgrades"], [
-            {"deployment_id": "d1", "package": "libz", "version": "1.2.0"},
+            {"deployment_id": "d1", "ecosystem": "plain", "package": "libz", "version": "1.2.0"},
         ])
         self.scan(version="1.2.0", day=1)
         loss += self.summary()["risk"]

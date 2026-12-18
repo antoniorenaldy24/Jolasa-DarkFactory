@@ -99,8 +99,8 @@ class PlanTests(unittest.TestCase):
 
         plan = self.plan(7, 2)
         self.assertEqual(plan["upgrades"], [
-            {"deployment_id": "d1", "package": "libz", "version": "1.2.0"},
-            {"deployment_id": "d1", "package": "liba", "version": "1.1.0"},
+            {"deployment_id": "d1", "ecosystem": "plain", "package": "libz", "version": "1.2.0"},
+            {"deployment_id": "d1", "ecosystem": "plain", "package": "liba", "version": "1.1.0"},
         ])
         pairs = [(row["deployment_id"], row["package"]) for row in plan["upgrades"]]
         self.assertEqual(len(pairs), len(set(pairs)))
@@ -109,7 +109,7 @@ class PlanTests(unittest.TestCase):
 
         plan = self.plan(8, 10)
         self.assertEqual(plan["upgrades"], [
-            {"deployment_id": "d2", "package": "libz", "version": "1.2.0"},
+            {"deployment_id": "d2", "ecosystem": "plain", "package": "libz", "version": "1.2.0"},
         ])
 
     def test_same_day_window_upgrade_uses_oldest_equal_value_target(self):
@@ -126,7 +126,7 @@ class PlanTests(unittest.TestCase):
 
         plan = self.plan(7, 10)
         self.assertEqual(plan["upgrades"], [
-            {"deployment_id": "d1", "package": "liba", "version": "2.0.0"},
+            {"deployment_id": "d1", "ecosystem": "plain", "package": "liba", "version": "2.0.0"},
         ])
 
     def test_spare_slots_do_not_use_nonclosing_targets(self):
@@ -141,7 +141,7 @@ class PlanTests(unittest.TestCase):
 
         self.release("liba", "2.0.0", day=1)
         self.assertEqual(self.plan(1, 5)["upgrades"], [
-            {"deployment_id": "d1", "package": "liba", "version": "2.0.0"},
+            {"deployment_id": "d1", "ecosystem": "plain", "package": "liba", "version": "2.0.0"},
         ])
 
     def test_newer_versions_still_inside_ranges_do_not_consume_slots(self):
@@ -156,7 +156,7 @@ class PlanTests(unittest.TestCase):
         self.scan("d2", (("inside", "1.0.0"),))
 
         self.assertEqual(self.plan(7, 10)["upgrades"], [
-            {"deployment_id": "d1", "package": "libz", "version": "2.0.0"},
+            {"deployment_id": "d1", "ecosystem": "plain", "package": "libz", "version": "2.0.0"},
         ])
 
     def test_plan_changes_nothing_until_scan_and_closes_only_outside_ranges(self):
@@ -172,11 +172,11 @@ class PlanTests(unittest.TestCase):
 
         baseline = starting_plan(self.state, 7, 1)
         self.assertEqual(baseline, [
-            {"deployment_id": "d1", "package": "libz", "version": "1.2.0"},
+            {"deployment_id": "d1", "ecosystem": "plain", "package": "libz", "version": "1.2.0"},
         ])
         plan = self.plan(7, 1)
         self.assertEqual(plan["upgrades"], [
-            {"deployment_id": "d1", "package": "libz", "version": "2.0.0"},
+            {"deployment_id": "d1", "ecosystem": "plain", "package": "libz", "version": "2.0.0"},
         ])
         self.assertEqual(self.deployment("d1"), before_deployment)
         self.assertEqual(self.exposures(), before_exposures)
@@ -203,10 +203,10 @@ class PlanTests(unittest.TestCase):
         self.scan("d1", (("libz", "1.0.0"),))
 
         self.assertEqual(starting_plan(self.state, 0, 1), [
-            {"deployment_id": "d1", "package": "libz", "version": "2.0.0"},
+            {"deployment_id": "d1", "ecosystem": "plain", "package": "libz", "version": "2.0.0"},
         ])
         self.assertEqual(self.plan(0, 1)["upgrades"], [
-            {"deployment_id": "d1", "package": "libz", "version": "3.0.0"},
+            {"deployment_id": "d1", "ecosystem": "plain", "package": "libz", "version": "3.0.0"},
         ])
         self.scan("d1", (("libz", "3.0.0"),))
         self.assertEqual(self.exposures(), [])
@@ -220,7 +220,7 @@ class PlanTests(unittest.TestCase):
         self.advisory("A0", "libz", "2.0.0", severity=0)
         self.scan("d1", (("libz", "1.0.0"),))
         self.assertEqual(self.plan(0, 1)["upgrades"], [
-            {"deployment_id": "d1", "package": "libz", "version": "2.0.0"},
+            {"deployment_id": "d1", "ecosystem": "plain", "package": "libz", "version": "2.0.0"},
         ])
 
 

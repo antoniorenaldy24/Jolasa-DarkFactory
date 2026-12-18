@@ -14,11 +14,12 @@ def exposure_weight(state, exposure: dict, day: int) -> int:
     return criticality * advisory["severity"] * (10 if exploited else 1) * (5 if overdue else 1)
 
 
-def _closing(state, exposure: dict, installed: str) -> list[str]:
+def _closing(state, exposure: dict, installed: str) -> list[dict]:
+    ecosystem = exposure["ecosystem"]
     advisory = state.advisories[exposure["advisory_id"]]
-    return [row["version"] for row in state.releases.get(exposure["package"], {}).values()
-            if version(row["version"]) > version(installed)
-            and not inside(row["version"], advisory["ranges"])]
+    return [row for row in state.releases_for(ecosystem, exposure["package"])
+            if version(row["version"], ecosystem) > version(installed, ecosystem)
+            and not inside(row["version"], advisory["ranges"], ecosystem)]
 
 
 def starting_plan(state, day: int, slots: int) -> list[dict]:
@@ -31,28 +32,30 @@ def starting_plan(state, day: int, slots: int) -> list[dict]:
         if deployment is None or day % 7 not in deployment["windows"]:
             continue
         installed = next((row["version"] for row in deployment["packages"]
-                          if row["package"] == exposure["package"]), None)
+                          if row["ecosystem"] == exposure["ecosystem"]
+                          and row["package"] == exposure["package"]), None)
         if installed is None:
             continue
         closing = _closing(state, exposure, installed)
         if closing:
             candidates.append((exposure_weight(state, exposure, day), deployment_id,
-                               advisory_id, exposure["package"], closing))
+                               advisory_id, exposure["ecosystem"], exposure["package"], closing))
     candidates.sort(key=lambda row: (-row[0], row[1], row[2]))
     upgrades, used = [], set()
-    for _, deployment_id, _, name, closing in candidates:
-        pair = (deployment_id, name)
-        if pair in used:
+    for _, deployment_id, _, ecosystem, name, closing in candidates:
+        identity = (deployment_id, ecosystem, name)
+        if identity in used:
             continue
-        upgrades.append({"deployment_id": deployment_id, "package": name,
-                         "version": min(closing, key=version)})
-        used.add(pair)
+        target = min(closing, key=lambda row: version(row["version"], ecosystem))
+        upgrades.append({"deployment_id": deployment_id, "ecosystem": ecosystem,
+                         "package": name, "version": target["version"]})
+        used.add(identity)
         if len(upgrades) == slots:
             break
     return upgrades
 
 
-def _best_action(state, day: int, deployment: dict, name: str,
+def _best_action(state, day: int, deployment: dict, ecosystem: str, name: str,
                  exposures: list[dict], installed: str):
     """Choose the target with the lowest residual exposure cost before the next window."""
     next_window = day + next(offset for offset in range(1, 8)
@@ -62,19 +65,19 @@ def _best_action(state, day: int, deployment: dict, name: str,
     current_cost = sum(exposure_weight(state, exposure, future)
                        for exposure in exposures for future in days)
     best = None
-    installed_version = version(installed)
-    for row in state.releases.get(name, {}).values():
+    installed_version = version(installed, ecosystem)
+    for row in state.releases_for(ecosystem, name):
         target = row["version"]
-        target_version = version(target)
+        target_version = version(target, ecosystem)
         if target_version <= installed_version:
             continue
-        if all(inside(target, state.advisories[exposure["advisory_id"]]["ranges"])
+        if all(inside(target, state.advisories[exposure["advisory_id"]]["ranges"], ecosystem)
                for exposure in exposures):
             continue
         target_cost = 0
-        for advisory_id in state.by_package.get(name, ()):
+        for advisory_id in state.by_package.get((ecosystem, name), ()):
             advisory = state.advisories[advisory_id]
-            if not inside(target, advisory["ranges"]):
+            if not inside(target, advisory["ranges"], ecosystem):
                 continue
             exposure = current.get(advisory_id)
             if exposure is None:
@@ -90,7 +93,7 @@ def _best_action(state, day: int, deployment: dict, name: str,
             best = (value, target_version, target, release_day)
     if best is None:
         return None
-    return best[0], {"deployment_id": deployment["deployment_id"],
+    return best[0], {"deployment_id": deployment["deployment_id"], "ecosystem": ecosystem,
                      "package": name, "version": best[2]}
 
 
@@ -102,16 +105,18 @@ def make_plan(state, day: int, slots: int) -> list[dict]:
     for (deployment_id, _), exposure in state.exposures.items():
         deployment = state.deployments.get(deployment_id)
         if deployment is not None and day % 7 in deployment["windows"]:
-            grouped.setdefault((deployment_id, exposure["package"]), []).append(exposure)
+            identity = (deployment_id, exposure["ecosystem"], exposure["package"])
+            grouped.setdefault(identity, []).append(exposure)
     actions = []
-    for (deployment_id, name), exposures in grouped.items():
+    for (deployment_id, ecosystem, name), exposures in grouped.items():
         deployment = state.deployments[deployment_id]
         installed = next((row["version"] for row in deployment["packages"]
-                          if row["package"] == name), None)
+                          if row["ecosystem"] == ecosystem and row["package"] == name), None)
         if installed is None:
             continue
-        action = _best_action(state, day, deployment, name, exposures, installed)
+        action = _best_action(state, day, deployment, ecosystem, name, exposures, installed)
         if action is not None:
             actions.append(action)
-    actions.sort(key=lambda row: (-row[0], row[1]["deployment_id"], row[1]["package"]))
+    actions.sort(key=lambda row: (-row[0], row[1]["deployment_id"],
+                                  row[1]["ecosystem"], row[1]["package"]))
     return [action for _, action in actions[:slots]]

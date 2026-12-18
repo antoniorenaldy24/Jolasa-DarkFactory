@@ -4,8 +4,8 @@ HEALTH: /health
 Build and start the service from this directory:
 
 ```sh
-docker build -t exposure-stage-1 .
-docker run --rm -p 8080:8080 -e PORT=8080 -v exposure-data:/data exposure-stage-1
+docker build -t exposure-stage-2 .
+docker run --rm -p 8080:8080 -e PORT=8080 -v exposure-data:/data exposure-stage-2
 ```
 
 The process listens on `0.0.0.0:$PORT` and stores its SQLite database in `/data`.

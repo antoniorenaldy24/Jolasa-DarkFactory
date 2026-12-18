@@ -126,7 +126,7 @@ class ServiceTests(unittest.TestCase):
         status, answer = self.call("POST", "/plans", self.ops, {"day": 0, "slots": 1})
         self.assertEqual(status, 201)
         self.assertEqual(answer["plan"]["upgrades"],
-                         [{"deployment_id": "d1", "package": "libz", "version": "1.2.0"}])
+                         [{"deployment_id": "d1", "ecosystem": "plain", "package": "libz", "version": "1.2.0"}])
         status, body = self.call("POST", "/plans", self.ops, {"day": 0, "slots": 1})
         self.assertEqual((status, body["error"]["code"]), (409, "already_planned"))
         status, answer = self.call("POST", "/deployments/d1/changes", self.ops,

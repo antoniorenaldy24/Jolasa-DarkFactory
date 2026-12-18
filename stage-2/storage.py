@@ -16,8 +16,8 @@ CREATE TABLE IF NOT EXISTS callers (
 );
 CREATE TABLE IF NOT EXISTS token_history (token TEXT PRIMARY KEY);
 CREATE TABLE IF NOT EXISTS releases (
-    package TEXT NOT NULL, version TEXT NOT NULL, day INTEGER NOT NULL,
-    PRIMARY KEY (package, version)
+    ecosystem TEXT NOT NULL, package TEXT NOT NULL, version TEXT NOT NULL, day TEXT NOT NULL,
+    PRIMARY KEY (ecosystem, package, version)
 );
 CREATE TABLE IF NOT EXISTS advisories (advisory_id TEXT PRIMARY KEY, data TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS exposures (
@@ -25,12 +25,22 @@ CREATE TABLE IF NOT EXISTS exposures (
     PRIMARY KEY (deployment_id, advisory_id)
 );
 CREATE TABLE IF NOT EXISTS plans (day TEXT PRIMARY KEY, data TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS yanks (
+    ecosystem TEXT NOT NULL, package TEXT NOT NULL, version TEXT NOT NULL, day TEXT NOT NULL,
+    PRIMARY KEY (ecosystem, package, version)
+);
+CREATE TABLE IF NOT EXISTS freezes (
+    deployment_id TEXT NOT NULL, from_day TEXT NOT NULL,
+    until_day TEXT NOT NULL, day TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS idempotency (
     caller_id TEXT NOT NULL, key TEXT NOT NULL, path TEXT NOT NULL,
     body TEXT NOT NULL, status INTEGER NOT NULL, response TEXT NOT NULL,
     PRIMARY KEY (caller_id, key)
 );
 """
+TABLES = ("teams", "deployments", "callers", "token_history", "releases", "advisories",
+          "exposures", "plans", "yanks", "freezes", "idempotency", "meta")
 
 
 def dump(value) -> str:
@@ -38,13 +48,35 @@ def dump(value) -> str:
 
 
 def encode_day(value: int) -> str:
-    """Keep arbitrarily large days exact even in SQLite's integer-typed columns."""
     return f"d{value}"
 
 
 def decode_day(value) -> int:
     text = str(value)
     return int(text[1:] if text.startswith("d") else text)
+
+
+def _empty() -> dict:
+    return {"high_day": 0, "teams": [], "deployments": [], "callers": [],
+            "token_history": [], "releases": [], "advisories": [], "exposures": [],
+            "plans": [], "yanks": [], "freezes": [], "idempotency": []}
+
+
+def _normalize(data: dict) -> dict:
+    """Add stage-2 defaults to documents produced by a stage-1 database."""
+    for deployment in data["deployments"]:
+        for row in deployment["packages"]:
+            row.setdefault("ecosystem", "plain")
+        deployment["packages"].sort(key=lambda row: (row["ecosystem"], row["package"]))
+    for name in ("advisories", "exposures"):
+        for row in data[name]:
+            row.setdefault("ecosystem", "plain")
+    for plan in data["plans"]:
+        for row in plan["upgrades"]:
+            row.setdefault("ecosystem", "plain")
+    data.setdefault("yanks", [])
+    data.setdefault("freezes", [])
+    return data
 
 
 class Store:
@@ -67,6 +99,16 @@ class Store:
                 self.db.execute("CREATE TABLE plans (day TEXT PRIMARY KEY, data TEXT NOT NULL)")
                 self.db.execute("INSERT INTO plans SELECT 'd' || day, data FROM plans_legacy")
                 self.db.execute("DROP TABLE plans_legacy")
+        release_columns = {row[1] for row in self.db.execute("PRAGMA table_info(releases)")}
+        if "ecosystem" not in release_columns:
+            with self.db:
+                self.db.execute("ALTER TABLE releases RENAME TO releases_legacy")
+                self.db.execute("""CREATE TABLE releases (
+                    ecosystem TEXT NOT NULL, package TEXT NOT NULL, version TEXT NOT NULL,
+                    day TEXT NOT NULL, PRIMARY KEY (ecosystem, package, version))""")
+                self.db.execute("INSERT INTO releases SELECT 'plain', package, version, day "
+                                "FROM releases_legacy")
+                self.db.execute("DROP TABLE releases_legacy")
         self.db.commit()
 
     def close(self) -> None:
@@ -75,10 +117,8 @@ class Store:
     def load(self) -> dict:
         row = self.db.execute("SELECT value FROM meta WHERE key='high_day'").fetchone()
         if row is None:
-            return {"high_day": 0, "teams": [], "deployments": [], "callers": [],
-                    "token_history": [], "releases": [], "advisories": [],
-                    "exposures": [], "plans": [], "idempotency": []}
-        return {
+            return _empty()
+        data = {
             "high_day": int(row[0]),
             "teams": [{"team_id": r[0], "token": r[1]} for r in
                       self.db.execute("SELECT team_id, token FROM teams")],
@@ -88,27 +128,34 @@ class Store:
                         for r in self.db.execute(
                             "SELECT token, caller_id, kind, team_id FROM callers")],
             "token_history": [r[0] for r in self.db.execute("SELECT token FROM token_history")],
-            "releases": [{"package": r[0], "version": r[1], "day": decode_day(r[2])} for r in
-                         self.db.execute("SELECT package, version, day FROM releases")],
+            "releases": [{"ecosystem": r[0], "package": r[1], "version": r[2],
+                          "day": decode_day(r[3])} for r in self.db.execute(
+                              "SELECT ecosystem, package, version, day FROM releases")],
             "advisories": [json.loads(r[0]) for r in
                            self.db.execute("SELECT data FROM advisories")],
             "exposures": [json.loads(r[0]) for r in
                           self.db.execute("SELECT data FROM exposures")],
             "plans": [json.loads(r[0]) for r in self.db.execute("SELECT data FROM plans")],
+            "yanks": [{"ecosystem": r[0], "package": r[1], "version": r[2],
+                       "day": decode_day(r[3])} for r in self.db.execute(
+                           "SELECT ecosystem, package, version, day FROM yanks")],
+            "freezes": [{"deployment_id": r[0], "from": decode_day(r[1]),
+                         "until": decode_day(r[2]), "day": decode_day(r[3])} for r in
+                        self.db.execute("SELECT deployment_id, from_day, until_day, day "
+                                        "FROM freezes")],
             "idempotency": [{"caller_id": r[0], "key": r[1], "path": r[2], "body": r[3],
                              "status": r[4], "response": json.loads(r[5])} for r in
                             self.db.execute("SELECT caller_id, key, path, body, status, response "
                                             "FROM idempotency")],
         }
+        return _normalize(data)
 
     def reset(self, data: dict) -> None:
         self._replace(data)
 
     def _replace(self, data: dict) -> None:
-        """Replace every table and the high-water mark in one durable transaction."""
         with self.db:
-            for table in ("teams", "deployments", "callers", "token_history", "releases",
-                          "advisories", "exposures", "plans", "idempotency", "meta"):
+            for table in TABLES:
                 self.db.execute(f"DELETE FROM {table}")
             self.db.executemany("INSERT INTO teams VALUES (?, ?)",
                                 [(r["team_id"], r["token"]) for r in data["teams"]])
@@ -119,8 +166,8 @@ class Store:
                                  for r in data["callers"]])
             self.db.executemany("INSERT INTO token_history VALUES (?)",
                                 [(value,) for value in data["token_history"]])
-            self.db.executemany("INSERT INTO releases VALUES (?, ?, ?)",
-                                [(r["package"], r["version"], encode_day(r["day"]))
+            self.db.executemany("INSERT INTO releases VALUES (?, ?, ?, ?)",
+                                [(r["ecosystem"], r["package"], r["version"], encode_day(r["day"]))
                                  for r in data["releases"]])
             self.db.executemany("INSERT INTO advisories VALUES (?, ?)",
                                 [(r["advisory_id"], dump(r)) for r in data["advisories"]])
@@ -129,16 +176,21 @@ class Store:
                                  for r in data["exposures"]])
             self.db.executemany("INSERT INTO plans VALUES (?, ?)",
                                 [(encode_day(r["day"]), dump(r)) for r in data["plans"]])
+            self.db.executemany("INSERT INTO yanks VALUES (?, ?, ?, ?)",
+                                [(r["ecosystem"], r["package"], r["version"], encode_day(r["day"]))
+                                 for r in data.get("yanks", [])])
+            self.db.executemany("INSERT INTO freezes VALUES (?, ?, ?, ?)",
+                                [(r["deployment_id"], encode_day(r["from"]),
+                                  encode_day(r["until"]), encode_day(r["day"]))
+                                 for r in data.get("freezes", [])])
             self.db.executemany("INSERT INTO idempotency VALUES (?, ?, ?, ?, ?, ?)",
                                 [(r["caller_id"], r["key"], r["path"], r["body"], r["status"],
                                   dump(r["response"])) for r in data["idempotency"]])
-            self.db.execute("INSERT INTO meta VALUES ('high_day', ?)",
-                            (str(data["high_day"]),))
+            self.db.execute("INSERT INTO meta VALUES ('high_day', ?)", (str(data["high_day"]),))
 
     def mutate(self, high_day: int, *, teams=(), deployments=(), releases=(), advisories=(),
-               exposures=(), remove_exposures=(), plans=(), callers=(), remove_callers=(),
-               history=()) -> None:
-        """Commit one logical mutation and its high-water mark atomically."""
+               exposures=(), remove_exposures=(), plans=(), yanks=(), freezes=(), callers=(),
+               remove_callers=(), history=()) -> None:
         with self.db:
             self.db.execute("INSERT OR REPLACE INTO meta VALUES ('high_day', ?)",
                             (str(high_day),))
@@ -146,8 +198,8 @@ class Store:
                                 [(r["team_id"], r["token"]) for r in teams])
             self.db.executemany("INSERT OR REPLACE INTO deployments VALUES (?, ?)",
                                 [(r["deployment_id"], dump(r)) for r in deployments])
-            self.db.executemany("INSERT OR REPLACE INTO releases VALUES (?, ?, ?)",
-                                [(r["package"], r["version"], encode_day(r["day"]))
+            self.db.executemany("INSERT OR REPLACE INTO releases VALUES (?, ?, ?, ?)",
+                                [(r["ecosystem"], r["package"], r["version"], encode_day(r["day"]))
                                  for r in releases])
             self.db.executemany("INSERT OR REPLACE INTO advisories VALUES (?, ?)",
                                 [(r["advisory_id"], dump(r)) for r in advisories])
@@ -158,6 +210,12 @@ class Store:
                                 list(remove_exposures))
             self.db.executemany("INSERT OR REPLACE INTO plans VALUES (?, ?)",
                                 [(encode_day(r["day"]), dump(r)) for r in plans])
+            self.db.executemany("INSERT OR REPLACE INTO yanks VALUES (?, ?, ?, ?)",
+                                [(r["ecosystem"], r["package"], r["version"], encode_day(r["day"]))
+                                 for r in yanks])
+            self.db.executemany("INSERT INTO freezes VALUES (?, ?, ?, ?)",
+                                [(r["deployment_id"], encode_day(r["from"]),
+                                  encode_day(r["until"]), encode_day(r["day"])) for r in freezes])
             self.db.executemany("DELETE FROM callers WHERE token=?",
                                 [(value,) for value in remove_callers])
             self.db.executemany("INSERT OR REPLACE INTO callers VALUES (?, ?, ?, ?)",
@@ -167,18 +225,15 @@ class Store:
                                 [(value,) for value in history])
 
     def save_response(self, row: dict) -> None:
-        """Persist a completed idempotent response before it is acknowledged."""
         with self.db:
             self.db.execute("INSERT INTO idempotency VALUES (?, ?, ?, ?, ?, ?)",
                             (row["caller_id"], row["key"], row["path"], row["body"],
                              row["status"], dump(row["response"])))
 
     def export(self) -> dict:
-        """Return all durable state for a service-owned transfer document."""
         return self.load()
 
     def import_data(self, data: dict) -> None:
-        """Atomically restore a state document that has already been validated."""
         self._replace(data)
 
 

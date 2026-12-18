@@ -14,13 +14,14 @@ def fix_by(opened_day: int, severity: int) -> int:
 def _desired(state, deployment: dict) -> dict[tuple[str, str], dict]:
     found = {}
     for installed in deployment["packages"]:
-        name, running = installed["package"], installed["version"]
-        for advisory_id in state.by_package.get(name, ()):
+        ecosystem, name = installed["ecosystem"], installed["package"]
+        running = installed["version"]
+        for advisory_id in state.by_package.get((ecosystem, name), ()):
             advisory = state.advisories[advisory_id]
-            if inside(running, advisory["ranges"]):
+            if inside(running, advisory["ranges"], ecosystem):
                 found[(deployment["deployment_id"], advisory_id)] = {
                     "deployment_id": deployment["deployment_id"], "advisory_id": advisory_id,
-                    "package": name, "version": running}
+                    "ecosystem": ecosystem, "package": name, "version": running}
     return found
 
 
@@ -32,7 +33,8 @@ def scan_changes(state, deployment: dict, day: int):
     upserts = []
     for key, row in desired.items():
         if key in old:
-            updated = {**old[key], "package": row["package"], "version": row["version"]}
+            updated = {**old[key], "ecosystem": row["ecosystem"],
+                       "package": row["package"], "version": row["version"]}
             if updated != old[key]:
                 upserts.append(updated)
         else:
@@ -45,17 +47,21 @@ def advisory_changes(state, advisory: dict, day: int) -> list[dict]:
     upserts = []
     for deployment in state.deployments.values():
         installed = next((row for row in deployment["packages"]
-                          if row["package"] == advisory["package"]), None)
-        if installed is None or not inside(installed["version"], advisory["ranges"]):
+                          if row["ecosystem"] == advisory["ecosystem"]
+                          and row["package"] == advisory["package"]), None)
+        if installed is None or not inside(installed["version"], advisory["ranges"],
+                                           advisory["ecosystem"]):
             continue
         key = (deployment["deployment_id"], advisory["advisory_id"])
         if key in state.exposures:
-            row = {**state.exposures[key], "version": installed["version"]}
+            row = {**state.exposures[key], "ecosystem": advisory["ecosystem"],
+                   "version": installed["version"]}
             if row != state.exposures[key]:
                 upserts.append(row)
         else:
             upserts.append({"deployment_id": deployment["deployment_id"],
                             "advisory_id": advisory["advisory_id"],
+                            "ecosystem": advisory["ecosystem"],
                             "package": advisory["package"], "version": installed["version"],
                             "opened_day": day,
                             "fix_by": fix_by(day, advisory["severity"])})
@@ -65,7 +71,7 @@ def advisory_changes(state, advisory: dict, day: int) -> list[dict]:
 def view(state, row: dict) -> dict:
     advisory = state.advisories[row["advisory_id"]]
     return {"deployment_id": row["deployment_id"], "advisory_id": row["advisory_id"],
-            "package": row["package"], "version": row["version"],
+            "ecosystem": row["ecosystem"], "package": row["package"], "version": row["version"],
             "opened_day": row["opened_day"], "fix_by": row["fix_by"],
             "exploited": advisory["exploited_day"] is not None,
             "overdue": state.high_day > row["fix_by"]}

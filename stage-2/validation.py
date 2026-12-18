@@ -1,17 +1,14 @@
 """Strict JSON and domain-value validation for the HTTP contract."""
 from __future__ import annotations
 
-import functools
 import json
 import re
 
 from errors import ApiError, validation
+from versions import ECOSYSTEMS, order
 
 PACKAGE = re.compile(r"[a-z0-9][a-z0-9-]{0,63}")
 ID = re.compile(r"[A-Za-z0-9_.:-]{1,64}")
-VERSION = re.compile(
-    r"(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})"
-)
 
 
 def _pairs(pairs):
@@ -64,18 +61,19 @@ def package(value) -> str:
     return value
 
 
-def version(value) -> tuple[int, int, int]:
+def ecosystem(value) -> str:
+    if not isinstance(value, str) or value not in ECOSYSTEMS:
+        raise validation("invalid ecosystem")
+    return value
+
+
+def version(value, ecosystem_name: str = "plain") -> tuple:
     if not isinstance(value, str):
         raise validation("invalid version")
-    return _parsed_version(value)
-
-
-@functools.lru_cache(maxsize=None)
-def _parsed_version(value: str) -> tuple[int, int, int]:
-    found = VERSION.fullmatch(value)
-    if not found:
-        raise validation("invalid version")
-    return tuple(int(part) for part in found.groups())
+    try:
+        return order(ecosystem_name, value)
+    except ValueError as exc:
+        raise validation("invalid version") from exc
 
 
 def windows(value) -> list[int]:
@@ -148,35 +146,40 @@ def validate_reset(body: dict) -> dict:
 
 
 def validate_release(body: dict) -> dict:
-    fields(body, {"package", "version", "day"}, {"package", "version", "day"})
+    fields(body, {"ecosystem", "package", "version", "day"}, {"package", "version", "day"})
+    ecosystem_name = ecosystem(body.get("ecosystem", "plain"))
     package(body["package"])
-    version(body["version"])
-    return {"package": body["package"], "version": body["version"], "day": day(body)}
+    version(body["version"], ecosystem_name)
+    return {"ecosystem": ecosystem_name, "package": body["package"],
+            "version": body["version"], "day": day(body)}
 
 
-def _range(value) -> dict:
+def _range(value, ecosystem_name: str) -> dict:
     if not isinstance(value, dict):
         raise validation("invalid range")
     fields(value, {"introduced", "fixed"}, {"introduced", "fixed"})
     introduced, fixed = value["introduced"], value["fixed"]
     if introduced is not None:
-        version(introduced)
+        version(introduced, ecosystem_name)
     if fixed is not None:
-        version(fixed)
-    if introduced is not None and fixed is not None and version(introduced) >= version(fixed):
+        version(fixed, ecosystem_name)
+    if introduced is not None and fixed is not None and \
+            version(introduced, ecosystem_name) >= version(fixed, ecosystem_name):
         raise validation("introduced must be older than fixed")
     return {"introduced": introduced, "fixed": fixed}
 
 
 def validate_advisory(body: dict) -> dict:
-    allowed = {"advisory_id", "package", "ranges", "severity", "likelihood", "day"}
-    fields(body, allowed, allowed)
+    allowed = {"advisory_id", "ecosystem", "package", "ranges", "severity", "likelihood", "day"}
+    fields(body, allowed, allowed - {"ecosystem"})
     identifier(body["advisory_id"], "advisory_id")
+    ecosystem_name = ecosystem(body.get("ecosystem", "plain"))
     package(body["package"])
     if not isinstance(body["ranges"], list) or not 1 <= len(body["ranges"]) <= 10:
         raise validation("ranges must contain one to ten ranges")
-    return {"advisory_id": body["advisory_id"], "package": body["package"],
-            "ranges": [_range(row) for row in body["ranges"]],
+    return {"advisory_id": body["advisory_id"], "ecosystem": ecosystem_name,
+            "package": body["package"],
+            "ranges": [_range(row, ecosystem_name) for row in body["ranges"]],
             "severity": integer(body["severity"], 0, 100),
             "likelihood": integer(body["likelihood"], 0, 1000), "day": day(body)}
 
@@ -189,15 +192,38 @@ def validate_scan(body: dict) -> dict:
     for row in body["packages"]:
         if not isinstance(row, dict):
             raise validation("invalid installed package")
-        fields(row, {"package", "version"}, {"package", "version"})
+        fields(row, {"ecosystem", "package", "version"}, {"package", "version"})
+        ecosystem_name = ecosystem(row.get("ecosystem", "plain"))
         name = package(row["package"])
-        version(row["version"])
-        if name in seen:
+        version(row["version"], ecosystem_name)
+        identity = (ecosystem_name, name)
+        if identity in seen:
             raise validation("a package may appear only once")
-        seen.add(name)
-        result.append({"package": name, "version": row["version"]})
-    result.sort(key=lambda row: row["package"])
+        seen.add(identity)
+        result.append({"ecosystem": ecosystem_name, "package": name,
+                       "version": row["version"]})
+    result.sort(key=lambda row: (row["ecosystem"], row["package"]))
     return {"day": day(body), "packages": result}
+
+
+def validate_yank(body: dict) -> dict:
+    fields(body, {"ecosystem", "package", "version", "day"}, {"package", "version", "day"})
+    ecosystem_name = ecosystem(body.get("ecosystem", "plain"))
+    package(body["package"])
+    version(body["version"], ecosystem_name)
+    return {"ecosystem": ecosystem_name, "package": body["package"],
+            "version": body["version"], "day": day(body)}
+
+
+def validate_freeze(body: dict) -> dict:
+    names = {"deployment_id", "from", "until", "day"}
+    fields(body, names, names)
+    result = {"deployment_id": identifier(body["deployment_id"], "deployment_id"),
+              "from": integer(body["from"], 0), "until": integer(body["until"], 0),
+              "day": day(body)}
+    if result["from"] < result["day"] or result["until"] < result["from"]:
+        raise validation("freeze days must satisfy day <= from <= until")
+    return result
 
 
 def validate_change(body: dict) -> dict:
@@ -236,13 +262,13 @@ def validate_token_request(body: dict) -> dict:
     return result
 
 
-def inside(value: str, ranges: list[dict]) -> bool:
+def inside(value: str, ranges: list[dict], ecosystem_name: str = "plain") -> bool:
     """Membership is inclusive at introduced and exclusive at fixed."""
-    at = version(value)
+    at = version(value, ecosystem_name)
     for row in ranges:
-        if row["introduced"] is not None and at < version(row["introduced"]):
+        if row["introduced"] is not None and at < version(row["introduced"], ecosystem_name):
             continue
-        if row["fixed"] is not None and at >= version(row["fixed"]):
+        if row["fixed"] is not None and at >= version(row["fixed"], ecosystem_name):
             continue
         return True
     return False
