@@ -13,7 +13,7 @@
     "/summary"
   ],
   "ui_paths": [],
-  "current": "WO-SCORE-2",
+  "current": "WO-SCORE-3",
   "n_wo_initial": 8,
   "icap": 16,
   "interventions": 9,
@@ -27,7 +27,7 @@
     "REQ-41",
     "REQ-42"
   ],
-  "last_accepted_sha": "3cf64527bcb8a11100e3d93e754e03f7272c6951",
+  "last_accepted_sha": "6a809705491547615cf19bb32ffd7e58d75fcc05",
   "stage_init_sha": null,
   "dispatch_message_id": "7531d419-f796-45c5-bb02-092b42f9e4ab",
   "stage_opened_at": 1797530751.437,
@@ -51,7 +51,8 @@
     "WO-07",
     "WO-08",
     "WO-SCORE-1",
-    "WO-SCORE-2"
+    "WO-SCORE-2",
+    "WO-SCORE-3"
   ],
   "wo": {
     "WO-01": {
@@ -413,6 +414,60 @@
         "REQ-44",
         "REQ-45"
       ],
+      "status": "ACCEPTED",
+      "restore": "keep",
+      "accepted_sha": "6a809705491547615cf19bb32ffd7e58d75fcc05",
+      "parent": null,
+      "mutation": "ok"
+    },
+    "WO-SCORE-3": {
+      "reqs": [
+        "REQ-01",
+        "REQ-02",
+        "REQ-03",
+        "REQ-04",
+        "REQ-05",
+        "REQ-06",
+        "REQ-07",
+        "REQ-08",
+        "REQ-09",
+        "REQ-10",
+        "REQ-11",
+        "REQ-12",
+        "REQ-13",
+        "REQ-14",
+        "REQ-15",
+        "REQ-16",
+        "REQ-17",
+        "REQ-18",
+        "REQ-19",
+        "REQ-20",
+        "REQ-21",
+        "REQ-22",
+        "REQ-23",
+        "REQ-24",
+        "REQ-25",
+        "REQ-26",
+        "REQ-27",
+        "REQ-28",
+        "REQ-29",
+        "REQ-30",
+        "REQ-31",
+        "REQ-32",
+        "REQ-33",
+        "REQ-34",
+        "REQ-35",
+        "REQ-36",
+        "REQ-37",
+        "REQ-38",
+        "REQ-39",
+        "REQ-40",
+        "REQ-41",
+        "REQ-42",
+        "REQ-43",
+        "REQ-44",
+        "REQ-45"
+      ],
       "status": "IN_PROGRESS",
       "restore": "keep",
       "accepted_sha": null,
@@ -455,17 +510,22 @@
   },
   "score": {
     "phase": "RUNNING",
-    "k": 2,
+    "k": 3,
     "cap": 3,
-    "best_sha": "3cf64527bcb8a11100e3d93e754e03f7272c6951",
-    "best_tree": "cf05375814b9ddebbfa50d8de989b11ff0a75620",
-    "best_value": -113544.0,
+    "best_sha": "6a809705491547615cf19bb32ffd7e58d75fcc05",
+    "best_tree": "8211bc2fe759905c971f96bc45c8e03d0f4aef93",
+    "best_value": -108670.0,
     "bench_tree": "09b90ff5ce738935303f16cbabbd1ccc496cb08c",
     "history": [
       {
         "k": 1,
         "outcome": "NO_GAIN",
         "value": -113544.0
+      },
+      {
+        "k": 2,
+        "outcome": "IMPROVED",
+        "value": -108670.0
       }
     ]
   }
