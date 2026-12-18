@@ -1,0 +1,175 @@
+{
+  "attempt": 1,
+  "commit_sha": "6a9023d28f41d85075d6181a870343dc74d34cb9",
+  "exit_codes": {
+    "airgap_boot": 0,
+    "diff_audit": 0,
+    "docker_build": 0,
+    "isolated_suite": 1,
+    "mutation_smoke": null,
+    "sla_probe": null,
+    "static_scan": 0
+  },
+  "gate_sha256": "bf97ece56e630c472cabfdc565954e1241a954c13af0cc5721f43a9d40e7c2ad",
+  "hmac": null,
+  "key": "S4/WO-01/A1/VERIFY",
+  "metrics": {
+    "durations_s": {
+      "airgap_boot": 1.935,
+      "diff_audit": 0.119,
+      "docker_build": 2.883,
+      "isolated_suite": 31.591,
+      "static_scan": 0.072
+    },
+    "failing_ids": [
+      "verification.stage-1.test_wo02::test_req16_validation_order_first_failure_wins",
+      "verification.stage-4.test_wo01::test_req41_new_mutations_idempotency_keys_replays_rotation_stale_restart",
+      "verification.stage-4.test_wo01::test_req68_acceptance_creation_roles_validation_idempotency_and_restart"
+    ],
+    "failing_reqs": [
+      "REQ-16",
+      "REQ-41",
+      "REQ-68"
+    ],
+    "failing_tests_by_req": {
+      "REQ-16": [
+        "verification/stage-1/test_wo02.py::test_req16_validation_order_first_failure_wins"
+      ],
+      "REQ-41": [
+        "verification/stage-4/test_wo01.py::test_req41_new_mutations_idempotency_keys_replays_rotation_stale_restart"
+      ],
+      "REQ-68": [
+        "verification/stage-4/test_wo01.py::test_req68_acceptance_creation_roles_validation_idempotency_and_restart"
+      ]
+    },
+    "mutant_details": {},
+    "mutants": {},
+    "mutation": "ok",
+    "organizer_checks_ok": true,
+    "requests_by_failing_test": {
+      "verification.stage-1.test_wo02::test_req16_validation_order_first_failure_wins": 16,
+      "verification.stage-4.test_wo01::test_req41_new_mutations_idempotency_keys_replays_rotation_stale_restart": 28,
+      "verification.stage-4.test_wo01::test_req68_acceptance_creation_roles_validation_idempotency_and_restart": 11
+    },
+    "requests_seen": 227,
+    "sla": {
+      "concurrency": 50,
+      "flaky_first": false,
+      "limit_s": 1.0,
+      "paths": [
+        "/exposures",
+        "/summary"
+      ],
+      "runs": [],
+      "skip_reason": "suite_failed",
+      "source": "state",
+      "status": "SKIPPED"
+    },
+    "structured_failures": [
+      {
+        "exc_class": "AssertionError",
+        "excerpt": "verification/stage-1/test_wo02.py:592: in test_req16_validation_order_first_failure_wins\n    assert err_code(scan_stale_vs_state) \u003d\u003d \"stale_time\"\nE   AssertionError: assert 'unknown_release' \u003d\u003d 'stale_time'\nE     \nE     - stale_time\nE     + unknown_release",
+        "has_test_frame": true,
+        "kind": "failure",
+        "message": "AssertionError: assert 'unknown_release' \u003d\u003d 'stale_time'\n  \n  - stale_time\n  + unknown_release",
+        "nodeid": "verification.stage-1.test_wo02::test_req16_validation_order_first_failure_wins",
+        "test_frames": [
+          "verification/stage-1/test_wo02.py:592"
+        ]
+      },
+      {
+        "exc_class": "AssertionError",
+        "excerpt": "verification/stage-4/test_wo01.py:502: in test_req41_new_mutations_idempotency_keys_replays_rotation_stale_restart\n    assert ac_path.status_code \u003d\u003d 409\nE   assert 200 \u003d\u003d 409\nE    +  where 200 \u003d <Response [200]>.status_code",
+        "has_test_frame": true,
+        "kind": "failure",
+        "message": "assert 200 \u003d\u003d 409\n +  where 200 \u003d <Response [200]>.status_code",
+        "nodeid": "verification.stage-4.test_wo01::test_req41_new_mutations_idempotency_keys_replays_rotation_stale_restart",
+        "test_frames": [
+          "verification/stage-4/test_wo01.py:502"
+        ]
+      },
+      {
+        "exc_class": "AssertionError",
+        "excerpt": "verification/stage-4/test_wo01.py:767: in test_req68_acceptance_creation_roles_validation_idempotency_and_restart\n    assert cross_path.status_code \u003d\u003d 409\nE   assert 403 \u003d\u003d 409\nE    +  where 403 \u003d <Response [403]>.status_code",
+        "has_test_frame": true,
+        "kind": "failure",
+        "message": "assert 403 \u003d\u003d 409\n +  where 403 \u003d <Response [403]>.status_code",
+        "nodeid": "verification.stage-4.test_wo01::test_req68_acceptance_creation_roles_validation_idempotency_and_restart",
+        "test_frames": [
+          "verification/stage-4/test_wo01.py:767"
+        ]
+      }
+    ],
+    "tests_failed": 3,
+    "tests_total": 61
+  },
+  "reason": "NONE",
+  "route": "REPAIR",
+  "run_id": "gate-695df7204d-t1",
+  "schema": "df.receipt/1.2",
+  "scope": [
+    "REQ-01",
+    "REQ-04",
+    "REQ-07",
+    "REQ-08",
+    "REQ-10",
+    "REQ-11",
+    "REQ-12",
+    "REQ-13",
+    "REQ-14",
+    "REQ-15",
+    "REQ-16",
+    "REQ-17",
+    "REQ-18",
+    "REQ-19",
+    "REQ-21",
+    "REQ-22",
+    "REQ-23",
+    "REQ-24",
+    "REQ-25",
+    "REQ-30",
+    "REQ-31",
+    "REQ-33",
+    "REQ-34",
+    "REQ-36",
+    "REQ-40",
+    "REQ-42",
+    "REQ-43",
+    "REQ-46",
+    "REQ-47",
+    "REQ-48",
+    "REQ-49",
+    "REQ-50",
+    "REQ-51",
+    "REQ-52",
+    "REQ-53",
+    "REQ-54",
+    "REQ-55",
+    "REQ-56",
+    "REQ-57",
+    "REQ-58",
+    "REQ-59",
+    "REQ-60",
+    "REQ-61",
+    "REQ-62",
+    "REQ-63",
+    "REQ-64",
+    "REQ-09",
+    "REQ-20",
+    "REQ-26",
+    "REQ-27",
+    "REQ-28",
+    "REQ-41",
+    "REQ-65",
+    "REQ-66",
+    "REQ-68"
+  ],
+  "scope_hash": "51d9dcec48e25f5c",
+  "signature": "c62b901fbe4d80ec",
+  "stage": 4,
+  "tests_sha256": "547050faf3f493d1625deec0e61f1a88719e7dd23b57b3aff172fb6150841a8b",
+  "tests_source": "HEAD",
+  "tree_sha": "c6922d8fdf69785a686d06f9113673afd5e6fdd9",
+  "verdict": "REJECT",
+  "work_order": "WO-01"
+}
