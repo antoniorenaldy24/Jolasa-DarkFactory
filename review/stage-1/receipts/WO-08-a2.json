@@ -1,0 +1,131 @@
+{
+  "attempt": 2,
+  "commit_sha": "89d8835115a46560b644b0cd9a4a133b41736308",
+  "exit_codes": {
+    "airgap_boot": 0,
+    "diff_audit": 0,
+    "docker_build": 0,
+    "isolated_suite": 1,
+    "mutation_smoke": null,
+    "sla_probe": null,
+    "static_scan": 0
+  },
+  "gate_sha256": "bf97ece56e630c472cabfdc565954e1241a954c13af0cc5721f43a9d40e7c2ad",
+  "hmac": null,
+  "key": "S1/WO-08/A2/VERIFY",
+  "metrics": {
+    "durations_s": {
+      "airgap_boot": 2.102,
+      "diff_audit": 0.181,
+      "docker_build": 16.291,
+      "isolated_suite": 31.431,
+      "static_scan": 0.028
+    },
+    "failing_ids": [
+      "verification.stage-1.test_wo08::test_req45_planner_beats_starting_policy_on_quarter_loss"
+    ],
+    "failing_reqs": [
+      "REQ-45"
+    ],
+    "failing_tests_by_req": {
+      "REQ-45": [
+        "verification/stage-1/test_wo08.py::test_req45_planner_beats_starting_policy_on_quarter_loss"
+      ]
+    },
+    "mutant_details": {},
+    "mutants": {},
+    "mutation": "ok",
+    "organizer_checks_ok": true,
+    "requests_by_failing_test": {
+      "verification.stage-1.test_wo08::test_req45_planner_beats_starting_policy_on_quarter_loss": 68
+    },
+    "requests_seen": 4020,
+    "sla": {
+      "concurrency": 50,
+      "flaky_first": false,
+      "limit_s": 1.0,
+      "paths": [
+        "/exposures",
+        "/summary"
+      ],
+      "runs": [],
+      "skip_reason": "suite_failed",
+      "source": "state",
+      "status": "SKIPPED"
+    },
+    "structured_failures": [
+      {
+        "exc_class": "AssertionError",
+        "excerpt": "verification/stage-1/test_wo08.py:433: in test_req45_planner_beats_starting_policy_on_quarter_loss\n    assert service_loss < policy_loss, (name, service_loss, policy_loss, daily)\nE   AssertionError: ('upgrade_opens_exposure', 475, 475, [475, 0, 0])\nE   assert 475 < 475",
+        "has_test_frame": true,
+        "kind": "failure",
+        "message": "AssertionError: ('upgrade_opens_exposure', 475, 475, [475, 0, 0])\nassert 475 < 475",
+        "nodeid": "verification.stage-1.test_wo08::test_req45_planner_beats_starting_policy_on_quarter_loss",
+        "test_frames": [
+          "verification/stage-1/test_wo08.py:433"
+        ]
+      }
+    ],
+    "tests_failed": 1,
+    "tests_total": 46
+  },
+  "reason": "NONE",
+  "route": "REPAIR",
+  "run_id": "gate-c1d8a4795a-t1",
+  "schema": "df.receipt/1.2",
+  "scope": [
+    "REQ-44",
+    "REQ-09",
+    "REQ-11",
+    "REQ-14",
+    "REQ-17",
+    "REQ-19",
+    "REQ-22",
+    "REQ-25",
+    "REQ-26",
+    "REQ-27",
+    "REQ-28",
+    "REQ-30",
+    "REQ-36",
+    "REQ-01",
+    "REQ-02",
+    "REQ-03",
+    "REQ-07",
+    "REQ-08",
+    "REQ-10",
+    "REQ-12",
+    "REQ-13",
+    "REQ-15",
+    "REQ-16",
+    "REQ-23",
+    "REQ-24",
+    "REQ-06",
+    "REQ-18",
+    "REQ-20",
+    "REQ-21",
+    "REQ-29",
+    "REQ-31",
+    "REQ-32",
+    "REQ-33",
+    "REQ-34",
+    "REQ-35",
+    "REQ-04",
+    "REQ-05",
+    "REQ-37",
+    "REQ-38",
+    "REQ-39",
+    "REQ-40",
+    "REQ-41",
+    "REQ-42",
+    "REQ-43",
+    "REQ-45"
+  ],
+  "scope_hash": "2d85cea64172f1f8",
+  "signature": "ee5e262be837cd99",
+  "stage": 1,
+  "tests_sha256": "6dd0afc5b57129c5c566aa6429e289ad8f57fa3617cafd2730bcf380af70017e",
+  "tests_source": "HEAD",
+  "tree_sha": "f97bfecdcd0db95ad45e5806b39df59cd777103e",
+  "verdict": "REJECT",
+  "work_order": "WO-08"
+}

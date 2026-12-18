@@ -2,7 +2,7 @@
   "schema": "df.review/1.2",
   "stage": 1,
   "cap": 24,
-  "repairs_sent": 13,
+  "repairs_sent": 14,
   "tests_version": 10,
   "tests_sha256": "6dd0afc5b57129c5c566aa6429e289ad8f57fa3617cafd2730bcf380af70017e",
   "rejected": [
@@ -95,6 +95,11 @@
       "tree": "ac7313f376bd8a75f11149cf483923f2f0353673",
       "tests": "6dd0afc5b57129c5c566aa6429e289ad8f57fa3617cafd2730bcf380af70017e",
       "scope": "2d85cea64172f1f8"
+    },
+    {
+      "tree": "f97bfecdcd0db95ad45e5806b39df59cd777103e",
+      "tests": "6dd0afc5b57129c5c566aa6429e289ad8f57fa3617cafd2730bcf380af70017e",
+      "scope": "2d85cea64172f1f8"
     }
   ],
   "signatures": {
@@ -180,13 +185,13 @@
       "wo": "WO-06"
     },
     "WO-08": {
-      "k": 1,
-      "sig": "b7e9867b503461da",
+      "k": 2,
+      "sig": "ee5e262be837cd99",
       "n_failed": 1
     },
     "lineage:WO-08": {
-      "k": 1,
-      "sig": "b7e9867b503461da",
+      "k": 2,
+      "sig": "ee5e262be837cd99",
       "n_failed": 1,
       "wo": "WO-08"
     }
@@ -216,6 +221,7 @@
     "review/stage-1/WO-06-a1.md",
     "review/stage-1/WO-06.r1a-a1.md",
     "review/stage-1/WO-07-a1.md",
-    "review/stage-1/WO-08-a1.md"
+    "review/stage-1/WO-08-a1.md",
+    "review/stage-1/WO-08-a2.md"
   ]
 }
