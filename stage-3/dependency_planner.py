@@ -119,29 +119,33 @@ def _find_set(state, slots: int, upgrades: list[dict], entry: dict, used: set,
         chosen = {key: target["version"]}
         seen.add(signature(chosen))
         queue.append(chosen)
-    index = 0
-    while index < len(queue) and index < 5000:
-        chosen = queue[index]
-        index += 1
-        additions = extra(chosen)
-        if _cost(upgrades + additions) > slots:
-            continue
-        problem = requirement_problem(state, deployment, upgrades + additions)
-        if problem is None:
-            return additions
-        holder, dependency, requirement = problem
-        options = []
-        if dependency not in chosen:
-            options.extend((dependency, row) for row in newer(dependency)
-                           if inside(row["version"], [requirement["range"]], dependency[0]))
-        if holder not in chosen:
-            options.extend((holder, row) for row in newer(holder))
-        for option, target in options:
-            following = {**chosen, option: target["version"]}
-            marker = signature(following)
-            if marker not in seen:
-                seen.add(marker)
-                queue.append(following)
+    processed = 0
+    while queue and processed < 5000:
+        next_queue = []
+        for chosen in queue:
+            processed += 1
+            if processed > 5000:
+                break
+            additions = extra(chosen)
+            if _cost(upgrades + additions) > slots:
+                continue
+            problem = requirement_problem(state, deployment, upgrades + additions)
+            if problem is None:
+                return additions
+            holder, dependency, requirement = problem
+            options = []
+            if dependency not in chosen:
+                options.extend((dependency, row) for row in newer(dependency)
+                               if inside(row["version"], [requirement["range"]], dependency[0]))
+            if holder not in chosen:
+                options.extend((holder, row) for row in newer(holder))
+            for option, target in options:
+                following = {**chosen, option: target["version"]}
+                marker = signature(following)
+                if marker not in seen:
+                    seen.add(marker)
+                    next_queue.append(following)
+        queue = next_queue
     return None
 
 
@@ -188,8 +192,17 @@ def _optimized_upgrades(state, day: int, slots: int, entries: list[dict]) -> lis
     for candidate in desired:
         deployment_id = candidate["deployment_id"]
         key = (candidate["ecosystem"], candidate["package"])
+        identity = _identity(deployment_id, key)
+        source = next((row for row in entries
+                       if _identity(row["deployment"]["deployment_id"], row["key"]) == identity
+                       and any(target["version"] == candidate["version"]
+                               for target in row["closing"])), None)
+        closing = [{"version": candidate["version"]}]
+        if source is not None:
+            closing.extend(row for row in source["closing"]
+                           if row["version"] != candidate["version"])
         entry = {"deployment": state.deployments[deployment_id], "key": key,
-                 "closing": [{"version": candidate["version"]}]}
+                 "closing": closing}
         additions = _find_set(state, slots, upgrades, entry, used, preferred)
         if additions:
             upgrades.extend(additions)

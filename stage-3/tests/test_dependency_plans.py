@@ -215,6 +215,47 @@ class DependencyPlanTests(unittest.TestCase):
         upgrades = starting_plan(self.state, 0, 3)
         self.assertEqual({(row["package"], row["version"]) for row in upgrades},
                          {("libz", "2.0.0"), ("api", "3.0.0")})
+    def test_individual_walk_skips_ineligible_older_target(self):
+        for value in ("1.0.0", "2.0.0"):
+            self.release("lib", value)
+        self.release("app", "1.0.0", [{"package": "lib", "range": {
+            "introduced": "1.0.0", "fixed": "2.0.0"}}])
+        self.release("app", "1.1.0", [{"package": "lib", "range": {
+            "introduced": "2.0.0", "fixed": "3.0.0"}}])
+        self.release("app", "1.2.0", [{"package": "lib", "range": {
+            "introduced": "1.0.0", "fixed": "2.0.0"}}])
+        self.advisory(package="app", fixed="1.1.0")
+        self.scan([("plain", "app", "1.0.0"), ("plain", "lib", "1.0.0")], day=0)
+
+        expected = {("app", "1.2.0")}
+        self.assertEqual({(row["package"], row["version"])
+                          for row in starting_plan(self.state, 0, 3)}, expected)
+        self.assertEqual({(row["package"], row["version"])
+                          for row in make_plan(self.state, 0, 3)}, expected)
+
+    def test_coordinated_fallback_uses_fewest_upgrades_across_targets(self):
+        for package in ("lib", "mid"):
+            for value in ("1.0.0", "2.0.0"):
+                self.release(package, value)
+        self.release("app", "1.0.0", [
+            {"package": "lib", "range": {"introduced": "1.0.0", "fixed": "2.0.0"}},
+            {"package": "mid", "range": {"introduced": "1.0.0", "fixed": "2.0.0"}},
+        ])
+        self.release("app", "1.1.0", [
+            {"package": "lib", "range": {"introduced": "2.0.0", "fixed": "3.0.0"}},
+            {"package": "mid", "range": {"introduced": "2.0.0", "fixed": "3.0.0"}},
+        ])
+        self.release("app", "1.2.0", [{"package": "lib", "range": {
+            "introduced": "2.0.0", "fixed": "3.0.0"}}])
+        self.advisory(package="app", fixed="1.1.0")
+        self.scan([("plain", "app", "1.0.0"), ("plain", "lib", "1.0.0"),
+                   ("plain", "mid", "1.0.0")], day=0)
+
+        expected = {("app", "1.2.0"), ("lib", "2.0.0")}
+        self.assertEqual({(row["package"], row["version"])
+                          for row in starting_plan(self.state, 0, 3)}, expected)
+        self.assertEqual({(row["package"], row["version"])
+                          for row in make_plan(self.state, 0, 3)}, expected)
 
 
 if __name__ == "__main__":
