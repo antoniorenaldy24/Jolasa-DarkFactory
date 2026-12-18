@@ -15,7 +15,7 @@
   "ui_paths": [
     "/dashboard"
   ],
-  "current": "WO-SCORE-2",
+  "current": "WO-SCORE-3",
   "n_wo_initial": 6,
   "icap": 12,
   "interventions": 6,
@@ -78,7 +78,7 @@
   "retest_reqs": [
     "REQ-44"
   ],
-  "last_accepted_sha": "d47ca0438b23ac271ba06d74b1bee1f0172b1845",
+  "last_accepted_sha": "36691b157be85af877f82b91bfa287f17e44e925",
   "stage_init_sha": "db05dd80a217f5303bb5007ed3762beb71346920",
   "dispatch_message_id": "queue-stage-2",
   "stage_opened_at": 1797590083.612,
@@ -97,7 +97,8 @@
     "WO-05",
     "WO-06",
     "WO-SCORE-1",
-    "WO-SCORE-2"
+    "WO-SCORE-2",
+    "WO-SCORE-3"
   ],
   "wo": {
     "WO-01": {
@@ -408,6 +409,78 @@
         "REQ-42",
         "REQ-43"
       ],
+      "status": "ACCEPTED",
+      "restore": "keep",
+      "accepted_sha": "36691b157be85af877f82b91bfa287f17e44e925",
+      "parent": null,
+      "mutation": "ok"
+    },
+    "WO-SCORE-3": {
+      "reqs": [
+        "REQ-46",
+        "REQ-47",
+        "REQ-11",
+        "REQ-48",
+        "REQ-49",
+        "REQ-50",
+        "REQ-51",
+        "REQ-52",
+        "REQ-53",
+        "REQ-29",
+        "REQ-35",
+        "REQ-04",
+        "REQ-05",
+        "REQ-54",
+        "REQ-55",
+        "REQ-56",
+        "REQ-57",
+        "REQ-44",
+        "REQ-58",
+        "REQ-59",
+        "REQ-60",
+        "REQ-61",
+        "REQ-62",
+        "REQ-63",
+        "REQ-45",
+        "REQ-01",
+        "REQ-02",
+        "REQ-03",
+        "REQ-06",
+        "REQ-07",
+        "REQ-08",
+        "REQ-09",
+        "REQ-10",
+        "REQ-12",
+        "REQ-13",
+        "REQ-14",
+        "REQ-15",
+        "REQ-16",
+        "REQ-17",
+        "REQ-18",
+        "REQ-19",
+        "REQ-20",
+        "REQ-21",
+        "REQ-22",
+        "REQ-23",
+        "REQ-24",
+        "REQ-25",
+        "REQ-26",
+        "REQ-27",
+        "REQ-28",
+        "REQ-30",
+        "REQ-31",
+        "REQ-32",
+        "REQ-33",
+        "REQ-34",
+        "REQ-36",
+        "REQ-37",
+        "REQ-38",
+        "REQ-39",
+        "REQ-40",
+        "REQ-41",
+        "REQ-42",
+        "REQ-43"
+      ],
       "status": "IN_PROGRESS",
       "restore": "keep",
       "accepted_sha": null,
@@ -443,17 +516,22 @@
   },
   "score": {
     "phase": "RUNNING",
-    "k": 2,
+    "k": 3,
     "cap": 3,
-    "best_sha": "d47ca0438b23ac271ba06d74b1bee1f0172b1845",
-    "best_tree": "ea29cab273964ae784f0a6b3d2044e89bb867cf3",
-    "best_value": -145288.0,
+    "best_sha": "36691b157be85af877f82b91bfa287f17e44e925",
+    "best_tree": "d76902135b5361a9328038183e6457c0f853fc97",
+    "best_value": -142420.0,
     "bench_tree": "6e0eed23af7c41077ac5d1c975e07dc2ca9bcbe3",
     "history": [
       {
         "k": 1,
         "outcome": "IMPROVED",
         "value": -145288.0
+      },
+      {
+        "k": 2,
+        "outcome": "IMPROVED",
+        "value": -142420.0
       }
     ]
   }
