@@ -115,6 +115,60 @@ class DependencyOptimizationTests(unittest.TestCase):
         self.assertEqual(self.loss(optimized), 0)
         self.assertEqual({(row["package"], row["version"]) for row in optimized},
                          {("app", "1.1.0"), ("lib", "2.1.0")})
+    def test_search_prefers_two_smaller_gains_over_one_crowding_set(self):
+        self.assertEqual(self.call("POST", "/_test/reset", body={
+            "teams": [{"team_id": "t1", "token": self.tokens["team"]}],
+            "deployments": [
+                {"deployment_id": deployment_id, "team_id": "t1", "criticality": 1,
+                 "windows": list(range(7))} for deployment_id in ("d1", "d2", "d3")
+            ],
+            "feed_token": self.tokens["feed"], "scanner_token": self.tokens["scanner"],
+            "ops_token": self.tokens["ops"],
+        })[0], 204)
+        for value in ("1.0.0", "2.0.0"):
+            self.release("lib", value)
+            self.release("b", value)
+            self.release("c", value)
+        self.release("app", "1.0.0", [("lib", None, "2.0.0")])
+        self.release("app", "2.0.0", [("lib", "2.0.0", None)])
+        self.advisory("A", "lib", "2.0.0", 100)
+        self.advisory("B", "b", "2.0.0", 60)
+        self.advisory("C", "c", "2.0.0", 60)
+        self.scan("d1", (("app", "1.0.0"), ("lib", "1.0.0")))
+        self.scan("d2", (("b", "1.0.0"),))
+        self.scan("d3", (("c", "1.0.0"),))
+
+        baseline = starting_plan(self.state, 1, 2)
+        optimized = make_plan(self.state, 1, 2)
+        from dependency_optimizer import _candidates, _greedy_selection
+        from dependency_planner import _entries
+        candidates = _candidates(self.state, 2, _entries(self.state, 1))
+        greedy = _greedy_selection(self.state, 1, 2, candidates)
+        self.assertEqual(self.loss(greedy), 120)
+        self.assertEqual(self.loss(baseline), 100)
+        self.assertEqual(self.loss(optimized), 100)
+        self.assertEqual({(row["deployment_id"], row["package"], row["version"])
+                          for row in optimized},
+                         {("d2", "b", "2.0.0"), ("d3", "c", "2.0.0")})
+    def test_alternative_target_avoids_opening_another_advisory(self):
+        for value in ("1.0.0", "2.0.0", "3.0.0"):
+            self.release("lib", value)
+        self.release("app", "1.0.0", [("dep", "1.0.0", "2.0.0")])
+        self.advisory("A", "lib", "2.0.0", 80)
+        self.assertEqual(self.call("POST", "/advisories", "feed", {
+            "advisory_id": "B", "package": "lib",
+            "ranges": [{"introduced": "2.0.0", "fixed": "3.0.0"}],
+            "severity": 90, "likelihood": 120, "day": 0,
+        })[0], 201)
+        self.scan("d1", (("lib", "1.0.0"),))
+
+        from dependency_optimizer import _loss
+        baseline = starting_plan(self.state, 1, 1)
+        optimized = make_plan(self.state, 1, 1)
+        self.assertEqual([row["version"] for row in baseline], ["2.0.0"])
+        self.assertEqual(_loss(self.state, 1, baseline), 360)
+        self.assertEqual([row["version"] for row in optimized], ["3.0.0"])
+        self.assertEqual(_loss(self.state, 1, optimized), 0)
 
 
 if __name__ == "__main__":

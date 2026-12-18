@@ -2,9 +2,65 @@
 from __future__ import annotations
 
 import copy
+import json
+import tempfile
+from urllib.parse import urlencode
 
+import world_1
 import world_2
 import world_3
+
+
+class LocalService:
+    """The HTTP API without a socket, for quick deterministic planner diagnostics."""
+
+    def __init__(self):
+        from api import API
+        from errors import ApiError
+        from state import State
+        from storage import Store
+
+        self.temp = tempfile.TemporaryDirectory()
+        self.state = State(Store(f"{self.temp.name}/service.db"))
+        self.api = API(self.state)
+        self._api_error = ApiError
+        self.calls = 0
+        self.slowest = 0.0
+
+    @staticmethod
+    def _headers(token: str, key: str | None = None) -> dict:
+        headers = {"Authorization": f"Bearer {token}"}
+        if key is not None:
+            headers["Idempotency-Key"] = key
+        return headers
+
+    def reset(self, body: dict) -> None:
+        status, _ = self.api.dispatch("POST", "/_test/reset", {}, json.dumps(body).encode())
+        if status != 204:
+            raise world_1.WorldError(f"reset answered {status}")
+
+    def post(self, path: str, token: str, body: dict, key: str):
+        self.calls += 1
+        try:
+            return self.api.dispatch("POST", path, self._headers(token, key),
+                                     json.dumps(body).encode())
+        except self._api_error as error:
+            return error.status, error.body()
+
+    def get(self, path: str, token: str, **params) -> dict:
+        self.calls += 1
+        target = path + ("?" + urlencode(params) if params else "")
+        try:
+            status, body = self.api.dispatch("GET", target, self._headers(token), b"")
+        except self._api_error as error:
+            status, body = error.status, error.body()
+        if status != 200:
+            raise world_1.WorldError(f"GET {path} answered {status}: {body}")
+        return body
+
+    def close(self) -> None:
+        self.state.close()
+        self.temp.cleanup()
 
 
 class _Sink:

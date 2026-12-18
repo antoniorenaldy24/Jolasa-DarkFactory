@@ -212,13 +212,46 @@ def _walk_plan(state, day: int, slots: int, allow_repairs: bool = True,
     return upgrades
 
 
+def _preventive(state, day: int, slots: int, upgrades: list[dict]) -> list[dict]:
+    """Use spare shared slots to move never-advised packages off old releases."""
+    result = list(upgrades)
+    used = {_identity(row["deployment_id"], (row["ecosystem"], row["package"]))
+            for row in result}
+    frozen = {row["deployment_id"] for row in state.freezes
+              if row["from"] <= day <= row["until"]}
+    groups = {}
+    for deployment_id in sorted(state.deployments):
+        deployment = state.deployments[deployment_id]
+        if deployment_id in frozen or day % 7 not in deployment["windows"]:
+            continue
+        for installed in deployment["packages"]:
+            key = (installed["ecosystem"], installed["package"])
+            if key[0] == "plain" or _identity(deployment_id, key) in used \
+                    or state.by_package.get(key):
+                continue
+            targets = _targets(state, key, installed["version"])
+            if not targets or len(targets) > 3:
+                continue
+            candidate = _upgrade(deployment_id, key, targets[-1])
+            groups.setdefault(_slot_key(candidate), []).append(candidate)
+    for slot_key in sorted(groups):
+        for candidate in groups[slot_key]:
+            key = (candidate["ecosystem"], candidate["package"])
+            identity = _identity(candidate["deployment_id"], key)
+            if _can_add(state, slots, result, candidate, used):
+                result.append(candidate)
+                used.add(identity)
+    return result
+
+
 def dependency_plan(state, day: int, slots: int, allow_repairs: bool = True) -> list[dict]:
     """Compare coordinated closure sets, retaining the starting walk unless strictly better."""
     baseline = _walk_plan(state, day, slots, allow_repairs)
     if not baseline and slots == 0:
         return baseline
     from dependency_optimizer import improve_plan
-    return improve_plan(state, day, slots, baseline, allow_repairs)
+    planned = improve_plan(state, day, slots, baseline, allow_repairs)
+    return _preventive(state, day, slots, planned)
 
 
 def starting_plan(state, day: int, slots: int) -> list[dict]:

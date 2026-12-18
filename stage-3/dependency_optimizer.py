@@ -1,6 +1,8 @@
 """Compare dependency-compatible closing sets by their combined immediate loss reduction."""
 from __future__ import annotations
 
+import math
+
 from dependencies import requirement_problem
 from exposures import fix_by
 from validation import inside, version
@@ -67,34 +69,80 @@ def _loss(state, day: int, upgrades: list[dict]) -> int:
     return total
 
 
+def _horizon_loss(state, day: int, upgrades: list[dict]) -> float:
+    """Expected loss through each deployment's next window, for equal immediate-loss plans."""
+    from planner import _expected_weight
+
+    moved = {_identity(row): row["version"] for row in upgrades}
+    horizons = {}
+
+    def days(deployment_id: str):
+        if deployment_id not in horizons:
+            deployment = state.deployments[deployment_id]
+            following = day + next(offset for offset in range(1, 8)
+                                   if (day + offset) % 7 in deployment["windows"])
+            horizons[deployment_id] = range(day, following)
+        return horizons[deployment_id]
+
+    total = 0.0
+    for (deployment_id, advisory_id), exposure in state.exposures.items():
+        advisory = state.advisories[advisory_id]
+        identity = (deployment_id, advisory["ecosystem"], advisory["package"])
+        target = moved.get(identity)
+        if target is None or inside(target, advisory["ranges"], advisory["ecosystem"]):
+            total += sum(_expected_weight(state, exposure, day, future)
+                         for future in days(deployment_id))
+    for (deployment_id, ecosystem, name), target in moved.items():
+        for advisory_id in state.by_package.get((ecosystem, name), ()):
+            if (deployment_id, advisory_id) in state.exposures:
+                continue
+            advisory = state.advisories[advisory_id]
+            if inside(target, advisory["ranges"], ecosystem):
+                exposure = {"deployment_id": deployment_id, "advisory_id": advisory_id,
+                            "fix_by": fix_by(day, advisory["severity"])}
+                total += sum(_expected_weight(state, exposure, day, future)
+                             for future in days(deployment_id))
+    return total
+
+
 def _candidates(state, slots: int, entries: list[dict]) -> list[list[dict]]:
-    """Collect each exposure's fewest-upgrade closing set, including coordinated cascades."""
+    """Collect fewest-upgrade closing sets, including alternative targets for one exposure."""
     from dependency_planner import _find_set
 
     result, seen = [], set()
-    for entry in entries:
-        if not entry["closing"]:
-            continue
-        additions = _find_set(state, slots, [], entry, set())
+
+    def add(additions: list[dict]) -> None:
         if not additions:
-            continue
+            return
         marker = _signature(additions)
         if marker not in seen:
             seen.add(marker)
             result.append(additions)
+
+    for entry in entries:
+        if entry["closing"]:
+            add(_find_set(state, slots, [], entry, set()))
         if len(result) >= 64:
-            break
+            return result[:64]
+
+    # The oldest repair can enter another advisory's range. Keep a few newer alternatives,
+    # including the newest closing target, without starving lower-weight exposures of their
+    # primary candidate above.
+    for entry in entries[:16]:
+        closing = entry["closing"]
+        alternatives = closing[1:4] + closing[-1:]
+        for target in alternatives:
+            variant = {**entry, "closing": [target]}
+            add(_find_set(state, slots, [], variant, set()))
+            if len(result) >= 96:
+                return result
     return result
 
 
-def improve_plan(state, day: int, slots: int, baseline: list[dict],
-                 allow_repairs: bool) -> list[dict]:
-    """Use a strictly better full plan, otherwise retain the corrected starting walk exactly."""
-    from dependency_planner import _cost, _entries, _walk_plan
+def _greedy_selection(state, day: int, slots: int, candidates: list[list[dict]]) -> list[dict]:
+    """The largest marginal gain first, as a fast always-available candidate."""
+    from dependency_planner import _cost
 
-    candidates = _candidates(state, slots, _entries(state, day))
-    if not candidates:
-        return baseline
     selected: list[dict] = []
     selected_loss = _loss(state, day, selected)
     for _ in range(len(candidates)):
@@ -113,7 +161,52 @@ def improve_plan(state, day: int, slots: int, baseline: list[dict],
         if best is None:
             break
         _, selected, selected_loss = best
-    if not selected:
+    return selected
+
+
+def _beam_selections(state, day: int, slots: int,
+                     candidates: list[list[dict]]) -> list[list[dict]]:
+    """Retain diverse partial plans so an expensive early gain cannot crowd out two better ones."""
+    from dependency_planner import _cost
+
+    empty_loss = _loss(state, day, [])
+    beam = [(empty_loss, 0, (), [])]
+    for candidate in candidates[:32]:
+        additions = []
+        for _, _, _, current in beam:
+            merged = _merge(state, slots, current, candidate)
+            if merged is None:
+                continue
+            marker = _signature(merged)
+            additions.append((_loss(state, day, merged), _cost(merged), marker, merged))
+        if not additions:
+            continue
+        unique = {row[2]: row for row in beam + additions}
+        beam = sorted(unique.values(), key=lambda row: row[:3])[:12]
+    return [row[3] for row in beam[:4] if row[3]]
+
+
+def improve_plan(state, day: int, slots: int, baseline: list[dict],
+                 allow_repairs: bool) -> list[dict]:
+    """Use a strictly better full plan, otherwise retain the corrected starting walk exactly."""
+    from dependency_planner import _entries, _walk_plan
+
+    candidates = _candidates(state, slots, _entries(state, day))
+    if not candidates:
         return baseline
-    completed = _walk_plan(state, day, slots, allow_repairs, initial=selected)
-    return completed if _loss(state, day, completed) < _loss(state, day, baseline) else baseline
+    selections = [_greedy_selection(state, day, slots, candidates)]
+    selections.extend(_beam_selections(state, day, slots, candidates))
+    best = baseline
+    baseline_loss = _loss(state, day, baseline)
+    best_loss = baseline_loss
+    best_horizon = _horizon_loss(state, day, baseline)
+    for selected in selections:
+        if not selected:
+            continue
+        completed = _walk_plan(state, day, slots, allow_repairs, initial=selected)
+        loss = _loss(state, day, completed)
+        horizon = _horizon_loss(state, day, completed) if loss <= best_loss else math.inf
+        if loss < best_loss or (loss == best_loss and loss < baseline_loss
+                                and horizon < best_horizon):
+            best, best_loss, best_horizon = completed, loss, horizon
+    return best
