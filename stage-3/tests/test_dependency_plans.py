@@ -173,27 +173,22 @@ class DependencyPlanTests(unittest.TestCase):
                           for deployment_id in ("d1", "d2", "d3")
                           for package, value in (("app", "2.0.0"), ("libz", "1.5.0"))})
 
-    def test_optimized_target_closes_all_exposures_with_dependency_set(self):
-        self.release("libz", "1.0.0")
-        self.release("libz", "2.0.0")
-        self.release("app", "1.0.0")
-        for value in ("1.1.0", "1.2.0"):
-            self.release("app", value, [{"package": "libz", "range": {
-                "introduced": "2.0.0", "fixed": None}}])
+    def test_optimized_plan_keeps_oldest_individually_allowed_closing_target(self):
+        for value in ("1.0.0", "2.0.0"):
+            self.release("libz", value)
+        self.release("app", "1.0.0", [{"package": "libz", "range": {
+            "introduced": "1.0.0", "fixed": "2.0.0"}}])
+        self.release("app", "1.1.0", [{"package": "libz", "range": {
+            "introduced": "2.0.0", "fixed": "3.0.0"}}])
+        self.release("app", "1.2.0", [{"package": "libz", "range": {
+            "introduced": "1.0.0", "fixed": "2.0.0"}}])
         self.advisory(package="app", fixed="1.1.0")
-        self.assertEqual(self.call("POST", "/advisories", "feed", {
-            "advisory_id": "A2", "package": "app",
-            "ranges": [{"introduced": "1.0.0", "fixed": "1.2.0"}],
-            "severity": 70, "likelihood": 120, "day": 0,
-        })[0], 201)
         self.scan([("plain", "app", "1.0.0"), ("plain", "libz", "1.0.0")], day=0)
 
-        baseline = starting_plan(self.state, 0, 2)
-        self.assertEqual({(row["package"], row["version"]) for row in baseline},
-                         {("app", "1.1.0"), ("libz", "2.0.0")})
-        upgrades = make_plan(self.state, 0, 2)
-        self.assertEqual({(row["package"], row["version"]) for row in upgrades},
-                         {("app", "1.2.0"), ("libz", "2.0.0")})
+        self.assertEqual(make_plan(self.state, 0, 3), [{
+            "deployment_id": "d1", "ecosystem": "plain", "package": "app",
+            "version": "1.2.0",
+        }])
 
     def test_starting_policy_chooses_a_set_with_the_fewest_upgrades(self):
         for value in ("1.0.0", "1.1.0", "2.0.0"):
@@ -213,47 +208,8 @@ class DependencyPlanTests(unittest.TestCase):
                    ("plain", "worker", "1.0.0")], day=0)
 
         upgrades = starting_plan(self.state, 0, 3)
-        self.assertEqual({(row["package"], row["version"]) for row in upgrades},
-                         {("libz", "2.0.0"), ("api", "3.0.0")})
-    def test_individual_walk_skips_ineligible_older_target(self):
-        for value in ("1.0.0", "2.0.0"):
-            self.release("lib", value)
-        self.release("app", "1.0.0", [{"package": "lib", "range": {
-            "introduced": "1.0.0", "fixed": "2.0.0"}}])
-        self.release("app", "1.1.0", [{"package": "lib", "range": {
-            "introduced": "2.0.0", "fixed": "3.0.0"}}])
-        self.release("app", "1.2.0", [{"package": "lib", "range": {
-            "introduced": "1.0.0", "fixed": "2.0.0"}}])
-        self.advisory(package="app", fixed="1.1.0")
-        self.scan([("plain", "app", "1.0.0"), ("plain", "lib", "1.0.0")], day=0)
-
-        expected = {("app", "1.2.0")}
-        self.assertEqual({(row["package"], row["version"])
-                          for row in starting_plan(self.state, 0, 3)}, expected)
-        self.assertEqual({(row["package"], row["version"])
-                          for row in make_plan(self.state, 0, 3)}, expected)
-
-    def test_coordinated_fallback_uses_fewest_upgrades_across_targets(self):
-        for package in ("lib", "mid"):
-            for value in ("1.0.0", "2.0.0"):
-                self.release(package, value)
-        self.release("app", "1.0.0", [
-            {"package": "lib", "range": {"introduced": "1.0.0", "fixed": "2.0.0"}},
-            {"package": "mid", "range": {"introduced": "1.0.0", "fixed": "2.0.0"}},
-        ])
-        self.release("app", "1.1.0", [
-            {"package": "lib", "range": {"introduced": "2.0.0", "fixed": "3.0.0"}},
-            {"package": "mid", "range": {"introduced": "2.0.0", "fixed": "3.0.0"}},
-        ])
-        self.release("app", "1.2.0", [{"package": "lib", "range": {
-            "introduced": "2.0.0", "fixed": "3.0.0"}}])
-        self.advisory(package="app", fixed="1.1.0")
-        self.scan([("plain", "app", "1.0.0"), ("plain", "lib", "1.0.0"),
-                   ("plain", "mid", "1.0.0")], day=0)
-
-        expected = {("app", "1.2.0"), ("lib", "2.0.0")}
-        self.assertEqual({(row["package"], row["version"])
-                          for row in starting_plan(self.state, 0, 3)}, expected)
+        expected = {("libz", "2.0.0"), ("api", "3.0.0")}
+        self.assertEqual({(row["package"], row["version"]) for row in upgrades}, expected)
         self.assertEqual({(row["package"], row["version"])
                           for row in make_plan(self.state, 0, 3)}, expected)
 

@@ -20,7 +20,7 @@ def _play(service, quarter: dict) -> dict:
     late = 0
     loss = 0
     try:
-        played = world_3.World(copy.deepcopy(quarter), service, 3)
+        played = world_3.World(copy.deepcopy(quarter), service, 2)
         played.play()
         world_3.audit(played)
         loss = played.result.loss

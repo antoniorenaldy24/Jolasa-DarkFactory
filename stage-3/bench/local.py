@@ -1,8 +1,9 @@
-"""Deterministic, in-process replay of the stage-3 starting policy."""
+"""Deterministic, in-process replay of the stage-3 dependency-aware starting policy."""
 from __future__ import annotations
 
 import copy
 
+import world_2
 import world_3
 
 
@@ -23,55 +24,72 @@ class _StartingWorld(world_3.World):
     def compare(self) -> None:
         return
 
-    def _closers(self, advisory_id: str, exposure: dict) -> list[str]:
-        ecosystem = exposure["package"].split("/")[0]
-        return sorted(self.closers(advisory_id, exposure),
-                      key=lambda text: world_3.order(ecosystem, text))
+    def _entries(self) -> list[dict]:
+        entries = []
+        for deployment_id, advisory_id, exposure in self.pairs():
+            if not self.windowed(deployment_id):
+                continue
+            key = exposure["package"]
+            closing = sorted(self.closers(advisory_id, exposure),
+                             key=lambda text: world_2.order(key.split("/")[0], text))
+            advisory = self.advisories[advisory_id]
+            due = self.due(advisory_id, exposure["opened_day"], self.day)
+            value = world_2.weight(self.criticality(deployment_id, self.day),
+                                   advisory["severity"], advisory["exploited_day"],
+                                   self.day, due)
+            entries.append({"deployment_id": deployment_id, "advisory_id": advisory_id,
+                            "exposure": exposure, "key": key, "closing": closing,
+                            "weight": value})
+        return sorted(entries, key=lambda row: (-row["weight"], row["deployment_id"],
+                                                row["advisory_id"]))
 
-    def _add(self, upgrades: list[dict], done: set, additions: list[dict]) -> None:
-        upgrades.extend(additions)
-        done.update((row["deployment_id"], self.key_of(row)) for row in additions)
+    def _upgrade(self, deployment_id: str, key: str, target: str) -> dict:
+        return {"deployment_id": deployment_id, **self.named(key), "version": target}
 
-    def closing(self, upgrades: list, slots: int, done: set,
-                deployment_id: str, targets: list, key: str):
-        """Breadth-first search for an allowed closing set with the fewest upgrades."""
+    def _find_set(self, slots: int, upgrades: list[dict], entry: dict, done: set):
+        """Breadth-first coordinated search, so the first solution has fewest upgrades."""
+        deployment_id, key = entry["deployment_id"], entry["key"]
+        if (deployment_id, key) in done:
+            return None
         running = self.reported[deployment_id] or {}
-        seen = set()
+        seen, queue = set(), []
 
         def newer(package: str) -> list[str]:
             if (deployment_id, package) in done or package not in running:
                 return []
             ecosystem = package.split("/")[0]
-            return sorted((v for v in self.targets(package)
-                           if self.older(package, running[package], v)),
-                          key=lambda text: world_3.order(ecosystem, text))
+            return sorted((target for target in self.targets(package)
+                           if self.older(package, running[package], target)),
+                          key=lambda text: world_2.order(ecosystem, text))
 
-        def additions(chosen: dict) -> list[dict]:
-            return [{"deployment_id": deployment_id, **self.named(package), "version": v}
-                    for package, v in chosen.items()]
+        def extra(chosen: dict) -> list[dict]:
+            return [self._upgrade(deployment_id, package, target)
+                    for package, target in chosen.items()]
 
-        queue = [{key: target} for target in targets]
+        for target in entry["closing"]:
+            chosen = {key: target}
+            seen.add(frozenset(chosen.items()))
+            queue.append(chosen)
         index = 0
         while index < len(queue) and index < 5000:
             chosen = queue[index]
             index += 1
-            extra = additions(chosen)
-            if self.cost(upgrades + extra) > slots:
+            additions = extra(chosen)
+            if self.cost(upgrades + additions) > slots:
                 continue
-            problem = self.broken(deployment_id, upgrades + extra)
+            problem = self.broken(deployment_id, upgrades + additions)
             if problem is None:
-                return extra
+                return additions
             holder, _, dependency, wanted, _ = problem
             options = []
             if dependency not in chosen:
-                options.extend((dependency, v) for v in newer(dependency)
-                               if world_3.holds(dependency.split("/")[0], v, wanted))
+                options.extend((dependency, target) for target in newer(dependency)
+                               if world_3.holds(dependency.split("/")[0], target, wanted))
             if holder not in chosen:
-                options.extend((holder, v) for v in newer(holder))
+                options.extend((holder, target) for target in newer(holder))
             for package, target in options:
                 following = {**chosen, package: target}
-                marker = frozenset((name, world_3.order(name.split("/")[0], text))
-                                   for name, text in following.items())
+                marker = frozenset(following.items())
                 if marker not in seen:
                     seen.add(marker)
                     queue.append(following)
@@ -80,34 +98,32 @@ class _StartingWorld(world_3.World):
     def plan(self, slots: int) -> None:
         if slots == 0:
             return
+        entries = self._entries()
         upgrades, done = [], set()
         while True:
             added = False
-            for deployment_id, advisory_id, exposure in self.pairs():
-                key = exposure["package"]
-                if (deployment_id, key) in done or not self.windowed(deployment_id):
+            for entry in entries:
+                deployment_id, key = entry["deployment_id"], entry["key"]
+                if (deployment_id, key) in done:
                     continue
-                for target in self._closers(advisory_id, exposure):
-                    candidate = {"deployment_id": deployment_id, **self.named(key),
-                                 "version": target}
+                for target in entry["closing"]:
+                    candidate = self._upgrade(deployment_id, key, target)
                     if self.cost(upgrades + [candidate]) <= slots and \
                             self.conflict(upgrades + [candidate]) is None:
-                        self._add(upgrades, done, [candidate])
+                        upgrades.append(candidate)
+                        done.add((deployment_id, key))
                         added = True
                         break
                 if added:
                     break
             if added:
                 continue
-
-            for deployment_id, advisory_id, exposure in self.pairs():
-                key = exposure["package"]
-                if (deployment_id, key) in done or not self.windowed(deployment_id):
-                    continue
-                additions = self.closing(upgrades, slots, done, deployment_id,
-                                         self._closers(advisory_id, exposure), key)
+            for entry in entries:
+                additions = self._find_set(slots, upgrades, entry, done)
                 if additions:
-                    self._add(upgrades, done, additions)
+                    upgrades.extend(additions)
+                    done.update((row["deployment_id"], self.key_of(row))
+                                for row in additions)
                     added = True
                     break
             if not added:
@@ -117,7 +133,7 @@ class _StartingWorld(world_3.World):
 
 
 def starting_loss(quarter: dict) -> int:
-    """The exact post-plan quarter loss of the documented starting policy."""
+    """The exact post-plan quarter loss of the documented stage-3 starting policy."""
     played = _StartingWorld(copy.deepcopy(quarter), _Sink(), 3)
     played.play()
     return played.result.loss
