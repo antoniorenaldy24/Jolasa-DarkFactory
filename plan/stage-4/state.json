@@ -1,0 +1,191 @@
+{
+  "schema": "df.plan/1.2",
+  "stage": 4,
+  "status": "OPEN",
+  "dispatch_author": "@antoniorenaldy24",
+  "dispatch_tag": "Dfe46c716",
+  "interface": "http",
+  "health": "/health",
+  "request_limit": 1.0,
+  "concurrency_limit": 50,
+  "sla_probe_paths": [
+    "/exposures",
+    "/summary"
+  ],
+  "ui_paths": [
+    "/dashboard"
+  ],
+  "current": "TESTS",
+  "n_wo_initial": 6,
+  "icap": 12,
+  "interventions": 0,
+  "baseline_reqs": [
+    "REQ-01",
+    "REQ-04",
+    "REQ-07",
+    "REQ-08",
+    "REQ-10",
+    "REQ-11",
+    "REQ-12",
+    "REQ-13",
+    "REQ-14",
+    "REQ-15",
+    "REQ-16",
+    "REQ-17",
+    "REQ-18",
+    "REQ-19",
+    "REQ-21",
+    "REQ-22",
+    "REQ-23",
+    "REQ-24",
+    "REQ-25",
+    "REQ-30",
+    "REQ-31",
+    "REQ-33",
+    "REQ-34",
+    "REQ-36",
+    "REQ-40",
+    "REQ-42",
+    "REQ-43",
+    "REQ-46",
+    "REQ-47",
+    "REQ-48",
+    "REQ-49",
+    "REQ-50",
+    "REQ-51",
+    "REQ-52",
+    "REQ-53",
+    "REQ-54",
+    "REQ-55",
+    "REQ-56",
+    "REQ-57",
+    "REQ-58",
+    "REQ-59",
+    "REQ-60",
+    "REQ-61",
+    "REQ-62",
+    "REQ-63",
+    "REQ-64"
+  ],
+  "changed_reqs": [
+    "REQ-02",
+    "REQ-03",
+    "REQ-05",
+    "REQ-06",
+    "REQ-09",
+    "REQ-20",
+    "REQ-26",
+    "REQ-27",
+    "REQ-28",
+    "REQ-29",
+    "REQ-32",
+    "REQ-35",
+    "REQ-37",
+    "REQ-38",
+    "REQ-39",
+    "REQ-41",
+    "REQ-44",
+    "REQ-45"
+  ],
+  "removed_reqs": [],
+  "clarified_reqs": [],
+  "retest_reqs": [],
+  "last_accepted_sha": null,
+  "stage_init_sha": "80e5bb0f68721dca8815c15c0c6ef3d73a42dc92",
+  "dispatch_message_id": "queue-stage-4",
+  "stage_opened_at": 1797628381.687,
+  "craft_review": "PENDING",
+  "wo_order": [
+    "WO-01",
+    "WO-02",
+    "WO-03",
+    "WO-04",
+    "WO-05",
+    "WO-06"
+  ],
+  "wo": {
+    "WO-01": {
+      "reqs": [
+        "REQ-09",
+        "REQ-20",
+        "REQ-26",
+        "REQ-27",
+        "REQ-28",
+        "REQ-41",
+        "REQ-65",
+        "REQ-66",
+        "REQ-68"
+      ],
+      "status": "PENDING",
+      "restore": "last_accepted",
+      "accepted_sha": null,
+      "parent": null
+    },
+    "WO-02": {
+      "reqs": [
+        "REQ-02",
+        "REQ-03",
+        "REQ-06",
+        "REQ-29",
+        "REQ-32",
+        "REQ-67"
+      ],
+      "status": "PENDING",
+      "restore": "last_accepted",
+      "accepted_sha": null,
+      "parent": null
+    },
+    "WO-03": {
+      "reqs": [
+        "REQ-35",
+        "REQ-38",
+        "REQ-39",
+        "REQ-69"
+      ],
+      "status": "PENDING",
+      "restore": "last_accepted",
+      "accepted_sha": null,
+      "parent": null
+    },
+    "WO-04": {
+      "reqs": [
+        "REQ-05",
+        "REQ-37"
+      ],
+      "status": "PENDING",
+      "restore": "last_accepted",
+      "accepted_sha": null,
+      "parent": null
+    },
+    "WO-05": {
+      "reqs": [
+        "REQ-45"
+      ],
+      "status": "PENDING",
+      "restore": "last_accepted",
+      "accepted_sha": null,
+      "parent": null
+    },
+    "WO-06": {
+      "reqs": [
+        "REQ-44"
+      ],
+      "status": "PENDING",
+      "restore": "last_accepted",
+      "accepted_sha": null,
+      "parent": null
+    }
+  },
+  "spec_queue": [],
+  "queue_run": true,
+  "dispatch_source": {
+    "file": "stage-4.md",
+    "bytes": 5566,
+    "sha256": "fe46c716be02b5615b9f56b8ec45240d63ed9f5eac799b5b5c4983dbae986923",
+    "redacted": false
+  },
+  "materials": {
+    "files": 5,
+    "sha256": "908c080de39b74ac45802a10ca0d1e8dd18dd92e7dff91ebc8f4d0ca59ffa0bd"
+  }
+}
