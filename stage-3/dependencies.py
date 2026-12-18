@@ -71,3 +71,31 @@ def unheld_requirements(state, deployment: dict, upgrades=()):
         if installed is None or not inside(installed, [requirement["range"]], holder[0]):
             result.append((holder, dependency, requirement))
     return result
+
+
+def deployment_via(state, deployment: dict) -> dict[tuple[str, str], list[str]]:
+    """Map each running package to its ordered, unique reachable top-level names."""
+    running = {(row["ecosystem"], row["package"]): row
+               for row in deployment["packages"]}
+    edges = {package: [] for package in running}
+    required = set()
+    for source, installed in running.items():
+        for requirement in release_requirements(state, installed):
+            target = (source[0], requirement["package"])
+            if target in running:
+                edges[source].append(target)
+                required.add(target)
+
+    result = {package: set() for package in running}
+    for root in running.keys() - required:
+        reached = set()
+        pending = [root]
+        while pending:
+            package = pending.pop()
+            if package in reached:
+                continue
+            reached.add(package)
+            pending.extend(edges[package])
+        for package in reached:
+            result[package].add(root[1])
+    return {package: sorted(names) for package, names in result.items()}

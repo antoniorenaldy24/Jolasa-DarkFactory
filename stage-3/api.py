@@ -6,7 +6,7 @@ from urllib.parse import parse_qs, urlsplit
 
 from dashboard import HTML, PAGE
 from errors import ApiError, not_found, validation
-from exposures import view as exposure_view
+from exposures import views as exposure_views
 from state import State
 from validation import (ecosystem as validate_ecosystem, idempotency_key, identifier,
                         parse_body, validate_advisory, validate_change, validate_exploited,
@@ -82,7 +82,7 @@ class API:
                     and (after is None or key > after)]
             rows.sort(key=lambda row: (row["deployment_id"], row["advisory_id"]))
             page = rows[:limit]
-            return 200, {"exposures": [exposure_view(self.state, row) for row in page],
+            return 200, {"exposures": exposure_views(self.state, page),
                          "has_more": len(rows) > limit}
 
     def dispatch(self, method: str, target: str, headers, raw: bytes):

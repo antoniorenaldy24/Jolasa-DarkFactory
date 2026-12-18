@@ -103,7 +103,7 @@ class ExposureTests(unittest.TestCase):
         row = self.exposures()[1]["exposures"][0]
         self.assertEqual(row, {"deployment_id": "d1", "advisory_id": "A1",
                                "ecosystem": "plain", "package": "libz", "version": "1.0.0",
-                               "opened_day": 5, "fix_by": 35,
+                               "via": ["libz"], "opened_day": 5, "fix_by": 35,
                                "exploited": False, "overdue": False})
         self.assertEqual(self.scan(version="1.1.0", day=6)[0], 200)
         self.assertEqual(self.call("POST", "/plans", "ops", {"day": 7, "slots": 1})[0], 201)

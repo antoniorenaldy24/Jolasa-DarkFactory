@@ -85,7 +85,8 @@ class SharedContractTests(unittest.TestCase):
         self.assertEqual(answer["has_more"], False)
         self.assertEqual(answer["exposures"], [{
             "deployment_id": "d1", "advisory_id": "A1", "ecosystem": "plain",
-            "package": "libz", "version": "1.0.0", "opened_day": 0, "fix_by": 30,
+            "package": "libz", "version": "1.0.0", "via": ["libz"],
+            "opened_day": 0, "fix_by": 30,
             "exploited": False, "overdue": False,
         }])
         key = ("d1", "A1")

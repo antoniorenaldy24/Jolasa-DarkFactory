@@ -50,9 +50,21 @@ class RequirementTests(unittest.TestCase):
             body["requires"] = requires
         return self.call("POST", "/releases", "feed", body, key=key), body
 
-    def scan(self, packages):
+    def scan(self, packages, day=0):
         return self.call("POST", "/deployments/d1/scans", "scanner",
-                         {"day": 0, "packages": packages})
+                         {"day": day, "packages": packages})
+
+    def advisory(self, advisory_id, package):
+        return self.call("POST", "/advisories", "feed", {
+            "advisory_id": advisory_id, "ecosystem": "wren", "package": package,
+            "ranges": [{"introduced": "1.0.0", "fixed": "2.0.0"}],
+            "severity": 75, "likelihood": 120, "day": 0,
+        })
+
+    def exposure(self, advisory_id):
+        status, answer = self.call("GET", "/exposures", "ops")
+        self.assertEqual(status, 200)
+        return next(row for row in answer["exposures"] if row["advisory_id"] == advisory_id)
 
     def test_release_shapes_replay_restart_and_transfer(self):
         (status, answer), _ = self.release()
@@ -165,6 +177,54 @@ class RequirementTests(unittest.TestCase):
         self.assertTrue(requirement_holds(self.state.deployments["d1"], "wren", changed))
         self.assertEqual(self.scan([app2, {**libz, "version": "3.0.0"}])[0], 200)
         self.assertFalse(requirement_holds(self.state.deployments["d1"], "wren", changed))
+
+    def test_via_chains_branches_cycles_and_top_level_exposures(self):
+        graph = {
+            "api": ["middle"], "middle": ["libz"], "worker": ["middle", "libz"],
+            "solo": ["libz"], "orphan": [], "libz": [], "alone": [],
+            "loop": ["cycle"], "cycle": ["loop"],
+        }
+        open_range = {"introduced": None, "fixed": None}
+        for package, dependencies in graph.items():
+            requires = [{"package": name, "range": open_range} for name in dependencies]
+            (status, _), _ = self.release(package=package, requires=requires)
+            self.assertEqual(status, 201)
+        packages = [{"ecosystem": "wren", "package": package, "version": "1.0.0"}
+                    for package in graph]
+        self.assertEqual(self.scan(packages)[0], 200)
+        for advisory_id, package in (("A1", "libz"), ("A2", "alone"), ("A3", "cycle")):
+            self.assertEqual(self.advisory(advisory_id, package)[0], 201)
+
+        self.assertEqual(self.exposure("A1"), {
+            "deployment_id": "d1", "advisory_id": "A1", "ecosystem": "wren",
+            "package": "libz", "version": "1.0.0", "via": ["api", "solo", "worker"],
+            "opened_day": 0, "fix_by": 30, "exploited": False, "overdue": False,
+        })
+        self.assertEqual(self.exposure("A2")["via"], ["alone"])
+        self.assertEqual(self.exposure("A3")["via"], [])
+
+    def test_via_reachable_cycle_and_installed_release_change(self):
+        open_range = {"introduced": None, "fixed": None}
+        graph = {"root": ["a"], "a": ["b"], "b": ["a"], "libz": []}
+        for package, dependencies in graph.items():
+            requires = [{"package": name, "range": open_range} for name in dependencies]
+            (status, _), _ = self.release(package=package, requires=requires)
+            self.assertEqual(status, 201)
+        (status, _), _ = self.release(package="root", version="2.0.0")
+        self.assertEqual(status, 201)
+        packages = [{"ecosystem": "wren", "package": package, "version": "1.0.0"}
+                    for package in graph]
+        self.assertEqual(self.scan(packages)[0], 200)
+        for advisory_id, package in (("A1", "b"), ("A2", "libz")):
+            self.assertEqual(self.advisory(advisory_id, package)[0], 201)
+        self.assertEqual(self.exposure("A1")["via"], ["root"])
+        self.assertEqual(self.exposure("A2")["via"], ["libz"])
+
+        moved = [{"ecosystem": "wren", "package": "root", "version": "2.0.0"},
+                 *packages[1:]]
+        self.assertEqual(self.scan(moved, day=1)[0], 200)
+        self.assertEqual(self.exposure("A1")["via"], [])
+        self.assertEqual(self.exposure("A2")["via"], ["libz"])
 
 
 if __name__ == "__main__":

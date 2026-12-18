@@ -1,6 +1,7 @@
 """Exposure derivation and lifecycle transitions."""
 from __future__ import annotations
 
+from dependencies import deployment_via
 from validation import inside
 
 
@@ -68,10 +69,27 @@ def advisory_changes(state, advisory: dict, day: int) -> list[dict]:
     return upserts
 
 
-def view(state, row: dict) -> dict:
+def view(state, row: dict, via: list[str] | None = None) -> dict:
     advisory = state.advisories[row["advisory_id"]]
+    if via is None:
+        deployment = state.deployments[row["deployment_id"]]
+        package = (row["ecosystem"], row["package"])
+        via = deployment_via(state, deployment).get(package, [])
     return {"deployment_id": row["deployment_id"], "advisory_id": row["advisory_id"],
             "ecosystem": row["ecosystem"], "package": row["package"], "version": row["version"],
-            "opened_day": row["opened_day"], "fix_by": row["fix_by"],
+            "via": via, "opened_day": row["opened_day"], "fix_by": row["fix_by"],
             "exploited": advisory["exploited_day"] is not None,
             "overdue": state.high_day > row["fix_by"]}
+
+
+def views(state, rows: list[dict]) -> list[dict]:
+    """Render a page while deriving each deployment's dependency graph only once."""
+    cache = {}
+    rendered = []
+    for row in rows:
+        deployment_id = row["deployment_id"]
+        if deployment_id not in cache:
+            cache[deployment_id] = deployment_via(state, state.deployments[deployment_id])
+        package = (row["ecosystem"], row["package"])
+        rendered.append(view(state, row, cache[deployment_id].get(package, [])))
+    return rendered
