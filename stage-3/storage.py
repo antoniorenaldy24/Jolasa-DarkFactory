@@ -155,7 +155,7 @@ class Store:
             "idempotency": [{"caller_id": r[0], "key": r[1], "path": r[2], "body": r[3],
                              "status": r[4], "response": json.loads(r[5])} for r in
                             self.db.execute("SELECT caller_id, key, path, body, status, response "
-                                            "FROM idempotency")],
+                                            "FROM idempotency ORDER BY rowid")],
         }
         return _normalize(data)
 

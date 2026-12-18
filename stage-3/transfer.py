@@ -28,8 +28,7 @@ def _ordered(state: dict) -> dict:
                       ("exposures", lambda r: (r["deployment_id"], r["advisory_id"])),
                       ("plans", lambda r: r["day"]),
                       ("yanks", lambda r: (r["ecosystem"], r["package"], r["version"])),
-                      ("freezes", lambda r: (r["deployment_id"], r["from"], r["until"], r["day"])),
-                      ("idempotency", lambda r: (r["caller_id"], r["key"]))):
+                      ("freezes", lambda r: (r["deployment_id"], r["from"], r["until"], r["day"]))):
         result[name].sort(key=key)
     result["token_history"].sort()
     return result

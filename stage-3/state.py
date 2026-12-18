@@ -10,6 +10,7 @@ from catalog import release as create_release
 from catalog import yank as create_yank
 from errors import ApiError, conflict, not_found
 from exposures import scan_changes
+from history import build_events, record_event
 from planner import exposure_weight, make_plan
 from storage import Store
 from transfer import restore, snapshot
@@ -64,6 +65,8 @@ class State:
         self.freezes = [dict(row) for row in data.get("freezes", [])]
         self.idempotency = {(row["caller_id"], row["key"]): row
                             for row in data.get("idempotency", [])}
+        self._events = build_events(data.get("idempotency", []))
+        self._past = None
 
     def close(self) -> None:
         self.store.close()
@@ -123,6 +126,8 @@ class State:
                    "status": status, "response": copy.deepcopy(response)}
             self.store.save_response(row)
             self.idempotency[(caller_id, key)] = row
+            record_event(self._events, path, source, status)
+            self._past = None
             return status, response
 
     def require_deployment(self, deployment_id: str) -> dict:

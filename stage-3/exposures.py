@@ -78,7 +78,8 @@ def view(state, row: dict, via: list[str] | None = None) -> dict:
     return {"deployment_id": row["deployment_id"], "advisory_id": row["advisory_id"],
             "ecosystem": row["ecosystem"], "package": row["package"], "version": row["version"],
             "via": via, "opened_day": row["opened_day"], "fix_by": row["fix_by"],
-            "exploited": advisory["exploited_day"] is not None,
+            "exploited": advisory["exploited_day"] is not None
+                         and advisory["exploited_day"] <= state.high_day,
             "overdue": state.high_day > row["fix_by"]}
 
 
