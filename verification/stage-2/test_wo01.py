@@ -575,12 +575,22 @@ def test_req51_heron_ordering_and_equivalence(http, base_url):
     day += 1
     ids = {e["advisory_id"] for e in exposures(http, base_url)
            if e["deployment_id"] == "d1"}
+    assert "HEP" not in ids
+    assert scan(http, base_url, "d1", day, [("libz", "2.0", "heron")]).status_code == 200
+    day += 1
+    ids = {e["advisory_id"] for e in exposures(http, base_url)
+           if e["deployment_id"] == "d1"}
     assert "HEP" in ids
-    assert scan(http, base_url, "d1", day, [("libz", "1!0.4", "heron")]).status_code == 200
+    assert scan(http, base_url, "d1", day, [("libz", "1!0.3", "heron")]).status_code == 200
     day += 1
     ids = {e["advisory_id"] for e in exposures(http, base_url)
            if e["deployment_id"] == "d1"}
     assert "HEP" not in ids
+    assert scan(http, base_url, "d1", day, [("libz", "1!0.2", "heron")]).status_code == 200
+    day += 1
+    ids = {e["advisory_id"] for e in exposures(http, base_url)
+           if e["deployment_id"] == "d1"}
+    assert "HEP" in ids
     assert scan(http, base_url, "d1", day, [("libz", "1.0a1", "heron")]).status_code == 200
     plan = post(http, base_url, "/plans", "ops-1", {"day": day + 1, "slots": 1})
     assert plan.status_code == 201
