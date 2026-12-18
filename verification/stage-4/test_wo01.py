@@ -498,17 +498,82 @@ def test_req41_new_mutations_idempotency_keys_replays_rotation_stale_restart(
                                        "until": 11, "day": 2}, key=k3)
     assert ac_reuse.status_code == 409
     assert err_code(ac_reuse) == "idempotency_key_reuse"
-    ac_path = amend(http, base_url, "A3", {"day": 2, "severity": 55}, key=k3)
-    assert ac_path.status_code == 409
-    assert err_code(ac_path) == "idempotency_key_reuse"
+    feed_cross = amend(http, base_url, "A3", {"day": 2, "severity": 55}, key=k3)
+    assert feed_cross.status_code == 200
+    feed_cross_body = feed_cross.json()
+    feed_cross_replay = amend(http, base_url, "A3", {"day": 2, "severity": 55}, key=k3)
+    assert feed_cross_replay.status_code == 200
+    assert feed_cross_replay.json() == feed_cross_body
+    feed_reuse = amend(http, base_url, "A3", {"day": 2, "severity": 56}, key=k3)
+    assert feed_reuse.status_code == 409
+    assert err_code(feed_reuse) == "idempotency_key_reuse"
+    team_replay = accept(http, base_url, {"deployment_id": "d1", "advisory_id": "A1",
+                                          "until": 10, "day": 2}, token="team-1", key=k3)
+    assert team_replay.status_code == 201
+    assert team_replay.json() == ac1_body
+    ops_cross = accept(http, base_url, {"deployment_id": "d2", "advisory_id": "A1",
+                                        "until": 15, "day": 2}, token="ops-1", key=k3)
+    assert ops_cross.status_code == 201
 
     assert amend(http, base_url, "A3", {"day": 2, "severity": 55}, key="a").status_code == 200
     assert accept(http, base_url, {"deployment_id": "d2", "advisory_id": "A1",
                                    "until": 10, "day": 2}, token="ops-1",
                   key="b" * 200).status_code == 201
     assert amend(http, base_url, "A3", {"day": 2, "severity": 56}, key="c" * 200).status_code == 200
+    assert accept(http, base_url, {"deployment_id": "d1", "advisory_id": "A1",
+                                   "until": 12, "day": 2}, token="team-1",
+                  key="f").status_code == 201
     assert advisory(http, base_url, "A4", "libz", day=2).status_code == 201
     assert withdraw(http, base_url, "A4", {"day": 2}, key="d" * 200).status_code == 200
+    assert advisory(http, base_url, "A5", "libz", day=2).status_code == 201
+    wd_short = withdraw(http, base_url, "A5", {"day": 2}, key="e")
+    assert wd_short.status_code == 200
+    wd_short_body = wd_short.json()
+    wd_short_replay = withdraw(http, base_url, "A5", {"day": 2}, key="e")
+    assert wd_short_replay.status_code == 200
+    assert wd_short_replay.json() == wd_short_body
+
+    ref_am_key = "s4-ref-am-" + uuid.uuid4().hex
+    ref_am = amend(http, base_url, "A4", {"day": 2, "severity": 70}, key=ref_am_key)
+    assert ref_am.status_code == 409
+    assert err_code(ref_am) == "withdrawn"
+    ref_am_body = ref_am.json()
+    ref_am_replay = amend(http, base_url, "A4", {"day": 2, "severity": 70}, key=ref_am_key)
+    assert ref_am_replay.status_code == 409
+    assert ref_am_replay.json() == ref_am_body
+    ref_am_reuse = amend(http, base_url, "A4", {"day": 2, "severity": 71}, key=ref_am_key)
+    assert ref_am_reuse.status_code == 409
+    assert err_code(ref_am_reuse) == "idempotency_key_reuse"
+
+    ref_wd_key = "s4-ref-wd-" + uuid.uuid4().hex
+    ref_wd = withdraw(http, base_url, "A4", {"day": 2}, key=ref_wd_key)
+    assert ref_wd.status_code == 409
+    assert err_code(ref_wd) == "withdrawn"
+    ref_wd_body = ref_wd.json()
+    ref_wd_replay = withdraw(http, base_url, "A4", {"day": 2}, key=ref_wd_key)
+    assert ref_wd_replay.status_code == 409
+    assert ref_wd_replay.json() == ref_wd_body
+    ref_wd_reuse = withdraw(http, base_url, "A4", {"day": 3}, key=ref_wd_key)
+    assert ref_wd_reuse.status_code == 409
+    assert err_code(ref_wd_reuse) == "idempotency_key_reuse"
+
+    ref_ac_key = "s4-ref-ac-" + uuid.uuid4().hex
+    ref_ac = accept(http, base_url, {"deployment_id": "d1", "advisory_id": "A2",
+                                     "until": 10, "day": 2}, token="team-1",
+                    key=ref_ac_key)
+    assert ref_ac.status_code == 409
+    assert err_code(ref_ac) == "not_exposed"
+    ref_ac_body = ref_ac.json()
+    ref_ac_replay = accept(http, base_url, {"deployment_id": "d1", "advisory_id": "A2",
+                                            "until": 10, "day": 2}, token="team-1",
+                           key=ref_ac_key)
+    assert ref_ac_replay.status_code == 409
+    assert ref_ac_replay.json() == ref_ac_body
+    ref_ac_reuse = accept(http, base_url, {"deployment_id": "d1", "advisory_id": "A2",
+                                           "until": 11, "day": 2}, token="team-1",
+                          key=ref_ac_key)
+    assert ref_ac_reuse.status_code == 409
+    assert err_code(ref_ac_reuse) == "idempotency_key_reuse"
 
     assert change(http, base_url, "d1", {"day": 5, "criticality": 4}).status_code == 200
     reuse_after = amend(http, base_url, "A3", {"day": 5, "severity": 57}, key=k1)
@@ -520,6 +585,18 @@ def test_req41_new_mutations_idempotency_keys_replays_rotation_stale_restart(
     replay_stale = amend(http, base_url, "A1", {"day": 2, "severity": 60}, key=k1)
     assert replay_stale.status_code == 200
     assert replay_stale.json() == am1_body
+    replay_stale_wd = withdraw(http, base_url, "A2", {"day": 2}, key=k2)
+    assert replay_stale_wd.status_code == 200
+    assert replay_stale_wd.json() == wd1_body
+    replay_stale_ac = accept(http, base_url, {"deployment_id": "d1", "advisory_id": "A1",
+                                              "until": 10, "day": 2}, token="team-1", key=k3)
+    assert replay_stale_ac.status_code == 201
+    assert replay_stale_ac.json() == ac1_body
+    replay_stale_ref = accept(http, base_url, {"deployment_id": "d1", "advisory_id": "A2",
+                                               "until": 10, "day": 2}, token="team-1",
+                              key=ref_ac_key)
+    assert replay_stale_ref.status_code == 409
+    assert replay_stale_ref.json() == ref_ac_body
 
     assert post(http, base_url, "/tokens", "ops-1",
                 {"role": "feed", "token": "feed-rot", "day": 5}).status_code == 200
@@ -530,6 +607,13 @@ def test_req41_new_mutations_idempotency_keys_replays_rotation_stale_restart(
                       token="feed-rot", key=k1)
     assert rot_reuse.status_code == 409
     assert err_code(rot_reuse) == "idempotency_key_reuse"
+    rot_wd = withdraw(http, base_url, "A2", {"day": 2}, token="feed-rot", key=k2)
+    assert rot_wd.status_code == 200
+    assert rot_wd.json() == wd1_body
+    rot_cross = amend(http, base_url, "A3", {"day": 2, "severity": 55},
+                      token="feed-rot", key=k3)
+    assert rot_cross.status_code == 200
+    assert rot_cross.json() == feed_cross_body
     rot_accept = accept(http, base_url, {"deployment_id": "d1", "advisory_id": "A1",
                                          "until": 10, "day": 2}, token="team-1", key=k3)
     assert rot_accept.status_code == 201
@@ -550,6 +634,18 @@ def test_req41_new_mutations_idempotency_keys_replays_rotation_stale_restart(
                         token="feed-rot", key=k1)
     assert after_reuse.status_code == 409
     assert err_code(after_reuse) == "idempotency_key_reuse"
+    after_ref = accept(http, base_url, {"deployment_id": "d1", "advisory_id": "A2",
+                                        "until": 10, "day": 2}, token="team-1",
+                       key=ref_ac_key)
+    assert after_ref.status_code == 409
+    assert after_ref.json() == ref_ac_body
+    after_cross = amend(http, base_url, "A3", {"day": 2, "severity": 55},
+                        token="feed-rot", key=k3)
+    assert after_cross.status_code == 200
+    assert after_cross.json() == feed_cross_body
+    after_wd_short = withdraw(http, base_url, "A5", {"day": 2}, token="feed-rot", key="e")
+    assert after_wd_short.status_code == 200
+    assert after_wd_short.json() == wd_short_body
 
 
 @pytest.mark.req("REQ-65")
@@ -762,17 +858,64 @@ def test_req68_acceptance_creation_roles_validation_idempotency_and_restart(
                                     "until": 41, "day": 1}, token="team-1", key=key)
     assert reuse.status_code == 409
     assert err_code(reuse) == "idempotency_key_reuse"
-    cross_path = change(http, base_url, "d1", {"day": 1, "criticality": 4},
-                        token="team-1", key=key)
+    cross_path = post(http, base_url, "/freezes", "team-1",
+                      {"deployment_id": "d1", "from": 5, "until": 10, "day": 1},
+                      key=key)
     assert cross_path.status_code == 409
     assert err_code(cross_path) == "idempotency_key_reuse"
 
+    k_ops = "h" * 200
     ops_created = accept(http, base_url, {"deployment_id": "d2", "advisory_id": "A1",
-                                          "until": 30, "day": 2}, token="ops-1")
+                                          "until": 30, "day": 2}, token="ops-1",
+                         key=k_ops)
     assert ops_created.status_code == 201
     ops_acc = ops_created.json()["acceptance"]
     want_ops = {"deployment_id": "d2", "advisory_id": "A1", "from": 2, "until": 30}
     assert {k: ops_acc[k] for k in want_ops} == want_ops
+    ops_body = ops_created.json()
+    ops_replay = accept(http, base_url, {"deployment_id": "d2", "advisory_id": "A1",
+                                         "until": 30, "day": 2}, token="ops-1",
+                        key=k_ops)
+    assert ops_replay.status_code == 201
+    assert ops_replay.json() == ops_body
+    ops_reuse = accept(http, base_url, {"deployment_id": "d2", "advisory_id": "A1",
+                                        "until": 31, "day": 2}, token="ops-1",
+                       key=k_ops)
+    assert ops_reuse.status_code == 409
+    assert err_code(ops_reuse) == "idempotency_key_reuse"
+
+    k_feed = "s4-feed-" + uuid.uuid4().hex
+    feed_amend = amend(http, base_url, "A1", {"day": 2, "severity": 55}, key=k_feed)
+    assert feed_amend.status_code == 200
+    feed_denied = accept(http, base_url, {"deployment_id": "d1", "advisory_id": "A1",
+                                          "until": 40, "day": 2}, token="feed-1",
+                         key=key)
+    assert feed_denied.status_code == 403
+    assert err_code(feed_denied) == "forbidden"
+    scan_denied = accept(http, base_url, {"deployment_id": "d1", "advisory_id": "A1",
+                                          "until": 40, "day": 2}, token="scan-1",
+                         key=key)
+    assert scan_denied.status_code == 403
+    assert err_code(scan_denied) == "forbidden"
+    own_key_denied = accept(http, base_url, {"deployment_id": "d1", "advisory_id": "A1",
+                                             "until": 40, "day": 2}, token="feed-1",
+                            key=k_feed)
+    assert own_key_denied.status_code == 403
+    assert err_code(own_key_denied) == "forbidden"
+    team_feed_key = accept(http, base_url, {"deployment_id": "d1", "advisory_id": "A1",
+                                            "until": 45, "day": 2}, token="team-1",
+                           key=k_feed)
+    assert team_feed_key.status_code == 201
+
+    k_one = "g"
+    boundary_one = accept(http, base_url, {"deployment_id": "d1", "advisory_id": "A1",
+                                           "until": 2, "day": 2}, token="team-1",
+                          key=k_one)
+    assert boundary_one.status_code == 201
+    boundary_acc = boundary_one.json()["acceptance"]
+    want_boundary = {"deployment_id": "d1", "advisory_id": "A1", "from": 2, "until": 2}
+    assert {k: boundary_acc[k] for k in want_boundary} == want_boundary
+    boundary_body = boundary_one.json()
 
     bads = [
         {"deployment_id": "d1", "advisory_id": "A1", "until": 1, "day": 2},
@@ -792,6 +935,11 @@ def test_req68_acceptance_creation_roles_validation_idempotency_and_restart(
         bad = accept(http, base_url, body, token="ops-1")
         assert bad.status_code == 422
         assert err_code(bad) == "validation_failed"
+    malformed = http.post(base_url + "/acceptances", data="{not-json",
+                          headers={**auth("ops-1"), **ikey(),
+                                   "Content-Type": "application/json"})
+    assert malformed.status_code == 422
+    assert err_code(malformed) == "validation_failed"
     for token in ["feed-1", "scan-1"]:
         denied = accept(http, base_url, {"deployment_id": "d1", "advisory_id": "A1",
                                          "until": 40, "day": 2}, token=token)
@@ -802,6 +950,11 @@ def test_req68_acceptance_creation_roles_validation_idempotency_and_restart(
                                          "until": 40, "day": 2}, token=token)
         assert hidden.status_code == 404
         assert err_code(hidden) == "not_found"
+    hidden_used_key = accept(http, base_url, {"deployment_id": "d1", "advisory_id": "A1",
+                                              "until": 40, "day": 2}, token="team-2",
+                             key=key)
+    assert hidden_used_key.status_code == 404
+    assert err_code(hidden_used_key) == "not_found"
     unknown_dep = accept(http, base_url, {"deployment_id": "ghost", "advisory_id": "A1",
                                           "until": 40, "day": 2}, token="ops-1")
     assert unknown_dep.status_code == 404
@@ -836,5 +989,141 @@ def test_req68_acceptance_creation_roles_validation_idempotency_and_restart(
                                           "until": 42, "day": 1}, token="team-1", key=key)
     assert after_reuse.status_code == 409
     assert err_code(after_reuse) == "idempotency_key_reuse"
+    after_ops = accept(http, base_url, {"deployment_id": "d2", "advisory_id": "A1",
+                                        "until": 30, "day": 2}, token="ops-1",
+                       key=k_ops)
+    assert after_ops.status_code == 201
+    assert after_ops.json() == ops_body
+    after_boundary = accept(http, base_url, {"deployment_id": "d1", "advisory_id": "A1",
+                                             "until": 2, "day": 2}, token="team-1",
+                            key=k_one)
+    assert after_boundary.status_code == 201
+    assert after_boundary.json() == boundary_body
     assert accept(http, base_url, {"deployment_id": "d1", "advisory_id": "A1",
                                    "until": 50, "day": 2}, token="ops-1").status_code == 201
+
+
+@pytest.mark.req("REQ-16")
+def test_req16_validation_order_scan_allowance_and_permission_before_key(
+        http, base_url):
+    assert reset(http, base_url, base_reset()).status_code == 204
+    assert release(http, base_url, "libz", "1.0.0", 0).status_code == 201
+    assert advisory(http, base_url, "A1", "libz", day=0).status_code == 201
+    assert release(http, base_url, "tick", "1.0.0", 30).status_code == 201
+    assert scan(http, base_url, "d1", 30, [("plain", "libz", "1.0.0")]).status_code == 200
+
+    no_tok = post(http, base_url, "/deployments/GHOST/scans", None,
+                  {"day": "bad"}, key="req16-no-token")
+    assert no_tok.status_code == 401
+    assert err_code(no_tok) == "unauthenticated"
+    bad_tok = post(http, base_url, "/deployments/GHOST/scans", "bogus",
+                   {"day": "bad"}, key="req16-bad-token")
+    assert bad_tok.status_code == 401
+    assert err_code(bad_tok) == "unauthenticated"
+
+    feed_bad = post(http, base_url, "/deployments/GHOST/changes", "feed-1",
+                    {"day": "bad"}, key="req16-feed-bad")
+    assert feed_bad.status_code == 403
+    assert err_code(feed_bad) == "forbidden"
+
+    k_feed = "req16-feed-" + uuid.uuid4().hex
+    feed_amend = amend(http, base_url, "A1", {"day": 30, "severity": 55}, key=k_feed)
+    assert feed_amend.status_code == 200
+    feed_amend_body = feed_amend.json()
+    feed_permission_first = accept(http, base_url,
+                                   {"deployment_id": "d1", "advisory_id": "A1",
+                                    "until": 40, "day": 30},
+                                   token="feed-1", key=k_feed)
+    assert feed_permission_first.status_code == 403
+    assert err_code(feed_permission_first) == "forbidden"
+
+    k_scan = "req16-scan-" + uuid.uuid4().hex
+    scan_ok = scan(http, base_url, "d2", 30, [("plain", "libz", "1.0.0")], key=k_scan)
+    assert scan_ok.status_code == 200
+    scan_permission_first = accept(http, base_url,
+                                   {"deployment_id": "d1", "advisory_id": "A1",
+                                    "until": 40, "day": 30},
+                                   token="scan-1", key=k_scan)
+    assert scan_permission_first.status_code == 403
+    assert err_code(scan_permission_first) == "forbidden"
+
+    k_used = "req16-acc-" + uuid.uuid4().hex
+    created = accept(http, base_url, {"deployment_id": "d1", "advisory_id": "A1",
+                                      "until": 40, "day": 30}, token="team-1",
+                     key=k_used)
+    assert created.status_code == 201
+    created_body = created.json()
+
+    ghost_amend = amend(http, base_url, "GHOST", {"day": "bad"})
+    assert ghost_amend.status_code == 404
+    assert err_code(ghost_amend) == "not_found"
+    ghost_withdraw = withdraw(http, base_url, "GHOST", {"day": "bad"})
+    assert ghost_withdraw.status_code == 404
+    assert err_code(ghost_withdraw) == "not_found"
+    ghost_scan = post(http, base_url, "/deployments/GHOST/scans", "scan-1",
+                      {"day": "bad"}, key="req16-ghost-scan")
+    assert ghost_scan.status_code == 404
+    assert err_code(ghost_scan) == "not_found"
+    ghost_change = post(http, base_url, "/deployments/GHOST/changes", "ops-1",
+                        {"day": "bad"}, key="req16-ghost-change")
+    assert ghost_change.status_code == 404
+    assert err_code(ghost_change) == "not_found"
+
+    body_before_key = accept(http, base_url,
+                             {"deployment_id": "d1", "advisory_id": "A1",
+                              "until": 29, "day": 30}, token="team-1", key=k_used)
+    assert body_before_key.status_code == 422
+    assert err_code(body_before_key) == "validation_failed"
+    amend_body_before_key = amend(http, base_url, "A1", {"day": 30}, key=k_feed)
+    assert amend_body_before_key.status_code == 422
+    assert err_code(amend_body_before_key) == "validation_failed"
+    wd_body_before_key = withdraw(http, base_url, "A1", {"day": 30, "extra": 1},
+                                  key=k_feed)
+    assert wd_body_before_key.status_code == 422
+    assert err_code(wd_body_before_key) == "validation_failed"
+
+    assert release(http, base_url, "tick2", "1.0.0", 40).status_code == 201
+    replay_stale = accept(http, base_url, {"deployment_id": "d1", "advisory_id": "A1",
+                                           "until": 40, "day": 30}, token="team-1",
+                          key=k_used)
+    assert replay_stale.status_code == 201
+    assert replay_stale.json() == created_body
+    reuse_stale = accept(http, base_url, {"deployment_id": "d1", "advisory_id": "A1",
+                                          "until": 41, "day": 30}, token="team-1",
+                         key=k_used)
+    assert reuse_stale.status_code == 409
+    assert err_code(reuse_stale) == "idempotency_key_reuse"
+    replay_feed = amend(http, base_url, "A1", {"day": 30, "severity": 55}, key=k_feed)
+    assert replay_feed.status_code == 200
+    assert replay_feed.json() == feed_amend_body
+
+    scan_stale_state = scan(http, base_url, "d1", 25,
+                            [("plain", "libz", "9.9.9")])
+    assert scan_stale_state.status_code == 409
+    assert err_code(scan_stale_state) == "stale_time"
+    scan_boundary_state = scan(http, base_url, "d1", 26,
+                               [("plain", "libz", "9.9.9")])
+    assert scan_boundary_state.status_code == 409
+    assert err_code(scan_boundary_state) == "unknown_release"
+    scan_current_state = scan(http, base_url, "d1", 40,
+                              [("plain", "libz", "9.9.9")])
+    assert scan_current_state.status_code == 409
+    assert err_code(scan_current_state) == "unknown_release"
+
+    assert advisory(http, base_url, "A2", "libz", day=40).status_code == 201
+    assert withdraw(http, base_url, "A2", {"day": 40}).status_code == 200
+    stale_vs_withdrawn = amend(http, base_url, "A2", {"day": 30, "severity": 60})
+    assert stale_vs_withdrawn.status_code == 409
+    assert err_code(stale_vs_withdrawn) == "stale_time"
+    withdrawn_state = amend(http, base_url, "A2", {"day": 40, "severity": 60})
+    assert withdrawn_state.status_code == 409
+    assert err_code(withdrawn_state) == "withdrawn"
+
+    k_ops = "req16-ops-" + uuid.uuid4().hex
+    ops_change = change(http, base_url, "d1", {"day": 40, "criticality": 4}, key=k_ops)
+    assert ops_change.status_code == 200
+    ops_permission_first = post(http, base_url, "/releases", "ops-1",
+                                {"package": "pnew", "version": "1.0.0", "day": 40},
+                                key=k_ops)
+    assert ops_permission_first.status_code == 403
+    assert err_code(ops_permission_first) == "forbidden"
