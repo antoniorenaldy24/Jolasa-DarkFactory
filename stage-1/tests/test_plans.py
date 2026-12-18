@@ -112,9 +112,9 @@ class PlanTests(unittest.TestCase):
             {"deployment_id": "d2", "package": "libz", "version": "1.2.0"},
         ])
 
-    def test_same_day_window_upgrade_requires_a_closing_target(self):
+    def test_same_day_window_upgrade_uses_oldest_closing_target(self):
         self.install([("d1", [0]), ("d2", [1]), ("d3", [0, 2])])
-        for version in ("0.9.0", "1.0.0", "1.5.0", "2.0.0", "2.5.0"):
+        for version in ("0.9.0", "1.0.0", "1.5.0", "2.0.0", "2.5.0", "3.0.0"):
             self.release("liba", version)
         for version in ("1.0.0", "1.1.0"):
             self.release("libd", version)
@@ -126,7 +126,7 @@ class PlanTests(unittest.TestCase):
 
         plan = self.plan(7, 10)
         self.assertEqual(plan["upgrades"], [
-            {"deployment_id": "d1", "package": "liba", "version": "2.5.0"},
+            {"deployment_id": "d1", "package": "liba", "version": "2.0.0"},
         ])
 
     def test_spare_slots_do_not_use_nonclosing_targets(self):

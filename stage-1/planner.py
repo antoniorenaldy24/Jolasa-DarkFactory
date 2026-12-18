@@ -72,7 +72,8 @@ def _best_action(state, day: int, deployment: dict, name: str,
             continue
         value = sum(closed)
         key = (value, target_version)
-        if best is None or key > best[0]:
+        if (best is None or value > best[0][0]
+                or (value == best[0][0] and target_version < best[0][1])):
             best = (key, target)
     if best is None:
         return None
