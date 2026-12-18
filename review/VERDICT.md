@@ -1,28 +1,17 @@
 ---
 stage: 2
-work_order: WO-04
-attempt: 2
-commit_sha: cdae73ba811db92dd18cc1483fd26f21995cb69d
-verdict: REJECT
-route: ESCALATE
-reason: TREE
-tests_sha256: 0297f6d3cf9381b651efd759dc48ee0443716b02fc89f69269f999712f7be4b0
-exit_codes: {"airgap_boot": null, "diff_audit": 1, "docker_build": null, "isolated_suite": null, "mutation_smoke": null, "sla_probe": null, "static_scan": null}
-metrics: {"durations_s": {"diff_audit": 0.111}, "failing_reqs": [], "mutant_details": {}, "mutants": {}, "mutation": "ok", "organizer_checks_ok": true, "requests_seen": 0, "tests_failed": 0, "tests_total": 0}
-receipt: review/stage-2/receipts/WO-04-a2.json
+work_order: WO-04.r1a
+attempt: 1
+commit_sha: 191205f827fd42c8520f241137c46f74e1c2dfae
+verdict: ACCEPT
+route: ACCEPTED
+reason: NONE
+tests_sha256: bf8c0ecff75fa1e6480975ea782858b7af117e64e277871a90430ad25b661e33
+exit_codes: {"airgap_boot": 0, "diff_audit": 0, "docker_build": 0, "isolated_suite": 0, "mutation_smoke": 0, "sla_probe": 0, "static_scan": 0}
+metrics: {"durations_s": {"airgap_boot": 2.13, "diff_audit": 0.157, "docker_build": 1.532, "isolated_suite": 25.465, "mutation_smoke": 7.213, "static_scan": 0.04}, "failing_reqs": [], "mutant_details": {"M1": {"duration_s": 6.92, "rc": 1, "status": "killed"}, "M2": {"duration_s": 7.051, "rc": 1, "status": "killed"}, "M3": {"duration_s": 7.211, "rc": 1, "status": "killed"}}, "mutants": {"M1": "killed", "M2": "killed", "M3": "killed"}, "mutation": "ok", "organizer_checks_ok": true, "requests_seen": 38, "tests_failed": 0, "tests_total": 64, "ui_audit": {"console_errors": 1, "external_requests": 0, "has_csp": false, "has_nosniff": true, "interactive_controls": 0, "is_html": false, "mobile_overflow_px": 0, "page_errors": 0, "status": 401, "unlabeled_inputs": 0}}
+receipt: review/stage-2/receipts/WO-04.r1a-a1.json
 ---
 
 ## DEFECTS
 
-1. REQ-44: candidate tree not built (duplicate already rejected)
-   Repro: submit candidate cdae73ba811db92dd18cc1483fd26f21995cb69d for verification.
-   Expected: candidate tree is built and black-box behaviour is exercised.
-   Actual: tree audit rejects it as a duplicate already-rejected (tree, tests, scope); all later phases skipped.
-   ```
-   diff_audit: FAIL(1)
-   static_scan: SKIP
-   docker_build: SKIP
-   airgap_boot: SKIP
-   isolated_suite: SKIP
-   [diff_audit TREE] duplicate (tree, tests, scope) already rejected
-   ```
+none
