@@ -1,26 +1,17 @@
 ---
 stage: 2
-work_order: WO-01.r2a
+work_order: WO-01.r3a
 attempt: 1
-commit_sha: 9d065f64658386f1555da9fd76223c3836bee2d5
-verdict: REJECT
-route: REPAIR
+commit_sha: 2668d2aa4f34579dff9323e6f7e4e79064708c9d
+verdict: ACCEPT
+route: ACCEPTED
 reason: NONE
-tests_sha256: 1002dde86d0815bca4a1e1572852f0563d8831aaaa9fe318c8c8c2f094e41d5f
-exit_codes: {"airgap_boot": 0, "diff_audit": 0, "docker_build": 0, "isolated_suite": 1, "mutation_smoke": null, "sla_probe": null, "static_scan": 0}
-metrics: {"durations_s": {"airgap_boot": 2.22, "diff_audit": 0.175, "docker_build": 1.418, "isolated_suite": 21.464, "static_scan": 0.042}, "failing_reqs": ["REQ-50"], "mutant_details": {}, "mutants": {}, "mutation": "ok", "organizer_checks_ok": true, "requests_seen": 566, "tests_failed": 1, "tests_total": 51}
-receipt: review/stage-2/receipts/WO-01.r2a-a1.json
+tests_sha256: 1ec620078d2973334349cba80c240ea1e4781c7257d7aeb4dc8a35aae2dbdcd5
+exit_codes: {"airgap_boot": 0, "diff_audit": 0, "docker_build": 0, "isolated_suite": 0, "mutation_smoke": 0, "sla_probe": 0, "static_scan": 0}
+metrics: {"durations_s": {"airgap_boot": 2.244, "diff_audit": 0.191, "docker_build": 0.286, "isolated_suite": 23.363, "mutation_smoke": 7.218, "static_scan": 0.044}, "failing_reqs": [], "mutant_details": {"M1": {"duration_s": 7.216, "rc": 1, "status": "killed"}, "M2": {"duration_s": 7.072, "rc": 1, "status": "killed"}, "M3": {"duration_s": 6.892, "rc": 1, "status": "killed"}}, "mutants": {"M1": "killed", "M2": "killed", "M3": "killed"}, "mutation": "ok", "organizer_checks_ok": true, "requests_seen": 601, "tests_failed": 0, "tests_total": 51, "ui_audit": {"console_errors": 1, "external_requests": 0, "has_csp": false, "has_nosniff": true, "interactive_controls": 0, "is_html": false, "mobile_overflow_px": 0, "page_errors": 0, "status": 401, "unlabeled_inputs": 0}}
+receipt: review/stage-2/receipts/WO-01.r3a-a1.json
 ---
 
 ## DEFECTS
 
-1. **REQ-50** — Single-component `heron` release `"2"` is accepted with `201` while the verification assertion expects `422 validation_failed`.
-   Repro: fresh state; `POST /releases` `{"ecosystem":"heron","package":"badheron","version":"2","day":0}`.
-   Expected (by the failing assertion): `422 validation_failed`; Actual: `201`.
-   Note: ledger REQ-50 says "The release is one to five numbers separated by dots", which permits a single number, so the service behavior matches the ledger; the assertion appears inconsistent with the spec and the service should not reject `"2"`. Because the loop aborts at `"2"`, later invalid forms were not exercised.
-   ```
-   test_req50_heron_version_grammar
-   AssertionError: 2
-   assert 201 == 422
-    + where 201 = <Response [201]>.status_code
-   ```
+none
