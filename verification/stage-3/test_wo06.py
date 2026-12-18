@@ -473,3 +473,193 @@ def test_req45_dependency_oldest_fit_skip_restart_set_and_termination(http, base
     status, body, statuses = _one_plan(http, base_url, nothing, 1, 5)
     assert status == 201 and all(s in (200, 201, 204) for s in statuses)
     assert body["plan"]["upgrades"] == []
+
+
+@pytest.mark.req("REQ-45")
+def test_req45_oldest_closing_and_rule3_version_choice(http, base_url):
+    multiple = _spec(
+        {"d1": {"criticality": 3, "windows": [0, 1, 2, 3, 4, 5, 6],
+                "running": {"app": "1.0.0", "lib": "1.0.0"}}},
+        {"lib": ["1.0.0", "2.0.0"],
+         "app": ["1.0.0", "1.1.0", "1.2.0", "1.3.0"]},
+        {
+            ("app", "1.0.0"): [("lib", _req("lib", "1.0.0", "2.0.0"))],
+            ("app", "1.1.0"): [("lib", _req("lib", "1.0.0", "2.0.0"))],
+            ("app", "1.2.0"): [("lib", _req("lib", "1.0.0", "2.0.0"))],
+            ("app", "1.3.0"): [("lib", _req("lib", "1.0.0", "2.0.0"))],
+        },
+        {"A-APP": {"package": "app", "ranges": [_req("app", "1.0.0", "1.1.0")],
+                   "severity": 50}},
+    )
+    status, body, statuses = _one_plan(http, base_url, multiple, 1, 3)
+    assert status == 201 and all(s in (200, 201, 204) for s in statuses)
+    assert len(body["plan"]["upgrades"]) == 1
+    assert upgrade_set(body["plan"]) == {("d1", "plain", "app", "1.1.0")}
+
+    skip_versions = _spec(
+        {"d1": {"criticality": 3, "windows": [0, 1, 2, 3, 4, 5, 6],
+                "running": {"app": "1.0.0"}}},
+        {"app": ["1.0.0", "1.1.0", "1.2.0", "1.3.0"]},
+        {},
+        {"A-APP": {"package": "app", "ranges": [_req("app", "1.0.0", "1.2.0")],
+                   "severity": 50}},
+    )
+    status, body, statuses = _one_plan(http, base_url, skip_versions, 1, 3)
+    assert status == 201 and all(s in (200, 201, 204) for s in statuses)
+    assert len(body["plan"]["upgrades"]) == 1
+    assert upgrade_set(body["plan"]) == {("d1", "plain", "app", "1.2.0")}
+
+    blocked = _spec(
+        {"d1": {"criticality": 3, "windows": [0, 1, 2, 3, 4, 5, 6],
+                "running": {"app": "1.0.0", "lib": "1.0.0"}}},
+        {"lib": ["1.0.0", "2.0.0"], "app": ["1.0.0", "1.1.0", "1.2.0"]},
+        {
+            ("app", "1.0.0"): [("lib", _req("lib", "1.0.0", "2.0.0"))],
+            ("app", "1.1.0"): [("lib", _req("lib", "2.0.0", "3.0.0"))],
+            ("app", "1.2.0"): [("lib", _req("lib", "1.0.0", "2.0.0"))],
+        },
+        {"A-APP": {"package": "app", "ranges": [_req("app", "1.0.0", "1.1.0")],
+                   "severity": 50}},
+    )
+    status, body, statuses = _one_plan(http, base_url, blocked, 1, 3)
+    assert status == 201 and all(s in (200, 201, 204) for s in statuses)
+    assert len(body["plan"]["upgrades"]) == 1
+    assert upgrade_set(body["plan"]) == {("d1", "plain", "app", "1.2.0")}
+
+
+@pytest.mark.req("REQ-45")
+def test_req45_first_exposure_set_with_shared_slots(http, base_url):
+    spec = _spec(
+        {
+            "d1": {"criticality": 3, "windows": [0, 1, 2, 3, 4, 5, 6],
+                   "running": {"app": "1.0.0", "lib": "1.0.0", "mid": "1.0.0"}},
+            "d2": {"criticality": 3, "windows": [0, 1, 2, 3, 4, 5, 6],
+                   "running": {"web": "1.0.0", "base": "1.0.0"}},
+        },
+        {"lib": ["1.0.0", "2.0.0"], "mid": ["1.0.0", "2.0.0"],
+         "app": ["1.0.0", "1.1.0"],
+         "base": ["1.0.0", "2.0.0"], "web": ["1.0.0", "1.1.0"]},
+        {
+            ("app", "1.0.0"): [("lib", _req("lib", "1.0.0", "2.0.0")),
+                               ("mid", _req("mid", "1.0.0", "2.0.0"))],
+            ("app", "1.1.0"): [("lib", _req("lib", "2.0.0", "3.0.0")),
+                               ("mid", _req("mid", "2.0.0", "3.0.0"))],
+            ("web", "1.0.0"): [("base", _req("base", "1.0.0", "2.0.0"))],
+            ("web", "1.1.0"): [("base", _req("base", "2.0.0", "3.0.0"))],
+        },
+        {
+            "A-APP": {"package": "app", "ranges": [_req("app", "1.0.0", "1.1.0")],
+                      "severity": 90},
+            "A-WEB": {"package": "web", "ranges": [_req("web", "1.0.0", "1.1.0")],
+                      "severity": 40},
+        },
+    )
+    status, body, statuses = _one_plan(http, base_url, spec, 1, 3)
+    assert status == 201 and all(s in (200, 201, 204) for s in statuses)
+    assert len(body["plan"]["upgrades"]) == 3
+    assert upgrade_set(body["plan"]) == {
+        ("d1", "plain", "app", "1.1.0"),
+        ("d1", "plain", "lib", "2.0.0"),
+        ("d1", "plain", "mid", "2.0.0"),
+    }
+    assert not any(u["deployment_id"] == "d2" for u in body["plan"]["upgrades"])
+
+
+@pytest.mark.req("REQ-45")
+def test_req45_shared_slots_and_window_exclusion(http, base_url):
+    windows = _spec(
+        {
+            "d1": {"criticality": 3, "windows": [0, 1, 2, 3, 4, 5, 6],
+                   "running": {"a": "1.0.0"}},
+            "d2": {"criticality": 2, "windows": [0, 1, 2, 3, 4, 5, 6],
+                   "running": {"b": "1.0.0"}},
+            "d3": {"criticality": 5, "windows": [0, 2, 3, 4, 5, 6],
+                   "running": {"c": "1.0.0"}},
+        },
+        {"a": ["1.0.0", "1.1.0"], "b": ["1.0.0", "1.1.0"],
+         "c": ["1.0.0", "1.1.0"]},
+        {},
+        {
+            "A-A": {"package": "a", "ranges": [_req("a", "1.0.0", "1.1.0")],
+                    "severity": 80},
+            "A-B": {"package": "b", "ranges": [_req("b", "1.0.0", "1.1.0")],
+                    "severity": 80},
+            "A-C": {"package": "c", "ranges": [_req("c", "1.0.0", "1.1.0")],
+                    "severity": 80},
+        },
+    )
+    status, body, statuses = _one_plan(http, base_url, windows, 1, 2)
+    assert status == 201 and all(s in (200, 201, 204) for s in statuses)
+    assert len(body["plan"]["upgrades"]) == 2
+    assert upgrade_set(body["plan"]) == {
+        ("d1", "plain", "a", "1.1.0"), ("d2", "plain", "b", "1.1.0")}
+
+    one_slot = _spec(
+        {
+            "d1": {"criticality": 3, "windows": [0, 1, 2, 3, 4, 5, 6],
+                   "running": {"a": "1.0.0"}},
+            "d2": {"criticality": 2, "windows": [0, 1, 2, 3, 4, 5, 6],
+                   "running": {"b": "1.0.0"}},
+            "d3": {"criticality": 5, "windows": [0, 1, 2, 3, 4, 5, 6],
+                   "running": {"c": "1.0.0"}},
+        },
+        {"a": ["1.0.0", "1.1.0"], "b": ["1.0.0", "1.1.0"],
+         "c": ["1.0.0", "1.1.0"]},
+        {},
+        {
+            "A-A": {"package": "a", "ranges": [_req("a", "1.0.0", "1.1.0")],
+                    "severity": 80},
+            "A-B": {"package": "b", "ranges": [_req("b", "1.0.0", "1.1.0")],
+                    "severity": 80},
+            "A-C": {"package": "c", "ranges": [_req("c", "1.0.0", "1.1.0")],
+                    "severity": 80},
+        },
+    )
+    status, body, statuses = _one_plan(http, base_url, one_slot, 1, 1)
+    assert status == 201 and all(s in (200, 201, 204) for s in statuses)
+    assert len(body["plan"]["upgrades"]) == 1
+    assert upgrade_set(body["plan"]) == {("d3", "plain", "c", "1.1.0")}
+
+
+@pytest.mark.req("REQ-45")
+def test_req45_benchmark_cascading_dependency_workload(http, base_url):
+    spec = _spec(
+        {
+            "d1": {"criticality": 4, "windows": [0, 1, 2, 3, 4, 5, 6],
+                   "running": {"app": "1.0.0", "lib": "1.0.0"}},
+            "d2": {"criticality": 2, "windows": [0, 1, 2, 3, 4, 5, 6],
+                   "running": {"tool": "1.0.0", "base": "1.0.0"}},
+        },
+        {"lib": ["1.0.0", "2.0.0"],
+         "app": ["1.0.0", "1.1.0", "1.2.0"],
+         "base": ["1.0.0", "2.0.0"],
+         "tool": ["1.0.0", "1.1.0", "1.2.0"]},
+        {
+            ("app", "1.0.0"): [("lib", _req("lib", "1.0.0", "2.0.0"))],
+            ("app", "1.1.0"): [("lib", _req("lib", "1.0.0", "2.0.0"))],
+            ("app", "1.2.0"): [("lib", _req("lib", "2.0.0", "3.0.0"))],
+            ("tool", "1.0.0"): [("base", _req("base", "1.0.0", "2.0.0"))],
+            ("tool", "1.1.0"): [("base", _req("base", "1.0.0", "2.0.0"))],
+            ("tool", "1.2.0"): [("base", _req("base", "2.0.0", "3.0.0"))],
+        },
+        {
+            "APP1": {"package": "app", "ranges": [_req("app", "1.0.0", "1.1.0")],
+                     "severity": 80},
+            "APP2": {"package": "app", "ranges": [_req("app", "1.0.0", "1.2.0")],
+                     "severity": 40},
+            "TOOL1": {"package": "tool", "ranges": [_req("tool", "1.0.0", "1.1.0")],
+                      "severity": 70},
+            "TOOL2": {"package": "tool", "ranges": [_req("tool", "1.0.0", "1.2.0")],
+                      "severity": 30},
+            "LIB1": {"package": "lib", "ranges": [_req("lib", "1.0.0", "2.0.0")],
+                     "severity": 20},
+            "BASE1": {"package": "base", "ranges": [_req("base", "1.0.0", "2.0.0")],
+                      "severity": 10},
+        },
+    )
+    svc, pol, svc_plans, pol_plans, statuses = _service_benchmark(
+        http, base_url, spec, 3, 4)
+    assert all(s in (200, 201, 204) for s in statuses)
+    assert len(svc_plans) == 3 and len(pol_plans) == 3
+    assert pol > 0
+    assert svc < pol
