@@ -102,7 +102,7 @@ def starting_plan(state, day: int, slots: int) -> list[dict]:
 def _preference(option: tuple) -> tuple:
     """Target preference within one deployment/package: value, recency, then oldest fit."""
     value, release_day, canonical, upgrade = option
-    return -value, -release_day, canonical, upgrade["version"]
+    return -value, release_day, canonical, upgrade["version"]
 
 
 def _order(option: tuple) -> tuple:
