@@ -1,26 +1,17 @@
 ---
 stage: 1
 work_order: WO-08
-attempt: 2
-commit_sha: 89d8835115a46560b644b0cd9a4a133b41736308
-verdict: REJECT
-route: REPAIR
+attempt: 3
+commit_sha: 3cf64527bcb8a11100e3d93e754e03f7272c6951
+verdict: ACCEPT
+route: ACCEPTED
 reason: NONE
 tests_sha256: 6dd0afc5b57129c5c566aa6429e289ad8f57fa3617cafd2730bcf380af70017e
-exit_codes: {"airgap_boot": 0, "diff_audit": 0, "docker_build": 0, "isolated_suite": 1, "mutation_smoke": null, "sla_probe": null, "static_scan": 0}
-metrics: {"durations_s": {"airgap_boot": 2.102, "diff_audit": 0.181, "docker_build": 16.291, "isolated_suite": 31.431, "static_scan": 0.028}, "failing_reqs": ["REQ-45"], "mutant_details": {}, "mutants": {}, "mutation": "ok", "organizer_checks_ok": true, "requests_seen": 4020, "tests_failed": 1, "tests_total": 46}
-receipt: review/stage-1/receipts/WO-08-a2.json
+exit_codes: {"airgap_boot": 0, "diff_audit": 0, "docker_build": 0, "isolated_suite": 0, "mutation_smoke": 0, "sla_probe": 0, "static_scan": 0}
+metrics: {"durations_s": {"airgap_boot": 2.071, "diff_audit": 0.2, "docker_build": 16.126, "isolated_suite": 35.763, "mutation_smoke": 6.996, "static_scan": 0.029}, "failing_reqs": [], "mutant_details": {"M1": {"duration_s": 6.834, "rc": 1, "status": "killed"}, "M2": {"duration_s": 6.726, "rc": 1, "status": "killed"}, "M3": {"duration_s": 6.994, "rc": 1, "status": "killed"}}, "mutants": {"M1": "killed", "M2": "killed", "M3": "killed"}, "mutation": "ok", "organizer_checks_ok": true, "requests_seen": 4019, "tests_failed": 0, "tests_total": 46, "ui_audit": {"console_errors": 1, "external_requests": 0, "has_csp": false, "has_nosniff": false, "interactive_controls": 0, "is_html": false, "mobile_overflow_px": 0, "page_errors": 0, "status": 401, "unlabeled_inputs": 0}}
+receipt: review/stage-1/receipts/WO-08-a3.json
 ---
 
 ## DEFECTS
 
-1. **REQ-45** — Service planner does not beat the §14 starting policy on a multi-day workload where upgrading to the minimal fixing release opens a new exposure.
-   - **Repro (black-box):** `POST /_test/reset` with team `t1`/`team-1`, deployment `d1` (team `t1`, criticality 5, windows `[0,1,2,3,4,5,6]`), `feed_token=feed-1`, `scanner_token=scan-1`, `ops_token=ops-1`. Day 0: `POST /releases` for `libz` 1.0.0, 2.0.0, 3.0.0; `POST /advisories` A1 `libz` `[1.0.0,2.0.0)` severity 100, A2 `libz` `[2.0.0,3.0.0)` severity 95; `POST /deployments/d1/scans` with `libz=1.0.0`. For days 0,1,2: `POST /plans` with `{"day": day, "slots": 1}` and apply the returned upgrades, then score each day's open-exposure loss. Run the same workload through the §14 starting policy.
-   - **Expected:** Service total quarter loss strictly lower than the starting policy's 475 (an upgrade to 3.0.0 on day 0 closes both A1 and A2 with loss 0).
-   - **Actual:** Service total loss 475, identical to the starting policy's 475; daily losses `[475, 0, 0]`, so `service_loss < policy_loss` fails (475 < 475).
-   - **Gate output:**
-     ```
-     isolated_suite: FAIL(1)
-     test_req45_planner_beats_starting_policy_on_quarter_loss:
-     AssertionError: ('upgrade_opens_exposure', 475, 475, [475, 0, 0]) assert 475 < 475
-     ```
+none
