@@ -9,8 +9,8 @@ import threading
 from catalog import advisory as create_advisory
 from catalog import release as create_release
 from exposures import fix_by, scan_changes
-from revision_validation import validate_amendment, validate_exploited, validate_withdrawal
-from revisions import amend, exploited, withdraw
+from revision_validation import validate_amendment, validate_withdrawal
+from revisions import amend, withdraw
 from validation import validate_advisory, validate_change, validate_release, validate_scan
 
 
@@ -136,7 +136,12 @@ def _apply(projection, event: dict) -> None:
                                        "from": body["day"], "until": body["until"]})
         projection._committed(body["day"])
     else:
-        exploited(projection, argument, validate_exploited(body))
+        # Late-knowledge overlays may already carry this flag on a cached projection.
+        # Replaying an accepted event must not repeat the live duplicate/conflict checks.
+        advisory = projection.require_advisory(argument)
+        updated = {**advisory, "exploited_day": body.get("since", body["day"])}
+        projection.advisories[argument] = updated
+        projection._committed(body["day"])
 
 
 def reconcile_current(state) -> None:
