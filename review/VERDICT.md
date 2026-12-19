@@ -1,17 +1,22 @@
 ---
 stage: 4
-work_order: WO-05.r2a
+work_order: WO-06
 attempt: 1
-commit_sha: be9b4c0bd616fb20b60e374886ad34887a59a940
-verdict: ACCEPT
-route: ACCEPTED
+commit_sha: 8c2d8f1c839bd72780057608cf873e6c18e21bcd
+verdict: REJECT
+route: REPAIR
 reason: NONE
 tests_sha256: 381df1c9da47c0d34fc72013a3df11df73e250e6c4fd8f55bcb519ff840ab68a
-exit_codes: {"airgap_boot": 0, "diff_audit": 0, "docker_build": 0, "isolated_suite": 0, "mutation_smoke": 0, "sla_probe": 0, "static_scan": 0}
-metrics: {"durations_s": {"airgap_boot": 1.958, "diff_audit": 0.234, "docker_build": 0.231, "isolated_suite": 42.398, "mutation_smoke": 9.196, "static_scan": 0.078}, "failing_reqs": [], "mutant_details": {"M1": {"duration_s": 7.894, "rc": 1, "status": "killed"}, "M2": {"duration_s": 9.19, "rc": 0, "status": "survived"}, "M3": {"duration_s": 7.629, "rc": 1, "status": "killed"}}, "mutants": {"M1": "killed", "M2": "survived", "M3": "killed"}, "mutation": "weak", "organizer_checks_ok": true, "requests_seen": 138, "tests_failed": 0, "tests_total": 81, "ui_audit": {"console_errors": 0, "external_requests": 0, "has_csp": true, "has_nosniff": true, "interactive_controls": 4, "is_html": true, "mobile_overflow_px": 0, "page_errors": 0, "status": 200, "unlabeled_inputs": 0}}
-receipt: review/stage-4/receipts/WO-05.r2a-a1.json
+exit_codes: {"airgap_boot": 0, "diff_audit": 0, "docker_build": 0, "isolated_suite": 1, "mutation_smoke": null, "sla_probe": null, "static_scan": 0}
+metrics: {"durations_s": {"airgap_boot": 1.734, "diff_audit": 0.182, "docker_build": 14.905, "isolated_suite": 36.124, "static_scan": 0.072}, "failing_reqs": ["REQ-44"], "mutant_details": {}, "mutants": {}, "mutation": "ok", "organizer_checks_ok": true, "requests_seen": 0, "tests_failed": 1, "tests_total": 82}
+receipt: review/stage-4/receipts/WO-06-a1.json
 ---
 
 ## DEFECTS
 
-none
+1. REQ-44 — Stage-3 export setup rejected by the export source. Repro on previous-stage service: reset base state, publish pkg 1.0.0/2.0.0 day 0, advisory A1 day 0, scan d1 day 1, scan d1 day 10, then `POST /deployments/d2/scans` `{"day": 1, "packages": [{"ecosystem": "plain", "package": "pkg", "version": "1.0.0"}]}`. Expected `200`; actual `409 stale_time`. The stage-3 service rejects a day-1 scan after accepting day 10, so the populated stage-3 export fixture cannot be built; subsequent REQ-44 import/replay/bounds checks never execute.
+```
+AssertionError: assert 409 == 200
+ + where 409 = <Response [409]>.status_code
+ + where <Response [409]> = scan(..., 'http://prev:8080', 'd2', 1, [('plain', 'pkg', '1.0.0')])
+```

@@ -1,0 +1,155 @@
+{
+  "attempt": 1,
+  "commit_sha": "8c2d8f1c839bd72780057608cf873e6c18e21bcd",
+  "exit_codes": {
+    "airgap_boot": 0,
+    "diff_audit": 0,
+    "docker_build": 0,
+    "isolated_suite": 1,
+    "mutation_smoke": null,
+    "sla_probe": null,
+    "static_scan": 0
+  },
+  "gate_sha256": "bf97ece56e630c472cabfdc565954e1241a954c13af0cc5721f43a9d40e7c2ad",
+  "hmac": null,
+  "key": "S4/WO-06/A1/VERIFY",
+  "metrics": {
+    "durations_s": {
+      "airgap_boot": 1.734,
+      "diff_audit": 0.182,
+      "docker_build": 14.905,
+      "isolated_suite": 36.124,
+      "static_scan": 0.072
+    },
+    "failing_ids": [
+      "verification.stage-4.test_wo06::test_req44_stage3_import_continuation_replay_and_late_scan_bounds"
+    ],
+    "failing_reqs": [
+      "REQ-44"
+    ],
+    "failing_tests_by_req": {
+      "REQ-44": [
+        "verification/stage-4/test_wo06.py::test_req44_stage3_import_continuation_replay_and_late_scan_bounds"
+      ]
+    },
+    "mutant_details": {},
+    "mutants": {},
+    "mutation": "ok",
+    "organizer_checks_ok": true,
+    "requests_by_failing_test": {
+      "verification.stage-4.test_wo06::test_req44_stage3_import_continuation_replay_and_late_scan_bounds": 0
+    },
+    "requests_seen": 0,
+    "sla": {
+      "concurrency": 50,
+      "flaky_first": false,
+      "limit_s": 1.0,
+      "paths": [
+        "/exposures",
+        "/summary"
+      ],
+      "runs": [],
+      "skip_reason": "suite_failed",
+      "source": "state",
+      "status": "SKIPPED"
+    },
+    "structured_failures": [
+      {
+        "exc_class": "AssertionError",
+        "excerpt": "ds\n    assert scan(http, old, \"d2\", 1, [(\"plain\", \"pkg\", \"1.0.0\")]).status_code \u003d\u003d 200\nE   AssertionError: assert 409 \u003d\u003d 200\nE    +  where 409 \u003d <Response [409]>.status_code\nE    +    where <Response [409]> \u003d scan(<df_req._TimedSession object at 0x7c1118d35370>, 'http://prev:8080', 'd2', 1, [('plain', 'pkg', '1.0.0')])",
+        "has_test_frame": true,
+        "kind": "failure",
+        "message": "AssertionError: assert 409 \u003d\u003d 200\n +  where 409 \u003d <Response [409]>.status_code\n +    where <Response [409]> \u003d scan(<df_req._TimedSession object at 0x7c1118d35370>, 'http://prev:8080', 'd2', 1, [('plain', 'pkg', '1.0.0')])",
+        "nodeid": "verification.stage-4.test_wo06::test_req44_stage3_import_continuation_replay_and_late_scan_bounds",
+        "test_frames": [
+          "verification/stage-4/test_wo06.py:116"
+        ]
+      }
+    ],
+    "tests_failed": 1,
+    "tests_total": 82
+  },
+  "reason": "NONE",
+  "route": "REPAIR",
+  "run_id": "gate-6180c8bddb-t1",
+  "schema": "df.receipt/1.2",
+  "scope": [
+    "REQ-01",
+    "REQ-04",
+    "REQ-07",
+    "REQ-08",
+    "REQ-10",
+    "REQ-11",
+    "REQ-12",
+    "REQ-13",
+    "REQ-14",
+    "REQ-15",
+    "REQ-16",
+    "REQ-17",
+    "REQ-18",
+    "REQ-19",
+    "REQ-21",
+    "REQ-22",
+    "REQ-23",
+    "REQ-24",
+    "REQ-25",
+    "REQ-30",
+    "REQ-31",
+    "REQ-33",
+    "REQ-34",
+    "REQ-36",
+    "REQ-40",
+    "REQ-42",
+    "REQ-43",
+    "REQ-46",
+    "REQ-47",
+    "REQ-48",
+    "REQ-49",
+    "REQ-50",
+    "REQ-51",
+    "REQ-52",
+    "REQ-53",
+    "REQ-54",
+    "REQ-55",
+    "REQ-56",
+    "REQ-57",
+    "REQ-58",
+    "REQ-59",
+    "REQ-60",
+    "REQ-61",
+    "REQ-62",
+    "REQ-63",
+    "REQ-64",
+    "REQ-05",
+    "REQ-37",
+    "REQ-09",
+    "REQ-20",
+    "REQ-26",
+    "REQ-27",
+    "REQ-28",
+    "REQ-41",
+    "REQ-65",
+    "REQ-66",
+    "REQ-68",
+    "REQ-02",
+    "REQ-03",
+    "REQ-06",
+    "REQ-29",
+    "REQ-32",
+    "REQ-67",
+    "REQ-35",
+    "REQ-38",
+    "REQ-39",
+    "REQ-69",
+    "REQ-45",
+    "REQ-44"
+  ],
+  "scope_hash": "54283deee4fe59bc",
+  "signature": "1fb38baeef7daee5",
+  "stage": 4,
+  "tests_sha256": "381df1c9da47c0d34fc72013a3df11df73e250e6c4fd8f55bcb519ff840ab68a",
+  "tests_source": "HEAD",
+  "tree_sha": "9ccb5ca683f5772665aca4efed8df65fe4f99d1c",
+  "verdict": "REJECT",
+  "work_order": "WO-06"
+}
