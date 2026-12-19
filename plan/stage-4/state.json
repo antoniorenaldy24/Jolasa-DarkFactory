@@ -15,7 +15,7 @@
   "ui_paths": [
     "/dashboard"
   ],
-  "current": "WO-POLISH",
+  "current": "CRAFT",
   "n_wo_initial": 6,
   "icap": 12,
   "interventions": 8,
@@ -94,11 +94,11 @@
   "retest_reqs": [
     "REQ-44"
   ],
-  "last_accepted_sha": "cb1bf9af9066dfe757d7f3b3069d83adb715549f",
+  "last_accepted_sha": "099c44572bb3cffd545776f0a47d524a7ee3b29b",
   "stage_init_sha": "80e5bb0f68721dca8815c15c0c6ef3d73a42dc92",
   "dispatch_message_id": "queue-stage-4",
   "stage_opened_at": 1797628381.687,
-  "craft_review": "POLISH_IN_PROGRESS",
+  "craft_review": "RECHECK",
   "wo_order": [
     "WO-01",
     "WO-01.r1a",
@@ -557,10 +557,11 @@
         "REQ-16",
         "REQ-33"
       ],
-      "status": "IN_PROGRESS",
+      "status": "ACCEPTED",
       "restore": "keep",
-      "accepted_sha": null,
-      "parent": null
+      "accepted_sha": "099c44572bb3cffd545776f0a47d524a7ee3b29b",
+      "parent": null,
+      "mutation": "ok"
     }
   },
   "spec_queue": [],
@@ -579,8 +580,8 @@
     "phase": "DONE",
     "k": 3,
     "cap": 3,
-    "best_sha": "cb1bf9af9066dfe757d7f3b3069d83adb715549f",
-    "best_tree": "0d57128d8879a7dbd22b89e07969ee40d525c643",
+    "best_sha": "099c44572bb3cffd545776f0a47d524a7ee3b29b",
+    "best_tree": "11c3846d7fa1f2d89af48b3c6fcd123619d105e7",
     "best_value": -224097.0,
     "bench_tree": "0150f657b4755f6a95c9fe72b141fda0ab200f24",
     "history": [
