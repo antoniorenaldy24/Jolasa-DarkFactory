@@ -168,6 +168,26 @@ def test_req35_exposures_known_cutoff_validation_filters_and_pagination(http, ba
     assert exposure_map(k2d2)[("d1", "A1")]["accepted_until"] == 6
     assert exposure_map(k2d2)[("d1", "A1")]["exploited"] is True
 
+    k1d1 = get_exposures(http, base_url, as_of=1, known=1)
+    assert k1d1.status_code == 200
+    assert exposure_keys(k1d1) == ["d1/A1", "d1/A2", "d2/A1", "d2/A2"]
+    k1m = exposure_map(k1d1)
+    assert k1m[("d1", "A1")]["accepted_until"] is None
+    assert k1m[("d1", "A1")]["exploited"] is False
+    assert k1m[("d1", "A2")]["fix_by"] == 31
+
+    k4d4 = get_exposures(http, base_url, as_of=4, known=4)
+    assert k4d4.status_code == 200
+    assert exposure_keys(k4d4) == ["d1/A1", "d1/A2", "d2/A1", "d2/A2"]
+    assert exposure_map(k4d4)[("d1", "A1")]["accepted_until"] == 6
+
+    k8d8 = get_exposures(http, base_url, as_of=8, known=8)
+    assert k8d8.status_code == 200
+    assert exposure_keys(k8d8) == ["d1/A1", "d2/A1"]
+    k8m = exposure_map(k8d8)
+    assert k8m[("d1", "A1")]["accepted_until"] is None
+    assert k8m[("d2", "A1")]["accepted_until"] == 8
+
     page1 = get_exposures(http, base_url, as_of=4, known=2, limit=1)
     assert page1.status_code == 200
     assert page1.json()["has_more"] is True
@@ -181,6 +201,18 @@ def test_req35_exposures_known_cutoff_validation_filters_and_pagination(http, ba
     assert page3.json()["has_more"] is False
     assert exposure_keys(page3) == ["d2/A2"]
 
+    full = get_exposures(http, base_url, as_of=4, known=2, limit=500)
+    assert full.status_code == 200
+    assert full.json()["has_more"] is False
+    assert exposure_keys(full) == ["d1/A1", "d1/A2", "d2/A1", "d2/A2"]
+    beyond = get_exposures(http, base_url, as_of=4, known=2, after="d2/A2")
+    assert beyond.status_code == 200
+    assert beyond.json()["has_more"] is False
+    assert exposure_keys(beyond) == []
+    too_big = get_exposures(http, base_url, as_of=4, known=2, limit=501)
+    assert too_big.status_code == 422
+    assert err_code(too_big) == "validation_failed"
+
     filt = get_exposures(http, base_url, as_of=4, known=2, ecosystem="plain",
                          deployment_id="d1")
     assert filt.status_code == 200
@@ -192,26 +224,44 @@ def test_req35_exposures_known_cutoff_validation_filters_and_pagination(http, ba
                            deployment_id="d2")
     assert hidden.status_code == 404
     assert err_code(hidden) == "not_found"
+    team2 = get_exposures(http, base_url, token="team-2", as_of=4, known=2)
+    assert team2.status_code == 200
+    assert exposure_keys(team2) == ["d2/A1", "d2/A2"]
+    anon = get_exposures(http, base_url, token=None, as_of=4, known=2)
+    assert anon.status_code == 401
+    assert err_code(anon) == "unauthenticated"
 
     for path in ["/exposures", "/summary"]:
         no_as_of = get(http, base_url, path, "ops-1", params={"known": 4})
         assert no_as_of.status_code == 422
         assert err_code(no_as_of) == "validation_failed"
-        for known in [-1, "x", "2.5", "", "4x"]:
+        no_as_of_zero = get(http, base_url, path, "ops-1", params={"known": 0})
+        assert no_as_of_zero.status_code == 422
+        assert err_code(no_as_of_zero) == "validation_failed"
+        for known in [-1, "x", "2.5", "", "4x", "true", "false", "1e2",
+                      "99999999999999999999999999"]:
             bad = get(http, base_url, path, "ops-1",
                       params={"as_of": 4, "known": known})
             assert bad.status_code == 422
             assert err_code(bad) == "validation_failed"
-        below = get(http, base_url, path, "ops-1", params={"as_of": 4, "known": 3})
-        assert below.status_code == 422
-        assert err_code(below) == "validation_failed"
-        above = get(http, base_url, path, "ops-1", params={"as_of": 4, "known": 9})
-        assert above.status_code == 422
-        assert err_code(above) == "validation_failed"
+        for low in [0, 1, 3]:
+            below = get(http, base_url, path, "ops-1",
+                        params={"as_of": 4, "known": low})
+            assert below.status_code == 422
+            assert err_code(below) == "validation_failed"
+        for high in [9, 100]:
+            above = get(http, base_url, path, "ops-1",
+                        params={"as_of": 4, "known": high})
+            assert above.status_code == 422
+            assert err_code(above) == "validation_failed"
         bad_as_of = get(http, base_url, path, "ops-1",
                         params={"as_of": 99, "known": 2})
         assert bad_as_of.status_code == 422
         assert err_code(bad_as_of) == "validation_failed"
+        both_bad = get(http, base_url, path, "ops-1",
+                       params={"as_of": 99, "known": 99})
+        assert both_bad.status_code == 422
+        assert err_code(both_bad) == "validation_failed"
 
     precedence = get_exposures(http, base_url, as_of=4, known=9, limit=0)
     assert precedence.status_code == 422
@@ -219,6 +269,9 @@ def test_req35_exposures_known_cutoff_validation_filters_and_pagination(http, ba
     precedence2 = get_exposures(http, base_url, as_of=4, known=9, after="bad")
     assert precedence2.status_code == 422
     assert err_code(precedence2) == "validation_failed"
+    precedence3 = get_exposures(http, base_url, as_of=4, known="x", limit=0)
+    assert precedence3.status_code == 422
+    assert err_code(precedence3) == "validation_failed"
 
     for token in ["team-1", "team-2", "feed-1", "scan-1"]:
         denied = get(http, base_url, "/summary", token,
@@ -377,29 +430,77 @@ def test_req39_summary_known_cutoff_counts_risk_and_validation_order(http, base_
     assert k2d2.json()["risk"] == 1400
     assert k2d2.json()["exploited_open"] == 2
 
+    def reconstructed(day, exps):
+        crit = {"d1": 5 if day >= 8 else 3, "d2": 2}
+        sev = {"A1": 50, "A2": 80 if day < 5 else 40}
+        risk = 0
+        for e in exps:
+            if e["accepted_until"] is not None:
+                continue
+            w = crit[e["deployment_id"]] * sev[e["advisory_id"]]
+            if e["exploited"]:
+                w *= 10
+            if e["overdue"]:
+                w *= 5
+            risk += w
+        return {"day": day, "open_exposures": len(exps),
+                "overdue": sum(1 for e in exps if e["overdue"]),
+                "exploited_open": sum(1 for e in exps if e["exploited"]),
+                "risk": risk}
+
+    for day, known in [(1, None), (2, None), (3, None), (4, None), (5, None),
+                       (6, None), (7, None), (8, None), (2, 2), (4, 2),
+                       (4, 3), (4, 4), (4, 5), (4, 8), (7, 7), (8, 8)]:
+        params = {"as_of": day}
+        if known is not None:
+            params["known"] = known
+        s = get(http, base_url, "/summary", "ops-1", params=params)
+        e = get(http, base_url, "/exposures", "ops-1", params=params)
+        assert s.status_code == 200
+        assert e.status_code == 200
+        want = reconstructed(day, e.json()["exposures"])
+        assert {k: s.json()[k] for k in want} == want
+
     for token in ["team-1", "team-2", "feed-1", "scan-1"]:
         denied = get(http, base_url, "/summary", token,
                      params={"as_of": 4, "known": 2})
         assert denied.status_code == 403
         assert err_code(denied) == "forbidden"
+    anon = get(http, base_url, "/summary", None,
+               params={"as_of": 4, "known": 2})
+    assert anon.status_code == 401
+    assert err_code(anon) == "unauthenticated"
+    bad_token = get(http, base_url, "/summary", "no-such-token",
+                    params={"as_of": 4, "known": 2})
+    assert bad_token.status_code == 401
+    assert err_code(bad_token) == "unauthenticated"
     no_as_of = get(http, base_url, "/summary", "ops-1", params={"known": 4})
     assert no_as_of.status_code == 422
     assert err_code(no_as_of) == "validation_failed"
-    for known in [-1, "x", "2.5", "", "4x"]:
+    for known in [-1, "x", "2.5", "", "4x", "true", "false", "1e2",
+                  "99999999999999999999999999"]:
         bad = get(http, base_url, "/summary", "ops-1",
                   params={"as_of": 4, "known": known})
         assert bad.status_code == 422
         assert err_code(bad) == "validation_failed"
-    below = get(http, base_url, "/summary", "ops-1", params={"as_of": 4, "known": 3})
-    assert below.status_code == 422
-    assert err_code(below) == "validation_failed"
-    above = get(http, base_url, "/summary", "ops-1", params={"as_of": 4, "known": 9})
-    assert above.status_code == 422
-    assert err_code(above) == "validation_failed"
+    for low in [0, 1, 3]:
+        below = get(http, base_url, "/summary", "ops-1",
+                    params={"as_of": 4, "known": low})
+        assert below.status_code == 422
+        assert err_code(below) == "validation_failed"
+    for high in [9, 100]:
+        above = get(http, base_url, "/summary", "ops-1",
+                    params={"as_of": 4, "known": high})
+        assert above.status_code == 422
+        assert err_code(above) == "validation_failed"
     bad_as_of = get(http, base_url, "/summary", "ops-1",
                     params={"as_of": 99, "known": 2})
     assert bad_as_of.status_code == 422
     assert err_code(bad_as_of) == "validation_failed"
+    both_bad = get(http, base_url, "/summary", "ops-1",
+                   params={"as_of": 99, "known": 99})
+    assert both_bad.status_code == 422
+    assert err_code(both_bad) == "validation_failed"
 
 
 @pytest.mark.req("REQ-69")
