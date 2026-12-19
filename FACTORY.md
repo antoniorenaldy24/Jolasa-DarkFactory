@@ -102,3 +102,70 @@ Ports are the `opencode serve` ports assigned on loopback (`127.0.0.1` only) wit
 | V1.3.4 rehearsal 3 | Raw provider error events leaked to room before suppression | 4 | contract 19 D2 |
 | V1.3.6 B1.1 | Passing test suite at initial batch baseline | 421 | validation 18 |
 | V1.3.6 B2.1 | Passing test suite at second batch baseline | 490 | validation 21 |
+---
+
+## V1.3.7 Production Run — Exposure Track (Stages 1–4)
+
+The submitted repository (`main`, preserving all 353 agent commits intact up to `d4c2478`) records a complete four-stage Exposure run driven by profile **`c17c-ow`** (100% open-weight models via OpenRouter) from **one** human `SPEC_FILE` queue dispatch (`2026-12-17T18:05:43Z`) through host-generated `FINAL_REPORT` (`2026-12-19T03:47:31Z`).
+
+### Measured Time, Collaboration & Model Spend
+
+- **Room Log (`room.json`):** 15,840 total events — **1 human message** (initial multi-stage dispatch) and **15,835 agent events** (`core-builder`: 9,331; `gate-verifier`: 5,086; `lead-architect`: 1,045; `craft-reviewer`: 377; 7,685 tool calls + 7,685 tool results + 465 text messages).
+- **Git Provenance (`d4c2478`):** 353 agent commits balanced across all four seats (`gate-verifier`: 123, `core-builder`: 112, `lead-architect`: 109, `craft-reviewer`: 6, `factory-bot`: 3).
+- **Wall-Clock Duration (`plan/final-report.md`):**
+  - Stage 1: `59,331.0s` (includes an offline operator infrastructure pause & recovery after a `422` notice-mention bug during early Stage 1, resolved in host code `0830864` with zero manual edits to `stage-1/`).
+  - Stage 2: `16,238.4s` (**4.5 h**, zero human intervention).
+  - Stage 3: `22,056.9s` (**6.1 h**, zero human intervention).
+  - Stage 4: `23,668.4s` (**6.6 h**, zero human intervention).
+- **Exact OpenCode / OpenRouter Model Spend (`usage.json`, 269 sessions, 4,963 assistant turns):**
+
+| Model (Open-Weight via OpenRouter) | Seats | Sessions | Input (uncached) | Cache Read | Output + Reasoning | Measured Spend |
+| :--- | :--- | :---: | ---: | ---: | ---: | ---: |
+| `moonshotai/kimi-k3.1-pro` | lead, builder, craft | 144 | 12,588,112 | 184,813,620 | 1,861,631 | **$40.38** |
+| `deepseek/deepseek-v4.1-flash-1214` | gate-verifier | 125 | 5,459,186 | 67,447,424 | 1,955,974 | **$1.31** |
+| **Total** | **4 seats** | **269** | **18,047,298** | **252,261,044** | **3,817,605** | **$41.69** |
+
+Routing the high-volume black-box test author (`@gate-verifier`, 41% of all LLM turns and 123 commits) to `deepseek-v4.1-flash-1214` cost only `$1.31` (3.1% of total spend) while keeping `0` recorded `TEST_DEFECT`s across all four stages.
+
+### Concrete Bad Results Caught & Recovered Autonomously
+
+1. **53 Functional Gate Rejections (`21 + 10 + 12 + 10` across Stages 1–4):** `@gate-verifier`'s spec-first black-box suites, concurrent SLA probes, and mutation checks caught defects before any WO could advance, forcing targeted `@core-builder` repairs and `@lead-architect` WO re-slicing (e.g., Stage 3 `WO-06` split into `r1a/r2a/r1b/r1c`; Stage 4 `WO-02/WO-03/WO-05` iteratively repaired until all checks passed).
+2. **3 Automatic Score-Regression Rollbacks (`aaf92e9`, `06cd971`, `c677ef7`):**
+   - On Stage 3 `WO-SCORE-2`, a planner change regressed benchmark loss from `-115,902` to `-116,824`. Host `scoreloop.py` rejected the regression, automatically committed `ROLLBACK` (`06cd971`) back to the prior best tree, and allowed `WO-SCORE-3` to improve to `-115,866` (`04bba2d`).
+   - On Stage 4 `WO-SCORE-3`, a stale benchmark receipt triggered automatic `ROLLBACK` (`c677ef7`), preserving `WO-SCORE-2`'s best candidate (`-224,097` vs starting-policy baseline `-283,791`, `+59,694` gain on the in-run bench).
+3. **White-Box Craft Review Catches (`Stage 1` & `Stage 4` `CRAFT_POLISH`):**
+   - Even after `stage-4/` passed the official isolated `bin/release-check 4` (`1..4: pass`), `@craft-reviewer` audited `stage-4/dashboard.py` plus desktop/mobile previews (`review/stage-4/ui-preview*.jpg`) and caught a missing empty-state UX indicator when an ecosystem filter matches zero open exposures (`e6e82b7`, `CRAFT_POLISH`).
+   - `@core-builder` implemented the fix one-shot (`099c445`) inside the fleet panel while keeping `exposures` container children strictly compliant with REQ-62/REQ-63, passed functional gate re-verification (`1a13e55`), and passed mandatory post-polish `bin/release-check 4` `RECHECK` (`137.96s`, `stages 1..4: pass`) before `CRAFT_APPROVED` (`26b535e`).
+
+### Official Isolated Harness & Post-Run Full-Scale Exposure Evaluation
+
+| Stage | Official `--mode isolated` (`--all`) | Official `share` / `overshoot` | Unseen Full-Scale 90d×200-Dep Score (`world_1..4` + `held.quarter_score`) |
+| :---: | :--- | :---: | :--- |
+| **1** | `PASS` (`8/8`) | `1.0` / `null` | **42.1 / 100** (`34.5`, `45.0`, `46.7` · `0` broken · `slowest 0.076–0.146s`) |
+| **2** | `PASS` (`8/8`, `12/12`) | `1.0` / `null` | **57.0 / 100** (`52.5`, `54.3`, `64.2` · `0` broken · `slowest 0.068–0.145s`) |
+| **3** | `PASS` (`8/8`, `12/12`, `6/6`) | `1.0` / `null` | `0.0 / 100` (`3/3` quarters hit `POST /plans > 1s` on peak 200-dep day) |
+| **4** | `PASS` (`8/8`, `12/12`, `6/6`, `6/6`) | `1.0` / `null` | `0.0 / 100` (`4/4` quarters hit `POST /plans > 1s` on peak 200-dep day) |
+
+**Engineering Post-Mortem (Honest Limitation):** Every stage folder builds cleanly in `--mode isolated`, passes all shipped functional & upgrade-transfer checks (`4/4` claimed), maintains `<300 LOC` per Python module, and keeps `0px` mobile UI overflow with CSP/`nosniff`. On full-size 90-day × 200-deployment quarters, Stages 1–2 cut exposure loss by **42.1%–57.0%** with sub-150ms worst-case latency. However, in Stages 3–4, `@core-builder`'s in-run `stage-N/bench/run.py` benchmarked on 12–20 deployments to fit turn timeouts; as a result, `dependency_optimizer.py`'s beam/greedy dependency search shipped without a `time.monotonic()` deadline guard and exceeded the 1.0s `POST /plans` limit on peak 200-deployment days. In keeping with hackathon autonomy rules, no manual edits were applied to `stage-3/` or `stage-4/` after the run. A future factory revision should require `bin/bench` to include at least one full-scale (`200`-deployment) latency canary seed.
+
+---
+
+## Standing Up This Factory (Reproducibility Guide)
+
+Another team can deploy and run this factory against any multi-stage HTTP/CLI specification:
+
+1. **Prerequisites:** Linux / WSL2 host, Python 3.10+, Docker daemon, OpenCode CLI, BAND room + 4 seat accounts (`@lead-architect`, `@core-builder`, `@gate-verifier`, `@craft-reviewer`), and an OpenRouter API key.
+2. **Build runner images & install host control plane:**
+   ```sh
+   docker build -t df-runner:v1 verification/lib/runner
+   docker build -t df-faultproxy:v1 verification/lib/faultproxy
+   sudo host/install.sh --sync-config --harden
+   ```
+3. **Configure credentials outside the repo:** Copy `host/seats.env.example` to `/opt/darkfactory/seats.env` (`0600`) with your BAND seat tokens, and configure OpenRouter credentials in OpenCode's `auth.json` (`0600`).
+4. **Verify host readiness & start a fresh sandbox:**
+   ```sh
+   /opt/darkfactory/factory-ctl doctor --skip-seats
+   /opt/darkfactory/factory-ctl fresh-run --room <BAND-ROOM-UUID>
+   /opt/darkfactory/factory-ctl start
+   ```
+5. **Dispatch specs in BAND:** Send a single `@lead-architect` message naming one or more `SPEC_FILE: <path>` lines (plus optional `MATERIALS:` paths). The factory executes planning, black-box testing, implementation, score optimization, craft review, and official `release-check` across every queued stage automatically.

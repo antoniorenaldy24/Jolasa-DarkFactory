@@ -1,0 +1,26 @@
+{
+  "workspace": "exposure-run",
+  "sessions": 269,
+  "models": {
+    "deepseek/deepseek-v4.1-flash-1214": {
+      "input": 5459186,
+      "cache_write": 0,
+      "cache_read": 67447424,
+      "output": 1955974,
+      "first": "2026-12-17T18:11:57Z",
+      "last": "2026-12-19T03:43:40Z",
+      "sessions": 125,
+      "cost_usd": 1.308349
+    },
+    "moonshotai/kimi-k3.1-pro": {
+      "input": 12588112,
+      "cache_write": 0,
+      "cache_read": 184813620,
+      "output": 1861631,
+      "first": "2026-12-17T18:05:47Z",
+      "last": "2026-12-19T03:47:29Z",
+      "sessions": 144,
+      "cost_usd": 40.377665
+    }
+  }
+}
