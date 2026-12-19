@@ -50,35 +50,11 @@ def _merge(state, slots: int, current: list[dict], candidate: list[dict]):
     return merged
 
 
-def _loss(state, day: int, upgrades: list[dict]) -> int:
-    """Post-plan day's weight, including exposures an upgrade would newly open."""
+def _evaluation(state, day: int) -> dict:
+    """Precompute the unchanged fleet cost and the horizons used by every candidate."""
     from dependency_planner import _weight
-
-    moved = {_identity(row): row["version"] for row in upgrades}
-    total = 0
-    for (deployment_id, advisory_id), exposure in state.exposures.items():
-        advisory = state.advisories[advisory_id]
-        identity = (deployment_id, advisory["ecosystem"], advisory["package"])
-        target = moved.get(identity)
-        if target is None or inside(target, advisory["ranges"], advisory["ecosystem"]):
-            total += _weight(state, exposure, day)
-    for (deployment_id, ecosystem, name), target in moved.items():
-        for advisory_id in state.by_package.get((ecosystem, name), ()):
-            if (deployment_id, advisory_id) in state.exposures:
-                continue
-            advisory = state.advisories[advisory_id]
-            if inside(target, advisory["ranges"], ecosystem):
-                exposure = {"deployment_id": deployment_id, "advisory_id": advisory_id,
-                            "fix_by": fix_by(day, advisory["severity"])}
-                total += _weight(state, exposure, day)
-    return total
-
-
-def _horizon_loss(state, day: int, upgrades: list[dict]) -> float:
-    """Expected loss through each deployment's next window."""
     from planner import _expected_weight
 
-    moved = {_identity(row): row["version"] for row in upgrades}
     horizons = {}
 
     def days(deployment_id: str):
@@ -89,30 +65,92 @@ def _horizon_loss(state, day: int, upgrades: list[dict]) -> float:
             horizons[deployment_id] = range(day, following)
         return horizons[deployment_id]
 
-    total = 0.0
+    exposures = {}
+    base_loss = 0
+    base_horizon = 0.0
     for (deployment_id, advisory_id), exposure in state.exposures.items():
+        weight = _weight(state, exposure, day)
+        horizon = sum(_expected_weight(state, exposure, day, future)
+                      for future in days(deployment_id))
+        exposures[(deployment_id, advisory_id)] = weight, horizon
+        base_loss += weight
+        base_horizon += horizon
+    return {"state": state, "day": day, "days": days, "exposures": exposures,
+            "base": (base_loss, base_horizon), "new": {}, "deltas": {}}
+
+
+def _new_exposure_cost(cache: dict, deployment_id: str, advisory_id: str) -> tuple:
+    """Cost of an exposure that a candidate target would newly open."""
+    pair = deployment_id, advisory_id
+    if pair not in cache["new"]:
+        from dependency_planner import _weight
+        from planner import _expected_weight
+
+        state, day = cache["state"], cache["day"]
         advisory = state.advisories[advisory_id]
-        identity = (deployment_id, advisory["ecosystem"], advisory["package"])
-        target = moved.get(identity)
-        if target is None or inside(target, advisory["ranges"], advisory["ecosystem"]):
-            total += sum(_expected_weight(state, exposure, day, future)
-                         for future in days(deployment_id))
-    for (deployment_id, ecosystem, name), target in moved.items():
-        for advisory_id in state.by_package.get((ecosystem, name), ()):
-            if (deployment_id, advisory_id) in state.exposures:
-                continue
-            advisory = state.advisories[advisory_id]
-            if inside(target, advisory["ranges"], ecosystem):
-                exposure = {"deployment_id": deployment_id, "advisory_id": advisory_id,
-                            "fix_by": fix_by(day, advisory["severity"])}
-                total += sum(_expected_weight(state, exposure, day, future)
-                             for future in days(deployment_id))
-    return total
+        exposure = {"deployment_id": deployment_id, "advisory_id": advisory_id,
+                    "fix_by": fix_by(day, advisory["severity"])}
+        cache["new"][pair] = (
+            _weight(state, exposure, day),
+            sum(_expected_weight(state, exposure, day, future)
+                for future in cache["days"](deployment_id)),
+        )
+    return cache["new"][pair]
 
 
-def _value(state, day: int, upgrades: list[dict]) -> float:
+def _delta(cache: dict, identity: tuple, target: str) -> tuple:
+    """Loss change from moving one deployment/package to `target`."""
+    marker = identity, target
+    if marker in cache["deltas"]:
+        return cache["deltas"][marker]
+    state = cache["state"]
+    deployment_id, ecosystem, name = identity
+    immediate = 0
+    horizon = 0.0
+    for advisory_id in state.by_package.get((ecosystem, name), ()):
+        advisory = state.advisories[advisory_id]
+        pair = deployment_id, advisory_id
+        current = cache["exposures"].get(pair)
+        if current is not None:
+            if not inside(target, advisory["ranges"], ecosystem):
+                immediate -= current[0]
+                horizon -= current[1]
+        elif inside(target, advisory["ranges"], ecosystem):
+            added = _new_exposure_cost(cache, deployment_id, advisory_id)
+            immediate += added[0]
+            horizon += added[1]
+    cache["deltas"][marker] = immediate, horizon
+    return immediate, horizon
+
+
+def _evaluate(state, day: int, upgrades: list[dict], cache: dict) -> tuple:
+    moved = {_identity(row): row["version"] for row in upgrades}
+    immediate, horizon = cache["base"]
+    for identity, target in moved.items():
+        change = _delta(cache, identity, target)
+        immediate += change[0]
+        horizon += change[1]
+    return immediate, horizon
+
+
+def _loss(state, day: int, upgrades: list[dict], cache: dict | None = None) -> int:
+    """Post-plan day's weight, including exposures an upgrade would newly open."""
+    cache = _evaluation(state, day) if cache is None else cache
+    return _evaluate(state, day, upgrades, cache)[0]
+
+
+def _horizon_loss(state, day: int, upgrades: list[dict],
+                  cache: dict | None = None) -> float:
+    """Expected loss through each deployment's next window."""
+    cache = _evaluation(state, day) if cache is None else cache
+    return _evaluate(state, day, upgrades, cache)[1]
+
+
+def _value(state, day: int, upgrades: list[dict], cache: dict | None = None) -> float:
     """Rank plans by immediate loss plus expected exposure until their next window."""
-    return IMMEDIATE_WEIGHT * _loss(state, day, upgrades) + _horizon_loss(state, day, upgrades)
+    cache = _evaluation(state, day) if cache is None else cache
+    loss, horizon = _evaluate(state, day, upgrades, cache)
+    return IMMEDIATE_WEIGHT * loss + horizon
 
 
 def _candidates(state, slots: int, entries: list[dict]) -> list[list[dict]]:
@@ -149,19 +187,21 @@ def _candidates(state, slots: int, entries: list[dict]) -> list[list[dict]]:
     return result
 
 
-def _greedy_selection(state, day: int, slots: int, candidates: list[list[dict]]) -> list[dict]:
+def _greedy_selection(state, day: int, slots: int, candidates: list[list[dict]],
+                      cache: dict | None = None) -> list[dict]:
     """The largest marginal gain first, as a fast always-available candidate."""
     from dependency_planner import _cost
 
+    cache = _evaluation(state, day) if cache is None else cache
     selected: list[dict] = []
-    selected_value = _value(state, day, selected)
+    selected_value = _value(state, day, selected, cache)
     for _ in range(len(candidates)):
         best = None
         for candidate in candidates:
             merged = _merge(state, slots, selected, candidate)
             if merged is None:
                 continue
-            value = _value(state, day, merged)
+            value = _value(state, day, merged, cache)
             gain = selected_value - value
             if gain <= 0:
                 continue
@@ -175,11 +215,12 @@ def _greedy_selection(state, day: int, slots: int, candidates: list[list[dict]])
 
 
 def _beam_selections(state, day: int, slots: int,
-                     candidates: list[list[dict]]) -> list[list[dict]]:
+                     candidates: list[list[dict]], cache: dict | None = None) -> list[list[dict]]:
     """Retain diverse partial plans so an expensive early gain cannot crowd out two better ones."""
     from dependency_planner import _cost
 
-    empty_value = _value(state, day, [])
+    cache = _evaluation(state, day) if cache is None else cache
+    empty_value = _value(state, day, [], cache)
     beam = [(empty_value, 0, (), [])]
     for candidate in candidates[:BEAM_CANDIDATES]:
         additions = []
@@ -188,7 +229,7 @@ def _beam_selections(state, day: int, slots: int,
             if merged is None:
                 continue
             marker = _signature(merged)
-            additions.append((_value(state, day, merged), _cost(merged), marker, merged))
+            additions.append((_value(state, day, merged, cache), _cost(merged), marker, merged))
         if not additions:
             continue
         unique = {row[2]: row for row in beam + additions}
@@ -204,17 +245,18 @@ def improve_plan(state, day: int, slots: int, baseline: list[dict],
     candidates = _candidates(state, slots, _entries(state, day))
     if not candidates:
         return baseline
-    selections = [_greedy_selection(state, day, slots, candidates)]
-    selections.extend(_beam_selections(state, day, slots, candidates))
+    cache = _evaluation(state, day)
+    selections = [_greedy_selection(state, day, slots, candidates, cache)]
+    selections.extend(_beam_selections(state, day, slots, candidates, cache))
     best = baseline
-    best_loss = _loss(state, day, baseline)
-    best_value = _value(state, day, baseline)
+    best_loss = _loss(state, day, baseline, cache)
+    best_value = _value(state, day, baseline, cache)
     for selected in selections:
         if not selected:
             continue
         completed = _walk_plan(state, day, slots, allow_repairs, initial=selected)
-        loss = _loss(state, day, completed)
-        value = _value(state, day, completed)
+        loss = _loss(state, day, completed, cache)
+        value = _value(state, day, completed, cache)
         if value < best_value or (value == best_value and loss < best_loss):
             best, best_loss, best_value = completed, loss, value
     return best

@@ -142,6 +142,26 @@ class DependencyOptimizationTests(unittest.TestCase):
                 finally:
                     replay.close()
 
+    def test_one_slot_dependency_workload_is_a_valid_three_day_tie(self):
+        for value in ("1.0.0", "2.0.0", "2.1.0"):
+            self.release("lib", value)
+        self.release("app", "1.0.0", [("lib", "1.0.0", "2.0.0")])
+        self.release("app", "1.1.0", [("lib", "2.0.0", "3.0.0")])
+        self.advisory("ADV-APP", "app", "1.1.0", 90)
+        self.advisory("ADV-LIB", "lib", "2.1.0", 80)
+        self.assertEqual(self.call("POST", "/deployments/d1/changes", "ops",
+                                   {"day": 0, "criticality": 5})[0], 200)
+        self.scan("d1", (("app", "1.0.0"), ("lib", "1.0.0")), day=0)
+
+        for policy in (starting_plan, make_plan):
+            with self.subTest(policy=policy.__name__):
+                total = 0
+                for day in range(3):
+                    upgrades = policy(self.state, day, 1)
+                    self.assertEqual(upgrades, [])
+                    total += _loss(self.state, day, upgrades)
+                self.assertEqual(total, 2550)
+
     def test_search_prefers_two_smaller_gains_over_one_crowding_set(self):
         self.assertEqual(self.call("POST", "/_test/reset", body={
             "teams": [{"team_id": "t1", "token": self.tokens["team"]}],
