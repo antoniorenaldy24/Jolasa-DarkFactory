@@ -1,21 +1,17 @@
 ---
 stage: 4
 work_order: WO-02.r2a
-attempt: 1
-commit_sha: f41e66896d260c00aade6f8f67a6dd6473d44b0a
-verdict: REJECT
-route: REPAIR
+attempt: 2
+commit_sha: 727f265385cbdf82ddd8b736c32712320bf74024
+verdict: ACCEPT
+route: ACCEPTED
 reason: NONE
-tests_sha256: 974722bddc237a37ba6ff19de108d9933e63de4c4355616f695eb94a3b633397
-exit_codes: {"airgap_boot": 0, "diff_audit": 0, "docker_build": 0, "isolated_suite": 1, "mutation_smoke": null, "sla_probe": null, "static_scan": 0}
-metrics: {"durations_s": {"airgap_boot": 1.945, "diff_audit": 0.192, "docker_build": 3.269, "isolated_suite": 36.324, "static_scan": 0.07}, "failing_reqs": ["REQ-02"], "mutant_details": {}, "mutants": {}, "mutation": "ok", "organizer_checks_ok": true, "requests_seen": 221, "tests_failed": 1, "tests_total": 66}
-receipt: review/stage-4/receipts/WO-02.r2a-a1.json
+tests_sha256: c8480fb5375d18b7f45c39df103f3908545786d473bb3872e10b6809b6234424
+exit_codes: {"airgap_boot": 0, "diff_audit": 0, "docker_build": 0, "isolated_suite": 0, "mutation_smoke": 0, "sla_probe": 0, "static_scan": 0}
+metrics: {"durations_s": {"airgap_boot": 1.914, "diff_audit": 0.194, "docker_build": 0.234, "isolated_suite": 39.206, "mutation_smoke": 9.266, "static_scan": 0.073}, "failing_reqs": [], "mutant_details": {"M1": {"duration_s": 7.889, "rc": 1, "status": "killed"}, "M2": {"duration_s": 9.263, "rc": 1, "status": "killed"}, "M3": {"duration_s": 8.075, "rc": 1, "status": "killed"}}, "mutants": {"M1": "killed", "M2": "killed", "M3": "killed"}, "mutation": "ok", "organizer_checks_ok": true, "requests_seen": 334, "tests_failed": 0, "tests_total": 70, "ui_audit": {"console_errors": 0, "external_requests": 0, "has_csp": true, "has_nosniff": true, "interactive_controls": 4, "is_html": true, "mobile_overflow_px": 0, "page_errors": 0, "status": 200, "unlabeled_inputs": 0}}
+receipt: review/stage-4/receipts/WO-02.r2a-a2.json
 ---
 
 ## DEFECTS
 
-1. REQ-02 — Historical exposure `opened_day` resets on a same-day close/reopen.
-   Repro: reset; release `libz` 1.0.0/2.0.0/3.0.0 and `alpha` 1.0.0; publish `A-plain` (plain `libz` [1.0.0, 2.5.0), day 0); accept d1 scans in this order: day 19 (wren libz 1.0.0, heron alpha 1.0.0), day 10 (plain libz 3.0.0), day 15 (plain libz 2.0.0), day 5 (plain libz 2.0.0), day 10 (plain libz 2.0.0), day 15 (plain libz 3.0.0); then `GET /exposures?as_of=14` as `ops-1`.
-   Expected: d1/A-plain `opened_day` == 5 (end-of-day reads show the exposure continuously open from day 5 through day 14; day 15 closes it).
-   Actual: `opened_day` == 10.
-   Output: `assert 10 == 5`
+none
