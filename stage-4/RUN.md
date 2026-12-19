@@ -28,8 +28,9 @@ accepted on the plan day, ranks the rest by same-day weight, tries the oldest de
 closing release first, restarts after each addition, and falls back to the first exposure with a
 compatible coordinated closing set, choosing a set with the fewest upgrades. It counts shared
 ecosystem slots and excludes frozen deployments and yanked releases. The service compares the
-combined post-plan and through-next-window loss of coordinated sets and alternative closing
-targets across the shared budget, using a bounded beam to avoid greedy slot crowding. Spare
+combined post-plan and through-next-actionable-window loss of coordinated sets and alternative
+closing targets across the shared budget, skipping known frozen windows and using a bounded beam
+to avoid greedy slot crowding. Spare
 slots may move packages that are not currently exposed to a nearby latest release outside all
 known advisory ranges when every dependency rule allows it, prioritizing critical packages with
 active release and advisory histories.
