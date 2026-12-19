@@ -53,6 +53,7 @@ class DashboardTests(unittest.TestCase):
             "dashboard-token", "dashboard-open", "dashboard-refresh", "dashboard-error",
             "summary-day", "summary-open-exposures", "summary-overdue",
             "summary-exploited-open", "summary-risk", "exposures-ecosystem", "exposures",
+            "exposures-empty",
         }
         self.assertEqual(required - set(self.parser.elements), set())
         for testid in required:
@@ -67,6 +68,7 @@ class DashboardTests(unittest.TestCase):
         initially_hidden = {
             "dashboard-error", "summary-day", "summary-open-exposures", "summary-overdue",
             "summary-exploited-open", "summary-risk", "exposures-ecosystem", "exposures",
+            "exposures-empty",
         }
         self.assertTrue(initially_hidden <= self.parser.hidden_testids)
         self.assertEqual(self.parser.options, ["", "plain", "wren", "heron", "crane"])
@@ -101,6 +103,25 @@ class DashboardTests(unittest.TestCase):
         self.assertIn('`${exposure.ecosystem} ${exposure.package}`', PAGE)
         self.assertIn('new URLSearchParams({limit: "50"})', PAGE)
         self.assertIn("if (controller) controller.abort()", PAGE)
+
+    def test_empty_result_is_outside_rows_and_toggled_after_success(self):
+        tag, attributes = self.parser.elements["exposures-empty"][0]
+        self.assertEqual(tag, "p")
+        self.assertEqual(attributes.get("id"), "exposures-empty")
+        self.assertEqual(attributes.get("role"), "status")
+        self.assertIn("hidden", attributes)
+        rows_at = PAGE.index('<div id="exposures"')
+        empty_at = PAGE.index('<p id="exposures-empty"')
+        self.assertLess(PAGE.index("</div>", rows_at), empty_at)
+        self.assertLess(empty_at, PAGE.index("</section>", rows_at))
+        for snippet in (
+                'const emptyBox = byId("exposures-empty");',
+                "emptyBox.hidden = true;",
+                'emptyBox.textContent = "";',
+                "emptyBox.hidden = rows.length > 0;",
+                '"No open exposures match the selected ecosystem."',
+                "render(summary, exposureData, ecosystem);"):
+            self.assertIn(snippet, PAGE)
 
     def test_html_response_metadata(self):
         handler = object.__new__(Handler)

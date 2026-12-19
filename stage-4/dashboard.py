@@ -59,6 +59,7 @@ button.secondary { background: #fff; color: #1859b7; }
 .filter { width: min(230px, 100%); }
 .filter label { margin-bottom: 4px; }
 .rows { display: grid; gap: 8px; }
+.empty-result { color: #526079; margin: 12px 0 0; }
 .exposure { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 1.4fr) minmax(0, 1fr) minmax(0, 1fr);
   gap: 10px; padding: 11px 12px; border: 1px solid #e0e6ef; border-radius: 8px;
   background: #fafbfe; align-items: center; }
@@ -115,6 +116,7 @@ button.secondary { background: #fff; color: #1859b7; }
 </div>
 </div>
 <div id="exposures" data-testid="exposures" class="rows" aria-live="polite"></div>
+<p id="exposures-empty" data-testid="exposures-empty" class="empty-result" role="status" hidden></p>
 </section>
 </section>
 </main>
@@ -127,6 +129,7 @@ button.secondary { background: #fff; color: #1859b7; }
   const fleet = byId("fleet");
   const errorBox = byId("dashboard-error");
   const exposuresBox = byId("exposures");
+  const emptyBox = byId("exposures-empty");
   const summaryFields = {
     day: "summary-day",
     open_exposures: "summary-open-exposures",
@@ -190,6 +193,8 @@ button.secondary { background: #fff; color: #1859b7; }
   function clearFleet() {
     fleet.hidden = true;
     exposuresBox.replaceChildren();
+    emptyBox.hidden = true;
+    emptyBox.textContent = "";
     Object.values(summaryFields).forEach((id) => { byId(id).textContent = ""; });
   }
 
@@ -225,12 +230,16 @@ button.secondary { background: #fff; color: #1859b7; }
     return row;
   }
 
-  function render(summary, exposureData) {
+  function render(summary, exposureData, ecosystem) {
     Object.entries(summaryFields).forEach(([field, id]) => {
       byId(id).textContent = decimal(summary[field]);
     });
     const rows = exposureData.exposures.slice(0, 50).map(exposureRow);
     exposuresBox.replaceChildren(...rows);
+    emptyBox.textContent = rows.length ? "" : (ecosystem
+      ? "No open exposures match the selected ecosystem."
+      : "No open exposures.");
+    emptyBox.hidden = rows.length > 0;
     errorBox.hidden = true;
     errorBox.textContent = "";
     fleet.hidden = false;
@@ -255,7 +264,7 @@ button.secondary { background: #fff; color: #1859b7; }
         getJSON(`/exposures?${parameters.toString()}`, token, signal)
       ]);
       if (serial !== sequence) return;
-      render(summary, exposureData);
+      render(summary, exposureData, ecosystem);
     } catch (error) {
       if (serial !== sequence || error.name === "AbortError") return;
       showError(error.message || "The request could not be completed.");
