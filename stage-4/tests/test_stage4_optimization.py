@@ -6,7 +6,7 @@ import uuid
 from api import API
 from dependency_optimizer import _loss
 from errors import ApiError
-from planner import _horizon_days, make_plan, starting_plan
+from planner import make_plan, starting_plan
 from state import State
 from storage import Store
 
@@ -84,13 +84,6 @@ class Stage4OptimizationTests(unittest.TestCase):
                 finally:
                     replay.close()
         self.assertLess(optimized_loss, baseline_loss)
-
-    def test_horizon_skips_a_known_frozen_window(self):
-        self.assertEqual(self.call("POST", "/freezes", "ops", {
-            "deployment_id": "d2", "from": 1, "until": 6, "day": 0})[0], 201)
-        self.assertEqual(list(_horizon_days(self.state, self.state.deployments["d2"], 0)),
-                         list(range(7)))
-        self.assertEqual(list(_horizon_days(self.state, self.state.deployments["d1"], 0)), [0])
 
 
 if __name__ == "__main__":

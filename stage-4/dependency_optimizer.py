@@ -59,14 +59,16 @@ def _merge(state, slots: int, current: list[dict], candidate: list[dict]):
 def _evaluation(state, day: int) -> dict:
     """Precompute the unchanged fleet cost and the horizons used by every candidate."""
     from dependency_planner import _weight
-    from planner import _expected_weight, _horizon_days
+    from planner import _expected_weight
 
     horizons = {}
 
     def days(deployment_id: str):
         if deployment_id not in horizons:
-            horizons[deployment_id] = _horizon_days(
-                state, state.deployments[deployment_id], day)
+            deployment = state.deployments[deployment_id]
+            following = day + next(offset for offset in range(1, 8)
+                                   if (day + offset) % 7 in deployment["windows"])
+            horizons[deployment_id] = range(day, following)
         return horizons[deployment_id]
 
     exposures = {}

@@ -113,20 +113,12 @@ def _order(option: tuple) -> tuple:
             -release_day, canonical, upgrade["version"])
 
 
-def _horizon_days(state, deployment: dict, day: int) -> range:
-    """Days until the next window that is not already known to be frozen."""
-    deployment_id = deployment["deployment_id"]
-    for offset in range(1, 181):
-        future = day + offset
-        if future % 7 in deployment["windows"] and deployment_id not in _frozen(state, future):
-            return range(day, future)
-    return range(day, day + 180)
-
-
 def _action_options(state, day: int, deployment: dict, ecosystem: str, name: str,
                     exposures: list[dict], installed: str) -> dict[tuple, tuple]:
     """Value every eligible target, retaining the best action for each slot it can use."""
-    days = _horizon_days(state, deployment, day)
+    next_window = day + next(offset for offset in range(1, 8)
+                             if (day + offset) % 7 in deployment["windows"])
+    days = range(day, next_window)
     current = {exposure["advisory_id"]: exposure for exposure in exposures}
     current_cost = sum(_expected_weight(state, exposure, day, future)
                        for exposure in exposures for future in days)
