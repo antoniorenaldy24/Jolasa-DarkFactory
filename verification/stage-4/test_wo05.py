@@ -121,7 +121,55 @@ def _truth_loss(spec, running, day):
     return total
 
 
+def _rule3_ok(spec, running_by_dep, upgrades):
+    by_dep = {}
+    for u in upgrades:
+        by_dep.setdefault(u["deployment_id"], {})[u["package"]] = u["version"]
+    for dep, moved_versions in by_dep.items():
+        running = dict(running_by_dep[dep])
+        running.update(moved_versions)
+        moved = set(moved_versions)
+        for pkg, v in running.items():
+            for dpkg, rng in spec["requires"].get((pkg, v), []):
+                if (pkg in moved or dpkg in moved) and \
+                        not _inside(running.get(dpkg), rng):
+                    return False
+    return True
+
+
+def _plan_errors(spec, running_by_dep, day, slots, upgrades):
+    errors = []
+    if len(upgrades) > slots:
+        errors.append(f"too many upgrades {len(upgrades)} > {slots}")
+    seen = set()
+    for u in upgrades:
+        dep = u.get("deployment_id")
+        pkg = u.get("package")
+        ver = u.get("version")
+        if dep not in spec["deployments"]:
+            errors.append(f"unknown deployment {dep}")
+            continue
+        if day % 7 not in spec["deployments"][dep]["windows"]:
+            errors.append(f"outside window {dep} day {day}")
+        if pkg not in running_by_dep[dep]:
+            errors.append(f"{dep} does not run {pkg}")
+            continue
+        if (dep, pkg) in seen:
+            errors.append(f"duplicate upgrade {dep}/{pkg}")
+        seen.add((dep, pkg))
+        if ver not in spec["releases"].get(pkg, []):
+            errors.append(f"unreleased {pkg} {ver}")
+        elif _vt(ver) <= _vt(running_by_dep[dep][pkg]):
+            errors.append(f"not newer {dep}/{pkg} {ver}")
+    if not errors and not _rule3_ok(spec, running_by_dep, upgrades):
+        errors.append("rule 3 dependency violation")
+    return errors
+
+
 class Policy:
+    """The stage-4 starting policy: stage 3's dependency-aware oldest-fit walk and
+    fewest-upgrade fallback, with plan-day accepted exposures removed first."""
+
     def __init__(self, spec):
         self.spec = spec
         self.releases = spec["releases"]
@@ -147,19 +195,8 @@ class Policy:
                 * self.advisories[aid]["severity"])
 
     def _rule3(self, upgrades):
-        by_dep = {}
-        for u in upgrades:
-            by_dep.setdefault(u["deployment_id"], {})[u["package"]] = u["version"]
-        for dep, moved_versions in by_dep.items():
-            running = dict(self.deployments[dep]["running"])
-            running.update(moved_versions)
-            moved = set(moved_versions)
-            for pkg, v in running.items():
-                for dpkg, rng in self.requirements.get((pkg, v), []):
-                    if (pkg in moved or dpkg in moved) and \
-                            not _inside(running.get(dpkg), rng):
-                        return False
-        return True
+        return _rule3_ok(self.spec, {
+            dep: d["running"] for dep, d in self.deployments.items()}, upgrades)
 
     def _closes(self, upgrades, dep, aid):
         running = dict(self.deployments[dep]["running"])
@@ -170,7 +207,7 @@ class Policy:
         v = running.get(pkg)
         return v is not None and not _covered(v, self.advisories[aid]["ranges"])
 
-    def _fewest_set(self, dep, aid, planned_pairs, existing):
+    def _fewest_set(self, dep, aid, planned_pairs, existing, slots):
         choices = []
         for pkg in sorted(self.deployments[dep]["running"]):
             if (dep, pkg) in planned_pairs:
@@ -180,6 +217,8 @@ class Policy:
                             if _vt(v) > _vt(run_v)], key=_vt)
             choices.append((pkg, cands))
         for size in range(1, len(choices) + 1):
+            if len(existing) + size > slots:
+                break
             found = []
             for combo in itertools.combinations(choices, size):
                 for versions in itertools.product(*[c for _, c in combo]):
@@ -229,6 +268,8 @@ class Policy:
                                 and not _covered(v, self.advisories[aid]["ranges"])],
                                key=_vt)
                 for v in cands:
+                    if len(upgrades) >= slots:
+                        break
                     cand = {"deployment_id": dep, "package": pkg, "version": v}
                     if self._rule3(upgrades + [cand]):
                         upgrades.append(cand)
@@ -236,7 +277,7 @@ class Policy:
                         break
             return added
 
-        while True:
+        while len(upgrades) < slots:
             if walk():
                 continue
             found = None
@@ -245,7 +286,7 @@ class Policy:
                 if has_pair(dep, pkg):
                     continue
                 planned = {(u["deployment_id"], u["package"]) for u in upgrades}
-                sol = self._fewest_set(dep, aid, planned, upgrades)
+                sol = self._fewest_set(dep, aid, planned, upgrades, slots)
                 if sol is not None:
                     found = sol
                     break
@@ -274,8 +315,15 @@ def _service_benchmark(http, base_url, spec, days, slots):
     scanned = {dep: dict(pkgs) for dep, pkgs in running.items()}
     service_loss, policy_loss = 0, 0
     service_plans, policy_plans = [], []
+    plan_errors = []
     policy = Policy(spec)
     for day in range(1, days + 1):
+        if day > 1:
+            for dep, pkgs in sorted(running.items()):
+                if pkgs != scanned[dep]:
+                    statuses.append(scan(http, base_url, dep, day, [
+                        ("plain", p, v) for p, v in sorted(pkgs.items())]).status_code)
+                    scanned[dep] = dict(pkgs)
         for a in spec.get("acceptances", []):
             if a["day"] == day:
                 statuses.append(accept(http, base_url, {
@@ -283,16 +331,11 @@ def _service_benchmark(http, base_url, spec, days, slots):
                     "advisory_id": a["advisory_id"],
                     "until": a["until"], "day": day,
                 }).status_code)
-        if day > 1:
-            for dep, pkgs in sorted(running.items()):
-                if pkgs != scanned[dep]:
-                    statuses.append(scan(http, base_url, dep, day, [
-                        ("plain", p, v) for p, v in sorted(pkgs.items())]).status_code)
-                    scanned[dep] = dict(pkgs)
         r = plan(http, base_url, day, slots)
         statuses.append(r.status_code)
         ups = r.json()["plan"]["upgrades"] if r.status_code == 201 else []
         service_plans.append(ups)
+        plan_errors.extend(_plan_errors(spec, running, day, slots, ups))
         for u in ups:
             running[u["deployment_id"]][u["package"]] = u["version"]
         service_loss += _truth_loss(spec, running, day)
@@ -300,7 +343,7 @@ def _service_benchmark(http, base_url, spec, days, slots):
         policy_plans.append(p_ups)
         policy.carry(p_ups)
         policy_loss += policy.day_loss(day)
-    return service_loss, policy_loss, service_plans, policy_plans, statuses
+    return service_loss, policy_loss, service_plans, policy_plans, statuses, plan_errors
 
 
 def _req(pkg, intro, fixed):
@@ -314,15 +357,18 @@ def _spec(deployments, releases, requires, advisories, acceptances):
 
 
 @pytest.mark.req("REQ-45")
-def test_req45_beat_stage4_acceptance_aware_starting_policy(http, base_url):
-    spec_a = _spec(
+def test_req45_benchmark_acceptance_aware_multi_advisory(http, base_url):
+    spec = _spec(
         {
             "d1": {"criticality": 5, "windows": [0, 1, 2, 3, 4, 5, 6],
                    "running": {"p": "1.0.0"}},
-            "d2": {"criticality": 4, "windows": [0, 1, 2, 3, 4, 5, 6],
+            "d2": {"criticality": 2, "windows": [0, 1, 2, 3, 4, 5, 6],
                    "running": {"q": "1.0.0"}},
+            "d3": {"criticality": 5, "windows": [0, 1, 2, 3, 4, 5, 6],
+                   "running": {"r": "1.0.0"}},
         },
-        {"p": ["1.0.0", "2.0.0", "3.0.0"], "q": ["1.0.0", "2.0.0"]},
+        {"p": ["1.0.0", "2.0.0", "3.0.0"], "q": ["1.0.0", "2.0.0"],
+         "r": ["1.0.0", "2.0.0"]},
         {},
         {
             "A1": {"package": "p", "ranges": [_req("p", "1.0.0", "2.0.0")],
@@ -331,39 +377,116 @@ def test_req45_beat_stage4_acceptance_aware_starting_policy(http, base_url):
                    "severity": 40},
             "B1": {"package": "q", "ranges": [_req("q", "1.0.0", "2.0.0")],
                    "severity": 80},
+            "C1": {"package": "r", "ranges": [_req("r", "1.0.0", "2.0.0")],
+                   "severity": 90},
         },
-        [{"deployment_id": "d2", "advisory_id": "B1",
-          "from": 1, "until": 3, "day": 1}],
+        [{"deployment_id": "d3", "advisory_id": "C1",
+          "from": 1, "until": 2, "day": 1}],
     )
-    svc_a, pol_a, svc_plans_a, pol_plans_a, statuses_a = _service_benchmark(
-        http, base_url, spec_a, 3, 2)
-    assert all(s in (200, 201, 204) for s in statuses_a)
-    assert len(svc_plans_a) == 3 and len(pol_plans_a) == 3
-    assert not any(u["package"] == "q" for u in pol_plans_a[0])
-    assert any(u["package"] == "p" and u["version"] == "2.0.0"
-               for u in pol_plans_a[0])
-    assert pol_a == 200
-    assert svc_a < pol_a
+    svc, pol, svc_plans, pol_plans, statuses, errors = _service_benchmark(
+        http, base_url, spec, 3, 2)
+    assert all(s in (200, 201, 204) for s in statuses)
+    assert len(svc_plans) == 3 and len(pol_plans) == 3
+    assert errors == []
+    pol_day1 = {(u["deployment_id"], u["package"], u["version"])
+                for u in pol_plans[0]}
+    assert pol_day1 == {("d1", "p", "2.0.0"), ("d2", "q", "2.0.0")}
+    assert not any(u["deployment_id"] == "d3" for u in pol_plans[0])
+    assert [(u["deployment_id"], u["package"], u["version"])
+            for u in pol_plans[1]] == [("d1", "p", "3.0.0")]
+    assert [(u["deployment_id"], u["package"], u["version"])
+            for u in pol_plans[2]] == [("d3", "r", "2.0.0")]
+    assert pol > 0
+    assert svc < pol
 
-    spec_b = _spec(
-        {"d1": {"criticality": 5, "windows": [0, 1, 2, 3, 4, 5, 6],
-                "running": {"app": "1.0.0", "lib": "1.0.0"}}},
-        {"lib": ["1.0.0", "2.0.0", "2.1.0"], "app": ["1.0.0", "1.1.0"]},
+
+@pytest.mark.req("REQ-45")
+def test_req45_benchmark_dependency_set_beats_single_upgrades(http, base_url):
+    spec = _spec(
+        {
+            "d1": {"criticality": 5, "windows": [0, 1, 2, 3, 4, 5, 6],
+                   "running": {"app": "1.0.0", "lib": "1.0.0"}},
+            "d2": {"criticality": 2, "windows": [0, 1, 2, 3, 4, 5, 6],
+                   "running": {"q": "1.0.0"}},
+            "d3": {"criticality": 2, "windows": [0, 1, 2, 3, 4, 5, 6],
+                   "running": {"r": "1.0.0"}},
+        },
+        {"app": ["1.0.0", "1.1.0"], "lib": ["1.0.0", "2.0.0"],
+         "q": ["1.0.0", "1.1.0"], "r": ["1.0.0", "1.1.0"]},
         {
             ("app", "1.0.0"): [("lib", _req("lib", "1.0.0", "2.0.0"))],
             ("app", "1.1.0"): [("lib", _req("lib", "2.0.0", "3.0.0"))],
         },
         {
-            "ADV-APP": {"package": "app", "ranges": [_req("app", "1.0.0", "1.1.0")],
+            "ADV-APP": {"package": "app",
+                        "ranges": [_req("app", "1.0.0", "1.1.0")],
                         "severity": 90},
-            "ADV-LIB": {"package": "lib", "ranges": [_req("lib", "1.0.0", "2.1.0")],
-                        "severity": 80},
+            "ADV-Q": {"package": "q",
+                      "ranges": [_req("q", "1.0.0", "1.1.0")],
+                      "severity": 30},
+            "ADV-R": {"package": "r",
+                      "ranges": [_req("r", "1.0.0", "1.1.0")],
+                      "severity": 20},
         },
         [],
     )
-    svc_b, pol_b, svc_plans_b, pol_plans_b, statuses_b = _service_benchmark(
-        http, base_url, spec_b, 3, 1)
-    assert all(s in (200, 201, 204) for s in statuses_b)
-    assert len(svc_plans_b) == 3 and len(pol_plans_b) == 3
-    assert pol_b > 0
-    assert svc_b < pol_b
+    svc, pol, svc_plans, pol_plans, statuses, errors = _service_benchmark(
+        http, base_url, spec, 3, 2)
+    assert all(s in (200, 201, 204) for s in statuses)
+    assert len(svc_plans) == 3 and len(pol_plans) == 3
+    assert errors == []
+    assert [(u["deployment_id"], u["package"], u["version"])
+            for u in pol_plans[0]] == [
+        ("d2", "q", "1.1.0"), ("d3", "r", "1.1.0")]
+    assert [(u["deployment_id"], u["package"], u["version"])
+            for u in pol_plans[1]] == [
+        ("d1", "app", "1.1.0"), ("d1", "lib", "2.0.0")]
+    assert pol > 0
+    assert svc < pol
+
+
+@pytest.mark.req("REQ-45")
+def test_req45_benchmark_windows_acceptance_and_dependency_priority(http, base_url):
+    spec = _spec(
+        {
+            "d1": {"criticality": 4, "windows": [0, 1, 2, 3, 4, 5, 6],
+                   "running": {"app": "1.0.0", "lib": "1.0.0"}},
+            "d2": {"criticality": 5, "windows": [1],
+                   "running": {"p": "1.0.0"}},
+            "d3": {"criticality": 2, "windows": [0, 1, 2, 3, 4, 5, 6],
+                   "running": {"q": "1.0.0"}},
+        },
+        {"app": ["1.0.0", "1.1.0"], "lib": ["1.0.0", "2.0.0"],
+         "p": ["1.0.0", "2.0.0"], "q": ["1.0.0", "1.1.0"]},
+        {
+            ("app", "1.0.0"): [("lib", _req("lib", "1.0.0", "2.0.0"))],
+            ("app", "1.1.0"): [("lib", _req("lib", "2.0.0", "3.0.0"))],
+        },
+        {
+            "ADV-APP": {"package": "app",
+                        "ranges": [_req("app", "1.0.0", "1.1.0")],
+                        "severity": 80},
+            "ADV-P": {"package": "p",
+                      "ranges": [_req("p", "1.0.0", "2.0.0")],
+                      "severity": 90},
+            "ADV-Q": {"package": "q",
+                      "ranges": [_req("q", "1.0.0", "1.1.0")],
+                      "severity": 30},
+        },
+        [{"deployment_id": "d2", "advisory_id": "ADV-P",
+          "from": 1, "until": 2, "day": 1}],
+    )
+    svc, pol, svc_plans, pol_plans, statuses, errors = _service_benchmark(
+        http, base_url, spec, 3, 2)
+    assert all(s in (200, 201, 204) for s in statuses)
+    assert len(svc_plans) == 3 and len(pol_plans) == 3
+    assert errors == []
+    assert [(u["deployment_id"], u["package"], u["version"])
+            for u in pol_plans[0]] == [("d3", "q", "1.1.0")]
+    assert not any(u["deployment_id"] == "d2" for u in pol_plans[0])
+    assert [(u["deployment_id"], u["package"], u["version"])
+            for u in pol_plans[1]] == [
+        ("d1", "app", "1.1.0"), ("d1", "lib", "2.0.0")]
+    assert pol_plans[2] == []
+    assert pol > 0
+    assert svc < pol
