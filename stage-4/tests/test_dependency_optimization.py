@@ -4,6 +4,7 @@ import unittest
 import uuid
 
 from api import API
+from dependency_optimizer import _loss
 from errors import ApiError
 from planner import exposure_weight, make_plan, starting_plan
 from state import State
@@ -57,20 +58,20 @@ class DependencyOptimizationTests(unittest.TestCase):
             "severity": severity, "likelihood": 120, "day": 0,
         })[0], 201)
 
-    def scan(self, deployment_id, packages):
+    def scan(self, deployment_id, packages, day=1):
         self.assertEqual(self.call("POST", f"/deployments/{deployment_id}/scans", "scanner", {
-            "day": 1, "packages": [{"package": package, "version": value}
-                                   for package, value in packages],
+            "day": day, "packages": [{"package": package, "version": value}
+                                     for package, value in packages],
         })[0], 200)
 
-    def loss(self, upgrades):
+    def loss(self, upgrades, day=1):
         moved = {(row["deployment_id"], row["package"]): row["version"] for row in upgrades}
         total = 0
         for (deployment_id, advisory_id), exposure in self.state.exposures.items():
             advisory = self.state.advisories[advisory_id]
             target = moved.get((deployment_id, advisory["package"]), exposure["version"])
             if inside(target, advisory["ranges"], advisory["ecosystem"]):
-                total += exposure_weight(self.state, exposure, 1)
+                total += exposure_weight(self.state, exposure, day)
         return total
 
     def test_cascading_sets_close_combined_exposures_across_shared_budget(self):
@@ -107,14 +108,40 @@ class DependencyOptimizationTests(unittest.TestCase):
         self.advisory("ADV-LIB", "lib", "2.1.0", 80)
         self.assertEqual(self.call("POST", "/deployments/d1/changes", "ops",
                                    {"day": 0, "criticality": 5})[0], 200)
-        self.scan("d1", (("app", "1.0.0"), ("lib", "1.0.0")))
+        self.scan("d1", (("app", "1.0.0"), ("lib", "1.0.0")), day=0)
 
-        baseline = starting_plan(self.state, 1, 2)
-        optimized = make_plan(self.state, 1, 2)
-        self.assertEqual(self.loss(baseline), 400)
-        self.assertEqual(self.loss(optimized), 0)
+        baseline = starting_plan(self.state, 0, 2)
+        optimized = make_plan(self.state, 0, 2)
+        self.assertEqual(self.loss(baseline, 0), 400)
+        self.assertEqual(self.loss(optimized, 0), 0)
         self.assertEqual({(row["package"], row["version"]) for row in optimized},
                          {("app", "1.1.0"), ("lib", "2.1.0")})
+
+        # Carry out three daily plans independently, as the quarter-loss benchmark does.
+        for policy, first, expected in ((starting_plan, baseline, 400),
+                                        (make_plan, optimized, 0)):
+            with self.subTest(policy=policy.__name__), tempfile.TemporaryDirectory() as root:
+                replay = State(Store(f"{root}/service.db"))
+                try:
+                    replay.import_snapshot(self.state.export())
+                    upgrades = first
+                    total = 0
+                    for day in range(3):
+                        if day:
+                            upgrades = policy(replay, day, 2)
+                        total += _loss(replay, day, upgrades)
+                        if day < 2:
+                            running = {(row["ecosystem"], row["package"]): row["version"]
+                                       for row in replay.deployments["d1"]["packages"]}
+                            running.update({(row["ecosystem"], row["package"]): row["version"]
+                                            for row in upgrades})
+                            replay.scan("d1", {"day": day + 1, "packages": [
+                                {"ecosystem": ecosystem, "package": package, "version": value}
+                                for (ecosystem, package), value in sorted(running.items())]})
+                    self.assertEqual(total, expected)
+                finally:
+                    replay.close()
+
     def test_search_prefers_two_smaller_gains_over_one_crowding_set(self):
         self.assertEqual(self.call("POST", "/_test/reset", body={
             "teams": [{"team_id": "t1", "token": self.tokens["team"]}],
