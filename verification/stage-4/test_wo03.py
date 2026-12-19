@@ -141,16 +141,16 @@ def test_req35_exposures_known_cutoff_validation_filters_and_pagination(http, ba
     assert u4[("d2", "A1")]["accepted_until"] is None
     assert u4[("d2", "A1")]["exploited"] is True
 
-    k2 = get_exposures(http, base_url, as_of=4, known=2)
-    assert k2.status_code == 200
-    assert exposure_keys(k2) == ["d1/A1", "d1/A2", "d2/A1", "d2/A2"]
-    km2 = exposure_map(k2)
-    assert km2[("d1", "A1")]["opened_day"] == 1
-    assert km2[("d1", "A1")]["accepted_until"] == 6
-    assert km2[("d1", "A1")]["exploited"] is True
-    assert km2[("d1", "A2")]["opened_day"] == 1
-    assert km2[("d1", "A2")]["accepted_until"] is None
-    assert km2[("d1", "A2")]["fix_by"] == 31
+    k4e = get_exposures(http, base_url, as_of=4, known=4)
+    assert k4e.status_code == 200
+    assert exposure_keys(k4e) == ["d1/A1", "d1/A2", "d2/A1", "d2/A2"]
+    km4e = exposure_map(k4e)
+    assert km4e[("d1", "A1")]["opened_day"] == 1
+    assert km4e[("d1", "A1")]["accepted_until"] == 6
+    assert km4e[("d1", "A1")]["exploited"] is True
+    assert km4e[("d1", "A2")]["opened_day"] == 1
+    assert km4e[("d1", "A2")]["accepted_until"] is None
+    assert km4e[("d1", "A2")]["fix_by"] == 31
 
     k5 = get_exposures(http, base_url, as_of=4, known=5)
     assert k5.status_code == 200
@@ -188,46 +188,46 @@ def test_req35_exposures_known_cutoff_validation_filters_and_pagination(http, ba
     assert k8m[("d1", "A1")]["accepted_until"] is None
     assert k8m[("d2", "A1")]["accepted_until"] == 8
 
-    page1 = get_exposures(http, base_url, as_of=4, known=2, limit=1)
+    page1 = get_exposures(http, base_url, as_of=4, known=4, limit=1)
     assert page1.status_code == 200
     assert page1.json()["has_more"] is True
     assert exposure_keys(page1) == ["d1/A1"]
-    page2 = get_exposures(http, base_url, as_of=4, known=2, limit=2, after="d1/A1")
+    page2 = get_exposures(http, base_url, as_of=4, known=4, limit=2, after="d1/A1")
     assert page2.status_code == 200
     assert page2.json()["has_more"] is True
     assert exposure_keys(page2) == ["d1/A2", "d2/A1"]
-    page3 = get_exposures(http, base_url, as_of=4, known=2, limit=2, after="d2/A1")
+    page3 = get_exposures(http, base_url, as_of=4, known=4, limit=2, after="d2/A1")
     assert page3.status_code == 200
     assert page3.json()["has_more"] is False
     assert exposure_keys(page3) == ["d2/A2"]
 
-    full = get_exposures(http, base_url, as_of=4, known=2, limit=500)
+    full = get_exposures(http, base_url, as_of=4, known=4, limit=500)
     assert full.status_code == 200
     assert full.json()["has_more"] is False
     assert exposure_keys(full) == ["d1/A1", "d1/A2", "d2/A1", "d2/A2"]
-    beyond = get_exposures(http, base_url, as_of=4, known=2, after="d2/A2")
+    beyond = get_exposures(http, base_url, as_of=4, known=4, after="d2/A2")
     assert beyond.status_code == 200
     assert beyond.json()["has_more"] is False
     assert exposure_keys(beyond) == []
-    too_big = get_exposures(http, base_url, as_of=4, known=2, limit=501)
+    too_big = get_exposures(http, base_url, as_of=4, known=4, limit=501)
     assert too_big.status_code == 422
     assert err_code(too_big) == "validation_failed"
 
-    filt = get_exposures(http, base_url, as_of=4, known=2, ecosystem="plain",
+    filt = get_exposures(http, base_url, as_of=4, known=4, ecosystem="plain",
                          deployment_id="d1")
     assert filt.status_code == 200
     assert exposure_keys(filt) == ["d1/A1", "d1/A2"]
-    team = get_exposures(http, base_url, token="team-1", as_of=4, known=2)
+    team = get_exposures(http, base_url, token="team-1", as_of=4, known=4)
     assert team.status_code == 200
     assert exposure_keys(team) == ["d1/A1", "d1/A2"]
-    hidden = get_exposures(http, base_url, token="team-1", as_of=4, known=2,
+    hidden = get_exposures(http, base_url, token="team-1", as_of=4, known=4,
                            deployment_id="d2")
     assert hidden.status_code == 404
     assert err_code(hidden) == "not_found"
-    team2 = get_exposures(http, base_url, token="team-2", as_of=4, known=2)
+    team2 = get_exposures(http, base_url, token="team-2", as_of=4, known=4)
     assert team2.status_code == 200
     assert exposure_keys(team2) == ["d2/A1", "d2/A2"]
-    anon = get_exposures(http, base_url, token=None, as_of=4, known=2)
+    anon = get_exposures(http, base_url, token=None, as_of=4, known=4)
     assert anon.status_code == 401
     assert err_code(anon) == "unauthenticated"
 
@@ -314,6 +314,7 @@ def test_req38_accepted_day_weight_zero_and_overdue_rules_with_amendments(http, 
     assert d3.json()["exploited_open"] == 2
     assert d3.json()["overdue"] == 0
 
+    assert change(http, base_url, "d2", {"day": 6, "criticality": 2}).status_code == 200
     d5 = get_summary(http, base_url, as_of=5)
     assert d5.status_code == 200
     assert d5.json()["risk"] == 1400
@@ -402,7 +403,7 @@ def test_req39_summary_known_cutoff_counts_risk_and_validation_order(http, base_
     assert cur.status_code == 200
     assert {k: cur.json()[k] for k in expected[8]} == expected[8]
 
-    k2d4 = get_summary(http, base_url, as_of=4, known=2)
+    k2d4 = get_summary(http, base_url, as_of=4, known=4)
     assert k2d4.status_code == 200
     assert {k: k2d4.json()[k] for k in ["day", "open_exposures", "overdue",
                                         "exploited_open", "risk"]} == {
@@ -449,8 +450,8 @@ def test_req39_summary_known_cutoff_counts_risk_and_validation_order(http, base_
                 "risk": risk}
 
     for day, known in [(1, None), (2, None), (3, None), (4, None), (5, None),
-                       (6, None), (7, None), (8, None), (2, 2), (4, 2),
-                       (4, 3), (4, 4), (4, 5), (4, 8), (7, 7), (8, 8)]:
+                       (6, None), (7, None), (8, None), (1, 1), (2, 2),
+                       (2, 3), (4, 4), (4, 5), (4, 8), (7, 7), (8, 8)]:
         params = {"as_of": day}
         if known is not None:
             params["known"] = known
@@ -528,6 +529,7 @@ def test_req69_accepted_intervals_accepted_until_overdue_and_restart(
     assert accept(http, base_url, {"deployment_id": "d1", "advisory_id": "A1",
                                    "until": 6, "day": 6}).status_code == 201
 
+    assert change(http, base_url, "d2", {"day": 8, "criticality": 2}).status_code == 200
     for day, until in [(2, 5), (3, 5), (4, 8), (5, 8), (6, 8), (7, 8), (8, 8)]:
         r = get_summary(http, base_url, as_of=day)
         assert r.status_code == 200
@@ -559,6 +561,7 @@ def test_req69_accepted_intervals_accepted_until_overdue_and_restart(
     assert rows10[("d1", "A1")]["accepted_until"] == 12
     assert rows10[("d1", "A1")]["overdue"] is False
     assert rows10[("d2", "A1")]["overdue"] is True
+    assert change(http, base_url, "d2", {"day": 12, "criticality": 2}).status_code == 200
     d12 = get_summary(http, base_url, as_of=12)
     assert d12.status_code == 200
     assert d12.json()["risk"] == 900
