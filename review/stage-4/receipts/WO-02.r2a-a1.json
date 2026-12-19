@@ -1,0 +1,147 @@
+{
+  "attempt": 1,
+  "commit_sha": "f41e66896d260c00aade6f8f67a6dd6473d44b0a",
+  "exit_codes": {
+    "airgap_boot": 0,
+    "diff_audit": 0,
+    "docker_build": 0,
+    "isolated_suite": 1,
+    "mutation_smoke": null,
+    "sla_probe": null,
+    "static_scan": 0
+  },
+  "gate_sha256": "bf97ece56e630c472cabfdc565954e1241a954c13af0cc5721f43a9d40e7c2ad",
+  "hmac": null,
+  "key": "S4/WO-02.r2a/A1/VERIFY",
+  "metrics": {
+    "durations_s": {
+      "airgap_boot": 1.945,
+      "diff_audit": 0.192,
+      "docker_build": 3.269,
+      "isolated_suite": 36.324,
+      "static_scan": 0.07
+    },
+    "failing_ids": [
+      "verification.stage-4.test_wo02::test_req02_deployment_installed_software_by_moment_and_late_scans"
+    ],
+    "failing_reqs": [
+      "REQ-02"
+    ],
+    "failing_tests_by_req": {
+      "REQ-02": [
+        "verification/stage-4/test_wo02.py::test_req02_deployment_installed_software_by_moment_and_late_scans"
+      ]
+    },
+    "mutant_details": {},
+    "mutants": {},
+    "mutation": "ok",
+    "organizer_checks_ok": true,
+    "requests_by_failing_test": {
+      "verification.stage-4.test_wo02::test_req02_deployment_installed_software_by_moment_and_late_scans": 31
+    },
+    "requests_seen": 221,
+    "sla": {
+      "concurrency": 50,
+      "flaky_first": false,
+      "limit_s": 1.0,
+      "paths": [
+        "/exposures",
+        "/summary"
+      ],
+      "runs": [],
+      "skip_reason": "suite_failed",
+      "source": "state",
+      "status": "SKIPPED"
+    },
+    "structured_failures": [
+      {
+        "exc_class": "AssertionError",
+        "excerpt": "verification/stage-4/test_wo02.py:185: in test_req02_deployment_installed_software_by_moment_and_late_scans\n    assert at14[(\"d1\", \"A-plain\")][\"opened_day\"] \u003d\u003d 5\nE   assert 10 \u003d\u003d 5",
+        "has_test_frame": true,
+        "kind": "failure",
+        "message": "assert 10 \u003d\u003d 5",
+        "nodeid": "verification.stage-4.test_wo02::test_req02_deployment_installed_software_by_moment_and_late_scans",
+        "test_frames": [
+          "verification/stage-4/test_wo02.py:185"
+        ]
+      }
+    ],
+    "tests_failed": 1,
+    "tests_total": 66
+  },
+  "reason": "NONE",
+  "route": "REPAIR",
+  "run_id": "gate-490d861ff8-t1",
+  "schema": "df.receipt/1.2",
+  "scope": [
+    "REQ-01",
+    "REQ-04",
+    "REQ-07",
+    "REQ-08",
+    "REQ-10",
+    "REQ-11",
+    "REQ-12",
+    "REQ-13",
+    "REQ-14",
+    "REQ-15",
+    "REQ-16",
+    "REQ-17",
+    "REQ-18",
+    "REQ-19",
+    "REQ-21",
+    "REQ-22",
+    "REQ-23",
+    "REQ-24",
+    "REQ-25",
+    "REQ-30",
+    "REQ-31",
+    "REQ-33",
+    "REQ-34",
+    "REQ-36",
+    "REQ-40",
+    "REQ-42",
+    "REQ-43",
+    "REQ-46",
+    "REQ-47",
+    "REQ-48",
+    "REQ-49",
+    "REQ-50",
+    "REQ-51",
+    "REQ-52",
+    "REQ-53",
+    "REQ-54",
+    "REQ-55",
+    "REQ-56",
+    "REQ-57",
+    "REQ-58",
+    "REQ-59",
+    "REQ-60",
+    "REQ-61",
+    "REQ-62",
+    "REQ-63",
+    "REQ-64",
+    "REQ-09",
+    "REQ-20",
+    "REQ-26",
+    "REQ-27",
+    "REQ-28",
+    "REQ-41",
+    "REQ-65",
+    "REQ-66",
+    "REQ-68",
+    "REQ-02",
+    "REQ-03",
+    "REQ-06",
+    "REQ-29",
+    "REQ-32",
+    "REQ-67"
+  ],
+  "scope_hash": "56b7c07d1bcaab1d",
+  "signature": "0847acc4969cbc1b",
+  "stage": 4,
+  "tests_sha256": "974722bddc237a37ba6ff19de108d9933e63de4c4355616f695eb94a3b633397",
+  "tests_source": "HEAD",
+  "tree_sha": "6017a7b1d2300f771ed832d1633c04999894b66f",
+  "verdict": "REJECT",
+  "work_order": "WO-02.r2a"
+}
