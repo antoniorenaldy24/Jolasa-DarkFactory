@@ -65,18 +65,19 @@ class API:
         return day
 
     @staticmethod
-    def _known(query: dict, as_of: int | None, high_day: int):
+    def _known(query: dict, as_of: int | None, high_day: int, minimum: int = 0):
         values = query.get("known")
         if values is None:
             return None
-        message = f"known must be an integer from {as_of} to {high_day}"
         if as_of is None or len(values) != 1 or not re.fullmatch(r"[0-9]+", values[0]):
             raise validation("known requires as_of and must be an integer day")
+        lower = max(as_of, minimum)
+        message = f"known must be an integer from {lower} to {high_day}"
         try:
             known = int(values[0])
         except ValueError as exc:
             raise validation(message) from exc
-        if not as_of <= known <= high_day:
+        if not lower <= known <= high_day:
             raise validation(message)
         return known
 
@@ -108,7 +109,7 @@ class API:
                      identifier(parts[1], "advisory_id"))
         with self.state.lock:
             as_of = self._as_of(query, self.state.high_day, self.state.as_of_floor)
-            known = self._known(query, as_of, self.state.high_day)
+            known = self._known(query, as_of, self.state.high_day, self.state.scan_floor)
             if deployment_id is not None:
                 deployment = self.state.require_deployment(deployment_id)
                 if caller["kind"] == "team" and deployment["team_id"] != caller["team_id"]:
@@ -174,7 +175,7 @@ class API:
             query = parse_qs(urlsplit(target).query, keep_blank_values=True)
             with self.state.lock:
                 as_of = self._as_of(query, self.state.high_day, self.state.as_of_floor)
-                known = self._known(query, as_of, self.state.high_day)
+                known = self._known(query, as_of, self.state.high_day, self.state.scan_floor)
                 viewed = (self.state if as_of is None
                           else historical_state(self.state, as_of, known))
                 return 200, viewed.summary()

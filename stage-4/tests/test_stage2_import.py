@@ -144,6 +144,95 @@ class Stage2ImportTests(unittest.TestCase):
         self.assertEqual(self.call(api, "POST", "/releases", self.tokens["feed"],
                                    self.release_body, self.release_key), replay)
 
+    def stage3_document(self):
+        native, _stage2 = self.documents()
+        stage3 = copy.deepcopy(native)
+        state = stage3["state"]
+        state.pop("scan_floor")
+        state.pop("acceptances")
+        for advisory in state["advisories"]:
+            advisory.pop("amended_day")
+            advisory.pop("withdrawn_day")
+        for row in state["idempotency"]:
+            advisory = row["response"].get("advisory")
+            if advisory is not None:
+                advisory.pop("amended_day", None)
+                advisory.pop("withdrawn_day", None)
+        encoded = json.dumps(state, sort_keys=True, separators=(",", ":"),
+                             ensure_ascii=False, allow_nan=False).encode()
+        stage3["digest"] = hashlib.sha256(encoded).hexdigest()
+        return stage3
+
+    def test_stage3_import_replay_continuation_and_special_floors(self):
+        self.populate()
+        self.assertEqual(self.call(self.source_api, "POST", "/plans", self.tokens["ops"],
+                                   {"day": 20, "slots": 0})[0], 201)
+        document = self.stage3_document()
+        self.assertNotIn("scan_floor", document["state"])
+        self.assertNotIn("acceptances", document["state"])
+
+        target, api = self.target("stage3.db")
+        self.assertEqual(self.call(api, "POST", "/_test/import", body=document), (204, None))
+        status, exported = self.call(api, "GET", "/_test/export")
+        self.assertEqual(status, 200)
+        self.assertEqual(exported["state"]["scan_floor"], 20)
+        self.assertEqual(exported["state"]["acceptances"], [])
+        self.assertEqual(exported["state"]["as_of_floor"], 0)
+        for advisory in exported["state"]["advisories"]:
+            self.assertIsNone(advisory["amended_day"])
+            self.assertIsNone(advisory["withdrawn_day"])
+
+        status, answer = self.call(api, "GET", "/advisories/A1", self.tokens["ops"])
+        self.assertEqual(status, 200)
+        self.assertIsNone(answer["advisory"]["amended_day"])
+        self.assertIsNone(answer["advisory"]["withdrawn_day"])
+        status, answer = self.call(api, "GET", "/exposures", self.tokens["ops"])
+        self.assertEqual(status, 200)
+        self.assertTrue(answer["exposures"])
+        self.assertTrue(all(row["accepted_until"] is None for row in answer["exposures"]))
+
+        caller_tokens = {"feed": self.tokens["feed"], "scanner": self.tokens["scanner"],
+                         "ops": self.tokens["ops"], "team:t1": self.tokens["team"]}
+        for row in document["state"]["idempotency"]:
+            with self.subTest(replay=(row["caller_id"], row["path"], row["key"])):
+                actual = self.call(api, "POST", row["path"], caller_tokens[row["caller_id"]],
+                                   json.loads(row["body"]), row["key"])
+                self.assertEqual(actual, (row["status"], row["response"]))
+
+        scan = next(row for row in document["state"]["idempotency"]
+                    if row["path"] == "/deployments/d1/scans")
+        scan_body = json.loads(scan["body"])
+        for path in ("/exposures?as_of=19&known=19", "/summary?as_of=19&known=19"):
+            status, answer = self.call(api, "GET", path, self.tokens["ops"])
+            self.assertEqual((status, answer["error"]["code"]), (422, "validation_failed"))
+        for path in ("/exposures?as_of=19&known=20", "/summary?as_of=19&known=20"):
+            self.assertEqual(self.call(api, "GET", path, self.tokens["ops"])[0], 200)
+
+        status, answer = self.call(api, "POST", "/deployments/d1/scans", self.tokens["scanner"],
+                                   {**scan_body, "day": 19})
+        self.assertEqual((status, answer["error"]["code"]), (409, "stale_time"))
+        self.assertEqual(self.call(api, "POST", "/deployments/d1/scans", self.tokens["scanner"],
+                                   {**scan_body, "day": 20})[0], 200)
+        self.assertEqual(self.call(api, "POST", "/releases", self.tokens["feed"],
+                                   {"package": "libz", "version": "1.3.0", "day": 21})[0], 201)
+        self.assertEqual(self.call(api, "POST", "/plans", self.tokens["ops"],
+                                   {"day": 21, "slots": 1})[0], 201)
+        self.assertEqual(self.call(api, "POST", "/deployments/d1/scans", self.tokens["scanner"],
+                                   {**scan_body, "day": 21})[0], 200)
+        self.assertEqual(self.call(api, "GET", "/summary?as_of=20&known=21",
+                                   self.tokens["ops"])[0], 200)
+
+        target.close()
+        self.targets.remove(target)
+        target, api = self.target("stage3.db")
+        status, answer = self.call(api, "POST", "/deployments/d1/scans", self.tokens["scanner"],
+                                   {**scan_body, "day": 19})
+        self.assertEqual((status, answer["error"]["code"]), (409, "stale_time"))
+        status, answer = self.call(api, "GET", "/summary?as_of=19&known=19", self.tokens["ops"])
+        self.assertEqual((status, answer["error"]["code"]), (422, "validation_failed"))
+        self.assertEqual(self.call(api, "POST", scan["path"], self.tokens["scanner"],
+                                   scan_body, scan["key"]), (scan["status"], scan["response"]))
+
     def test_native_import_keeps_earlier_historical_reads(self):
         self.populate()
         native, _stage2 = self.documents()
