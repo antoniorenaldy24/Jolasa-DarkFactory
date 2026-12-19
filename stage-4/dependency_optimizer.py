@@ -6,7 +6,7 @@ from exposures import fix_by
 from validation import inside, version
 
 
-IMMEDIATE_WEIGHT = 1
+IMMEDIATE_WEIGHT = 4
 ALTERNATIVE_ENTRIES = 32
 BEAM_CANDIDATES = 64
 BEAM_WIDTH = 16
@@ -109,6 +109,8 @@ def _delta(cache: dict, identity: tuple, target: str) -> tuple:
     horizon = 0.0
     for advisory_id in state.by_package.get((ecosystem, name), ()):
         advisory = state.advisories[advisory_id]
+        if advisory["withdrawn_day"] is not None:
+            continue
         pair = deployment_id, advisory_id
         current = cache["exposures"].get(pair)
         if current is not None:

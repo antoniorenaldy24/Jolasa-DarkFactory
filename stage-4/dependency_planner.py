@@ -6,7 +6,7 @@ from exposures import accepted_until, exposure_weight
 from validation import inside, version
 
 
-PREVENTIVE_MAX_TARGETS = 3
+PREVENTIVE_MAX_TARGETS = 6
 
 
 def _slot_key(upgrade: dict) -> tuple:
@@ -249,7 +249,8 @@ def _preventive(state, day: int, slots: int, upgrades: list[dict]) -> list[dict]
             targets = [target for target in _targets(state, key, installed["version"])
                        if all(not inside(target["version"],
                                          state.advisories[advisory_id]["ranges"], key[0])
-                              for advisory_id in state.by_package.get(key, ()))]
+                              for advisory_id in state.by_package.get(key, ())
+                              if state.advisories[advisory_id]["withdrawn_day"] is None)]
             if not targets or len(targets) > PREVENTIVE_MAX_TARGETS:
                 continue
             candidate = _upgrade(deployment_id, key, targets[-1])

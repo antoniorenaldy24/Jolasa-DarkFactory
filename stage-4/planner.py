@@ -137,6 +137,8 @@ def _action_options(state, day: int, deployment: dict, ecosystem: str, name: str
         target_cost = 0
         for advisory_id in state.by_package.get((ecosystem, name), ()):
             advisory = state.advisories[advisory_id]
+            if advisory["withdrawn_day"] is not None:
+                continue
             if not inside(target, advisory["ranges"], ecosystem):
                 continue
             exposure = current.get(advisory_id)
