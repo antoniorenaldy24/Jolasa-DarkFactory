@@ -23,6 +23,12 @@ def _signature(upgrades: list[dict]) -> tuple:
                         for row in upgrades))
 
 
+def _target_order(upgrades: list[dict]) -> tuple:
+    """Canonical targets in package order, for equally valuable alternative plans."""
+    return tuple(version(row["version"], row["ecosystem"])
+                 for row in sorted(upgrades, key=_identity))
+
+
 def _merge(state, slots: int, current: list[dict], candidate: list[dict]):
     """Join two valid sets unless they move one package differently or break a requirement."""
     from dependency_planner import _cost
@@ -253,12 +259,19 @@ def improve_plan(state, day: int, slots: int, baseline: list[dict],
     best = baseline
     best_loss = _loss(state, day, baseline, cache)
     best_value = _value(state, day, baseline, cache)
+    best_identities = sorted(_identity(row) for row in best)
+    best_targets = _target_order(best)
     for selected in selections:
         if not selected:
             continue
         completed = _walk_plan(state, day, slots, allow_repairs, initial=selected)
         loss = _loss(state, day, completed, cache)
         value = _value(state, day, completed, cache)
-        if value < best_value or (value == best_value and loss < best_loss):
+        identities = sorted(_identity(row) for row in completed)
+        targets = _target_order(completed)
+        newer_tie = value == best_value and loss == best_loss \
+            and identities == best_identities and targets > best_targets
+        if value < best_value or (value == best_value and loss < best_loss) or newer_tie:
             best, best_loss, best_value = completed, loss, value
+            best_identities, best_targets = identities, targets
     return best
