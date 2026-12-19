@@ -1,4 +1,4 @@
-"""Deterministic, in-process replay of the stage-3 dependency-aware starting policy."""
+"""Deterministic replay of the stage-4 acceptance-aware starting policy."""
 from __future__ import annotations
 
 import copy
@@ -9,6 +9,7 @@ from urllib.parse import urlencode
 import world_1
 import world_2
 import world_3
+import world_4
 
 
 class LocalService:
@@ -70,11 +71,11 @@ class _Sink:
         return
 
     def post(self, path: str, _token: str, _body: dict, _key: str):
-        status = 201 if path in ("/releases", "/advisories", "/freezes") else 200
+        status = 201 if path in ("/releases", "/advisories", "/freezes", "/acceptances") else 200
         return status, {}
 
 
-class _StartingWorld(world_3.World):
+class _StartingWorld(world_4.World):
     """Use the world's arithmetic and events, replacing only the daily plan decision."""
 
     def compare(self) -> None:
@@ -83,7 +84,7 @@ class _StartingWorld(world_3.World):
     def _entries(self) -> list[dict]:
         entries = []
         for deployment_id, advisory_id, exposure in self.pairs():
-            if not self.windowed(deployment_id):
+            if not self.windowed(deployment_id) or not self.owed(deployment_id, advisory_id):
                 continue
             key = exposure["package"]
             closing = sorted(self.closers(advisory_id, exposure),
@@ -185,11 +186,12 @@ class _StartingWorld(world_3.World):
             if not added:
                 break
         for upgrade in upgrades:
-            self.truth[upgrade["deployment_id"]][self.key_of(upgrade)] = upgrade["version"]
+            if self.carried(upgrade):
+                self.truth[upgrade["deployment_id"]][self.key_of(upgrade)] = upgrade["version"]
 
 
 def starting_loss(quarter: dict) -> int:
-    """The exact post-plan quarter loss of the documented stage-3 starting policy."""
-    played = _StartingWorld(copy.deepcopy(quarter), _Sink(), 3)
+    """The exact post-plan quarter loss of the stage-4 starting policy."""
+    played = _StartingWorld(copy.deepcopy(quarter), _Sink(), 4)
     played.play()
     return played.result.loss

@@ -1,4 +1,4 @@
-"""Compare deterministic quarters against the section 14 policy using negated loss."""
+"""Compare stage-4 quarters against the acceptance-aware starting policy using negated loss."""
 from __future__ import annotations
 
 import copy
@@ -10,8 +10,7 @@ from pathlib import Path
 MATERIALS = Path(os.environ["MATERIALS_DIR"])
 sys.path.insert(0, str(MATERIALS))
 
-import world_3  # noqa: E402
-from local import starting_loss  # noqa: E402
+import world_4  # noqa: E402
 
 
 def _play(service, quarter: dict) -> dict:
@@ -20,24 +19,25 @@ def _play(service, quarter: dict) -> dict:
     late = 0
     loss = 0
     try:
-        played = world_3.World(copy.deepcopy(quarter), service, 3)
+        played = world_4.World(copy.deepcopy(quarter), service, 4)
         played.play()
-        world_3.audit(played)
+        world_4.audit(played)
         loss = played.result.loss
     except Exception as error:  # a broken seed must not prevent the remaining seeds
         broken = 1
         late = int("no response within" in str(error))
     finally:
-        late = max(late, int(service.slowest > world_3.REQUEST_LIMIT))
+        late = max(late, int(service.slowest > world_4.REQUEST_LIMIT))
         service.close()
     return {"value": -loss if not broken else 0, "broken": broken, "late": late}
 
 
 def play(base_url: str, quarter: dict) -> dict:
-    return _play(world_3.Http(base_url), quarter)
+    return _play(world_4.Http(base_url), quarter)
 
 
 def play_starting_policy(quarter: dict) -> dict:
+    from local import starting_loss
     return {"value": -starting_loss(quarter), "broken": 0, "late": 0}
 
 
@@ -52,10 +52,11 @@ def main() -> None:
     entries = []
     profiles = ((12, 3, 12, 30, 18, "standard"),
                 (16, 4, 16, 40, 21, "shared"),
-                (20, 5, 20, 50, 24, "staggered"))
+                (20, 5, 20, 50, 24, "staggered"),
+                (20, 5, 20, 50, 24, "interrupted"))
     for seed in seeds:
         deployments, teams, packages, advisories, days, profile = profiles[seed % len(profiles)]
-        quarter = world_3.make_quarter(
+        quarter = world_4.make_quarter(
             seed, deployments=deployments, teams=teams, packages=packages,
             advisories=advisories, days=days, profile=profile
         )

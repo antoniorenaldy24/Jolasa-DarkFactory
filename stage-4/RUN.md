@@ -20,12 +20,13 @@ read body is rejected with `422 validation_failed` before unbounded allocation.
 ## Deterministic planning benchmark
 
 From the repository root, run `bin/run bench -- bin/bench 4`. The benchmark plays identical
-seeded multi-day dependency workloads (standard, shared-window and staggered-window profiles)
-against the HTTP service and the starting policy, carries out every daily plan, and writes
-negated total quarter loss to `OUT/score.json` (higher is better). The independent
-starting-policy replay ranks exposures by same-day weight, tries the oldest dependency-eligible
-closing release first, restarts after each addition, and falls back to the first exposure with
-a compatible coordinated closing set, choosing a set with the fewest upgrades. It counts shared
+seeded multi-day dependency workloads (standard, shared-window, staggered-window and interrupted
+profiles) against the HTTP service and the acceptance-aware starting policy, carries out every
+daily plan with the world's deterministic failures, and writes negated total quarter loss to
+`OUT/score.json` (higher is better). The independent starting-policy replay excludes exposures
+accepted on the plan day, ranks the rest by same-day weight, tries the oldest dependency-eligible
+closing release first, restarts after each addition, and falls back to the first exposure with a
+compatible coordinated closing set, choosing a set with the fewest upgrades. It counts shared
 ecosystem slots and excludes frozen deployments and yanked releases. The service compares the
 combined post-plan and through-next-window loss of coordinated sets and alternative closing
 targets across the shared budget, using a bounded beam to avoid greedy slot crowding. Spare
