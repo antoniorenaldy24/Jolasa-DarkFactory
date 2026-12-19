@@ -35,6 +35,11 @@
       "tree": "deefe4b6171f27f14873e8da80a2151b21f266c1",
       "tests": "c8480fb5375d18b7f45c39df103f3908545786d473bb3872e10b6809b6234424",
       "scope": "53d0f6c74cdb7d6f"
+    },
+    {
+      "tree": "deefe4b6171f27f14873e8da80a2151b21f266c1",
+      "tests": "e607e8983d26a91f763ba514356d666446dedae53e4a57c5595044a07c46cad5",
+      "scope": "53d0f6c74cdb7d6f"
     }
   ],
   "signatures": {
@@ -79,7 +84,12 @@
       "k": 1,
       "sig": "191226d30a382e4a",
       "n_failed": 4,
-      "wo": "WO-03"
+      "wo": "WO-03.r1a"
+    },
+    "WO-03.r1a": {
+      "k": 1,
+      "sig": "191226d30a382e4a",
+      "n_failed": 4
     }
   },
   "verdicts": [
@@ -90,6 +100,7 @@
     "review/stage-4/WO-02.r1a-a2.md",
     "review/stage-4/WO-02.r2a-a1.md",
     "review/stage-4/WO-02.r2a-a2.md",
-    "review/stage-4/WO-03-a1.md"
+    "review/stage-4/WO-03-a1.md",
+    "review/stage-4/WO-03.r1a-a1.md"
   ]
 }

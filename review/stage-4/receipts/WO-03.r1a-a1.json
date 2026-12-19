@@ -1,0 +1,202 @@
+{
+  "attempt": 1,
+  "commit_sha": "8d5f8870716359f39a1056992d7bcbe183d4d05e",
+  "exit_codes": {
+    "airgap_boot": 0,
+    "diff_audit": 0,
+    "docker_build": 0,
+    "isolated_suite": 1,
+    "mutation_smoke": null,
+    "sla_probe": null,
+    "static_scan": 0
+  },
+  "gate_sha256": "bf97ece56e630c472cabfdc565954e1241a954c13af0cc5721f43a9d40e7c2ad",
+  "hmac": null,
+  "key": "S4/WO-03.r1a/A1/VERIFY",
+  "metrics": {
+    "durations_s": {
+      "airgap_boot": 1.918,
+      "diff_audit": 0.187,
+      "docker_build": 0.233,
+      "isolated_suite": 37.496,
+      "static_scan": 0.075
+    },
+    "failing_ids": [
+      "verification.stage-4.test_wo03::test_req35_exposures_known_cutoff_validation_filters_and_pagination",
+      "verification.stage-4.test_wo03::test_req38_accepted_day_weight_zero_and_overdue_rules_with_amendments",
+      "verification.stage-4.test_wo03::test_req39_summary_known_cutoff_counts_risk_and_validation_order",
+      "verification.stage-4.test_wo03::test_req69_accepted_intervals_accepted_until_overdue_and_restart"
+    ],
+    "failing_reqs": [
+      "REQ-35",
+      "REQ-38",
+      "REQ-39",
+      "REQ-69"
+    ],
+    "failing_tests_by_req": {
+      "REQ-35": [
+        "verification/stage-4/test_wo03.py::test_req35_exposures_known_cutoff_validation_filters_and_pagination"
+      ],
+      "REQ-38": [
+        "verification/stage-4/test_wo03.py::test_req38_accepted_day_weight_zero_and_overdue_rules_with_amendments"
+      ],
+      "REQ-39": [
+        "verification/stage-4/test_wo03.py::test_req39_summary_known_cutoff_counts_risk_and_validation_order"
+      ],
+      "REQ-69": [
+        "verification/stage-4/test_wo03.py::test_req69_accepted_intervals_accepted_until_overdue_and_restart"
+      ]
+    },
+    "mutant_details": {},
+    "mutants": {},
+    "mutation": "ok",
+    "organizer_checks_ok": true,
+    "requests_by_failing_test": {
+      "verification.stage-4.test_wo03::test_req35_exposures_known_cutoff_validation_filters_and_pagination": 17,
+      "verification.stage-4.test_wo03::test_req38_accepted_day_weight_zero_and_overdue_rules_with_amendments": 14,
+      "verification.stage-4.test_wo03::test_req39_summary_known_cutoff_counts_risk_and_validation_order": 25,
+      "verification.stage-4.test_wo03::test_req69_accepted_intervals_accepted_until_overdue_and_restart": 22
+    },
+    "requests_seen": 78,
+    "sla": {
+      "concurrency": 50,
+      "flaky_first": false,
+      "limit_s": 1.0,
+      "paths": [
+        "/exposures",
+        "/summary"
+      ],
+      "runs": [],
+      "skip_reason": "suite_failed",
+      "source": "state",
+      "status": "SKIPPED"
+    },
+    "structured_failures": [
+      {
+        "exc_class": "AssertionError",
+        "excerpt": "verification/stage-4/test_wo03.py:145: in test_req35_exposures_known_cutoff_validation_filters_and_pagination\n    assert k2.status_code \u003d\u003d 200\nE   assert 422 \u003d\u003d 200\nE    +  where 422 \u003d <Response [422]>.status_code",
+        "has_test_frame": true,
+        "kind": "failure",
+        "message": "assert 422 \u003d\u003d 200\n +  where 422 \u003d <Response [422]>.status_code",
+        "nodeid": "verification.stage-4.test_wo03::test_req35_exposures_known_cutoff_validation_filters_and_pagination",
+        "test_frames": [
+          "verification/stage-4/test_wo03.py:145"
+        ]
+      },
+      {
+        "exc_class": "AssertionError",
+        "excerpt": "verification/stage-4/test_wo03.py:318: in test_req38_accepted_day_weight_zero_and_overdue_rules_with_amendments\n    assert d5.status_code \u003d\u003d 200\nE   assert 422 \u003d\u003d 200\nE    +  where 422 \u003d <Response [422]>.status_code",
+        "has_test_frame": true,
+        "kind": "failure",
+        "message": "assert 422 \u003d\u003d 200\n +  where 422 \u003d <Response [422]>.status_code",
+        "nodeid": "verification.stage-4.test_wo03::test_req38_accepted_day_weight_zero_and_overdue_rules_with_amendments",
+        "test_frames": [
+          "verification/stage-4/test_wo03.py:318"
+        ]
+      },
+      {
+        "exc_class": "AssertionError",
+        "excerpt": "verification/stage-4/test_wo03.py:406: in test_req39_summary_known_cutoff_counts_risk_and_validation_order\n    assert k2d4.status_code \u003d\u003d 200\nE   assert 422 \u003d\u003d 200\nE    +  where 422 \u003d <Response [422]>.status_code",
+        "has_test_frame": true,
+        "kind": "failure",
+        "message": "assert 422 \u003d\u003d 200\n +  where 422 \u003d <Response [422]>.status_code",
+        "nodeid": "verification.stage-4.test_wo03::test_req39_summary_known_cutoff_counts_risk_and_validation_order",
+        "test_frames": [
+          "verification/stage-4/test_wo03.py:406"
+        ]
+      },
+      {
+        "exc_class": "AssertionError",
+        "excerpt": "verification/stage-4/test_wo03.py:533: in test_req69_accepted_intervals_accepted_until_overdue_and_restart\n    assert r.status_code \u003d\u003d 200\nE   assert 422 \u003d\u003d 200\nE    +  where 422 \u003d <Response [422]>.status_code",
+        "has_test_frame": true,
+        "kind": "failure",
+        "message": "assert 422 \u003d\u003d 200\n +  where 422 \u003d <Response [422]>.status_code",
+        "nodeid": "verification.stage-4.test_wo03::test_req69_accepted_intervals_accepted_until_overdue_and_restart",
+        "test_frames": [
+          "verification/stage-4/test_wo03.py:533"
+        ]
+      }
+    ],
+    "tests_failed": 4,
+    "tests_total": 74
+  },
+  "reason": "SIGNATURE",
+  "route": "ESCALATE",
+  "run_id": "gate-785cdfa94d-t1",
+  "schema": "df.receipt/1.2",
+  "scope": [
+    "REQ-01",
+    "REQ-04",
+    "REQ-07",
+    "REQ-08",
+    "REQ-10",
+    "REQ-11",
+    "REQ-12",
+    "REQ-13",
+    "REQ-14",
+    "REQ-15",
+    "REQ-16",
+    "REQ-17",
+    "REQ-18",
+    "REQ-19",
+    "REQ-21",
+    "REQ-22",
+    "REQ-23",
+    "REQ-24",
+    "REQ-25",
+    "REQ-30",
+    "REQ-31",
+    "REQ-33",
+    "REQ-34",
+    "REQ-36",
+    "REQ-40",
+    "REQ-42",
+    "REQ-43",
+    "REQ-46",
+    "REQ-47",
+    "REQ-48",
+    "REQ-49",
+    "REQ-50",
+    "REQ-51",
+    "REQ-52",
+    "REQ-53",
+    "REQ-54",
+    "REQ-55",
+    "REQ-56",
+    "REQ-57",
+    "REQ-58",
+    "REQ-59",
+    "REQ-60",
+    "REQ-61",
+    "REQ-62",
+    "REQ-63",
+    "REQ-64",
+    "REQ-09",
+    "REQ-20",
+    "REQ-26",
+    "REQ-27",
+    "REQ-28",
+    "REQ-41",
+    "REQ-65",
+    "REQ-66",
+    "REQ-68",
+    "REQ-02",
+    "REQ-03",
+    "REQ-06",
+    "REQ-29",
+    "REQ-32",
+    "REQ-67",
+    "REQ-35",
+    "REQ-38",
+    "REQ-39",
+    "REQ-69"
+  ],
+  "scope_hash": "53d0f6c74cdb7d6f",
+  "signature": "191226d30a382e4a",
+  "stage": 4,
+  "tests_sha256": "e607e8983d26a91f763ba514356d666446dedae53e4a57c5595044a07c46cad5",
+  "tests_source": "HEAD",
+  "tree_sha": "deefe4b6171f27f14873e8da80a2151b21f266c1",
+  "verdict": "REJECT",
+  "work_order": "WO-03.r1a"
+}
