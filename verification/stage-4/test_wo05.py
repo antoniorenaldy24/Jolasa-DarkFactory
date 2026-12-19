@@ -552,21 +552,23 @@ def test_req45_tie_validity_three_day_app_lib_one_slot(http, base_url):
 @pytest.mark.req("REQ-45")
 def test_req45_aggregate_loss_beats_stage4_baseline(http, base_url):
     workloads = [
-        ("multi_advisory", _multi_advisory_spec(), 3, 2, 200),
-        ("dependency_set", _dependency_set_spec(), 3, 2, 450),
-        ("windows_priority", _windows_spec(), 3, 2, 770),
-        ("app_lib_tie", _tie_spec(), 3, 1, 2550),
+        ("multi_advisory", _multi_advisory_spec(), 3, 2, 200, 0),
+        ("dependency_set", _dependency_set_spec(), 3, 2, 450, 100),
+        ("windows_priority", _windows_spec(), 3, 2, 770, 510),
+        ("app_lib_tie", _tie_spec(), 3, 1, 2550, 2550),
     ]
     total_svc, total_pol = 0, 0
-    for name, spec, days, slots, expected_pol in workloads:
+    for name, spec, days, slots, expected_pol, expected_svc in workloads:
         svc, pol, _sp, _pp, statuses, errors = _service_benchmark(
             http, base_url, spec, days, slots)
         assert all(s in (200, 201, 204) for s in statuses), name
         assert errors == [], name
         assert pol == expected_pol, name
+        assert svc == expected_svc, name
         total_svc += svc
         total_pol += pol
     assert total_pol == 3970
+    assert total_svc == 3160
     assert total_svc < total_pol
 
 
@@ -580,6 +582,10 @@ def test_req45_baseline_skips_plan_day_accepted_exposures(http, base_url):
     assert [_norm(p) for p in pol_plans] == [
         [("d1", "b", "2.0.0")], [], [("d1", "a", "2.0.0")]]
     assert pol == 0
+    assert svc == 0
+    assert [_norm(p) for p in svc_plans][0] == [("d1", "b", "2.0.0")]
+    assert _norm([u for p in svc_plans for u in p]) == [
+        ("d1", "a", "2.0.0"), ("d1", "b", "2.0.0")]
     unaccepted = _accept_skip_spec(False)
     svc2, pol2, svc_plans2, pol_plans2, statuses2, errors2 = _service_benchmark(
         http, base_url, unaccepted, 3, 1)
@@ -588,6 +594,9 @@ def test_req45_baseline_skips_plan_day_accepted_exposures(http, base_url):
     assert [_norm(p) for p in pol_plans2] == [
         [("d1", "a", "2.0.0")], [("d1", "b", "2.0.0")], []]
     assert pol2 == 400
+    assert svc2 == 400
+    assert [_norm(p) for p in svc_plans2] == [
+        [("d1", "a", "2.0.0")], [("d1", "b", "2.0.0")], []]
 
 
 @pytest.mark.req("REQ-45")
@@ -602,6 +611,12 @@ def test_req45_baseline_fewest_upgrade_fallback(http, base_url):
     first = {(u["deployment_id"], u["package"], u["version"])
              for u in pol_plans[0]}
     assert ("d1", "base", "2.0.0") not in first
+    assert svc == 0
+    assert _norm(svc_plans[0]) in (
+        [("d1", "app", "1.2.0"), ("d1", "lib", "2.0.0")],
+        [("d1", "app", "1.1.0"), ("d1", "base", "2.0.0"),
+         ("d1", "lib", "2.0.0")],
+    )
 
 
 @pytest.mark.req("REQ-45")
@@ -613,3 +628,6 @@ def test_req45_baseline_restarts_walk_and_terminates(http, base_url):
     assert [_norm(p) for p in pol_plans] == [
         [("d1", "app", "1.1.0"), ("d1", "lib", "2.0.0")], []]
     assert pol == 0
+    assert svc == 0
+    assert [_norm(p) for p in svc_plans] == [
+        [("d1", "app", "1.1.0"), ("d1", "lib", "2.0.0")], []]
