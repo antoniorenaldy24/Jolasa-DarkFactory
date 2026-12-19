@@ -15,7 +15,7 @@
   "ui_paths": [
     "/dashboard"
   ],
-  "current": "CRAFT",
+  "current": "WO-POLISH",
   "n_wo_initial": 6,
   "icap": 12,
   "interventions": 8,
@@ -98,7 +98,7 @@
   "stage_init_sha": "80e5bb0f68721dca8815c15c0c6ef3d73a42dc92",
   "dispatch_message_id": "queue-stage-4",
   "stage_opened_at": 1797628381.687,
-  "craft_review": "IN_REVIEW",
+  "craft_review": "POLISH_IN_PROGRESS",
   "wo_order": [
     "WO-01",
     "WO-01.r1a",
@@ -116,7 +116,8 @@
     "WO-06.r1a",
     "WO-SCORE-1",
     "WO-SCORE-2",
-    "WO-SCORE-3"
+    "WO-SCORE-3",
+    "WO-POLISH"
   ],
   "wo": {
     "WO-01": {
@@ -527,6 +528,39 @@
       "accepted_sha": "c4428850757eed4b041896a8ec953a101727c12a",
       "parent": null,
       "mutation": "ok"
+    },
+    "WO-POLISH": {
+      "reqs": [
+        "REQ-02",
+        "REQ-03",
+        "REQ-05",
+        "REQ-06",
+        "REQ-09",
+        "REQ-20",
+        "REQ-26",
+        "REQ-27",
+        "REQ-28",
+        "REQ-29",
+        "REQ-32",
+        "REQ-35",
+        "REQ-37",
+        "REQ-38",
+        "REQ-39",
+        "REQ-41",
+        "REQ-44",
+        "REQ-45",
+        "REQ-65",
+        "REQ-66",
+        "REQ-67",
+        "REQ-68",
+        "REQ-69",
+        "REQ-16",
+        "REQ-33"
+      ],
+      "status": "IN_PROGRESS",
+      "restore": "keep",
+      "accepted_sha": null,
+      "parent": null
     }
   },
   "spec_queue": [],
