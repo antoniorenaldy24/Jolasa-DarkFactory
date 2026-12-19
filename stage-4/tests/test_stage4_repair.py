@@ -61,15 +61,16 @@ class Stage4RepairTests(unittest.TestCase):
     def rows(self, query=""):
         return self.call("GET", f"/exposures{query}", "ops")
 
-    def test_late_same_day_scans_start_a_new_interval(self):
+    def test_late_same_day_scans_preserve_end_of_day_interval(self):
         for version in ("1.0.0", "2.0.0", "3.0.0"):
             self.assertEqual(self.release(version)[0], 201)
         self.assertEqual(self.advisory("A-plain", fixed="2.5.0")[0], 201)
         for version, day in ((None, 19), ("3.0.0", 10), ("2.0.0", 15),
                              ("2.0.0", 5), ("2.0.0", 10), ("3.0.0", 15)):
             self.assertEqual(self.scan(version, day)[0], 200)
-        row = self.rows("?as_of=14")[1]["exposures"][0]
-        self.assertEqual(row["opened_day"], 10)
+        for read_day in (5, 9, 10, 14):
+            row = self.rows(f"?as_of={read_day}")[1]["exposures"][0]
+            self.assertEqual(row["opened_day"], 5)
 
     def test_known_excludes_late_scan_but_uses_as_of_severity(self):
         self.release()

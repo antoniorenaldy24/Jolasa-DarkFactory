@@ -8,7 +8,7 @@ import threading
 
 from catalog import advisory as create_advisory
 from catalog import release as create_release
-from exposures import scan_changes
+from exposures import fix_by, scan_changes
 from revision_validation import validate_amendment, validate_exploited, validate_withdrawal
 from revisions import amend, exploited, withdraw
 from validation import validate_advisory, validate_change, validate_release, validate_scan
@@ -176,6 +176,30 @@ def _late_exploits(projection, events: list[dict], day: int) -> None:
             row["exploited_day"] = since
 
 
+def _finish_day(projection, previous: dict, day: int) -> None:
+    """Keep an exposure open at adjacent end-of-day reads on one lifetime."""
+    for key, row in projection.exposures.items():
+        before = previous.get(key)
+        if before is not None and row["opened_day"] == day:
+            row["opened_day"] = before["opened_day"]
+            row["fix_by"] = fix_by(before["opened_day"],
+                                   projection.advisories[key[1]]["severity"])
+
+
+def _late_scans(state, events: list[dict]) -> set[int]:
+    """Identify scans accepted after a higher-day request in the visible history."""
+    if not events:
+        return set()
+    scans = {event["seq"] for event in events if event["action"] == "scans"}
+    late, highest = set(), 0
+    cutoff = max(event["seq"] for event in events) + 1
+    for seq, accepted_day in enumerate(state._accepted_days[:cutoff]):
+        if seq in scans and accepted_day < highest:
+            late.add(seq)
+        highest = max(highest, accepted_day)
+    return late
+
+
 def at(state, day: int, known: int | None = None):
     """Replay moments in day/acceptance order with the requested knowledge cutoff."""
     if known is None and day == state.high_day:
@@ -185,13 +209,20 @@ def at(state, day: int, known: int | None = None):
     if cached is not None and cached[0] == cache_key:
         return cached[2]
     events = _visible_events(state, known)
+    late_scans = _late_scans(state, events)
     if cached is not None and cached[0][1] == known and cached[0][0] <= day:
         index, projection = cached[1], cached[2]
     else:
         index, projection = 0, _initial(state)
     while index < len(events) and events[index]["day"] <= day:
-        _apply(projection, events[index])
-        index += 1
+        event_day = events[index]["day"]
+        previous = dict(projection.exposures)
+        start = index
+        while index < len(events) and events[index]["day"] == event_day:
+            _apply(projection, events[index])
+            index += 1
+        if any(event["seq"] in late_scans for event in events[start:index]):
+            _finish_day(projection, previous, event_day)
     projection.high_day = day
     _late_exploits(projection, events, day)
     state._past = (cache_key, index, projection)
