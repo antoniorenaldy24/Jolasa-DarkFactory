@@ -1,0 +1,21 @@
+{
+  "claimed_stage": 4,
+  "duration_s": 149.06,
+  "harness_rc": 0,
+  "highest_contiguous": 4,
+  "official": true,
+  "overshoot": null,
+  "reason": null,
+  "schema": "df.release-check/1",
+  "share": 1.0,
+  "stage": 4,
+  "stage_tree": "0d57128d8879a7dbd22b89e07969ee40d525c643",
+  "stages": {
+    "1": "pass",
+    "2": "pass",
+    "3": "pass",
+    "4": "pass"
+  },
+  "status": "PASS",
+  "track": "exposure"
+}
